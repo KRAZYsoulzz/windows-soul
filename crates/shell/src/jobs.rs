@@ -52,6 +52,8 @@ pub enum Msg {
     Weather(Option<Weather>),
     Towns(Vec<Town>),
     Events(Vec<Event>),
+    Hearth(Option<feeds::Hearth>),
+    Game(Option<feeds::SportsGame>),
     Github(Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
@@ -363,11 +365,164 @@ fn t3_files() -> Option<Vec<PathBuf>> {
     v.sort();
     Some(v)
 }
+pub fn hearth(link: &Link) {
+    let link = link.clone();
+    thread("hearth", move || {
+        let dir = data_dir();
+        let cache = dir.join("hearth.json");
+        let sync_cfg = dir.join("hearth-sync.json");
+        if let Ok(raw) = std::fs::read_to_string(&sync_cfg) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                let url = v.get("url").and_then(|x| x.as_str()).unwrap_or_default().trim_end_matches('/');
+                let key = v.get("key").and_then(|x| x.as_str()).unwrap_or_default();
+                let hid = v.get("household_id").and_then(|x| x.as_str()).unwrap_or_default();
+                let app_url = v.get("app_url").and_then(|x| x.as_str()).unwrap_or_default();
+                if !url.is_empty() && !key.is_empty() && !hid.is_empty() {
+                    if let Some(live) = fetch_hearth_supabase(url, key, hid, app_url) {
+                        if let Ok(json) = serde_json::to_string_pretty(&live) {
+                            let _ = smooth_core::store::write_atomic(&cache, json.as_bytes());
+                        }
+                        link.send(Msg::Hearth(Some(live)));
+                        return;
+                    }
+                }
+            }
+        }
+        let h = std::fs::read_to_string(&cache).ok().and_then(|t| feeds::hearth(&t));
+        link.send(Msg::Hearth(h));
+    });
+}
+
+fn fetch_hearth_supabase(url: &str, key: &str, hid: &str, app_url: &str) -> Option<feeds::Hearth> {
+    let auth = format!("Bearer {key}");
+    let hdrs = [("apikey", key), ("Authorization", auth.as_str()), ("Accept", "application/json")];
+    let today = Date::of(os::util::local_now());
+    let today_iso = format!("{:04}-{:02}-{:02}", today.y, today.m, today.d);
+    let dow = today.weekday();
+    let get = |path: &str| -> Option<serde_json::Value> {
+        let body = os::web::request("GET", &format!("{url}/rest/v1/{path}"), &hdrs, None).ok()?;
+        serde_json::from_str(&body).ok()
+    };
+    let household = get(&format!("households?id=eq.{hid}&select=name"))
+        .and_then(|v| v.as_array()?.first()?.get("name")?.as_str().map(String::from))
+        .unwrap_or_else(|| "Hearth".into());
+    let meal = get(&format!("meals?household_id=eq.{hid}&meal_date=eq.{today_iso}&select=title,notes&limit=1"))
+        .and_then(|v| v.as_array()?.first().cloned());
+    let dinner = meal.as_ref().and_then(|m| m.get("title")?.as_str()).unwrap_or_default().to_string();
+    let dinner_notes = meal.as_ref().and_then(|m| m.get("notes")?.as_str()).unwrap_or_default().to_string();
+    let chores: Vec<feeds::HearthChore> = get(&format!("chore_instances?household_id=eq.{hid}&scheduled_date=eq.{today_iso}&select=id,status,chores(name),people(name)"))
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|r| {
+            let id = r.get("id")?.as_str()?.to_string();
+            let name = r.pointer("/chores/name")?.as_str()?.to_string();
+            let assignee = r.pointer("/people/name").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+            let done = r.get("status").and_then(|x| x.as_str()) == Some("done");
+            Some(feeds::HearthChore { id, name, assignee, done })
+        })
+        .collect();
+    let events: Vec<feeds::HearthEvent> = get(&format!("events?household_id=eq.{hid}&select=title,start_time,event_date,days_of_week"))
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|e| {
+            let title = e.get("title")?.as_str()?.to_string();
+            if title.to_ascii_uppercase().contains("UBC") {
+                return None;
+            }
+            let on_date = e.get("event_date").and_then(|x| x.as_str()) == Some(today_iso.as_str());
+            let on_dow = e.get("days_of_week").and_then(|x| x.as_array()).is_some_and(|a| a.iter().any(|d| d.as_i64() == Some(dow as i64)));
+            if !on_date && !on_dow {
+                return None;
+            }
+            let time = e.get("start_time").and_then(|x| x.as_str()).map(|s| s.get(..5).unwrap_or(s).to_string()).unwrap_or_default();
+            Some(feeds::HearthEvent { title, time })
+        })
+        .collect();
+    let groceries_left = get(&format!("grocery_items?household_id=eq.{hid}&done=eq.false&select=id"))
+        .and_then(|v| v.as_array().map(|a| a.len() as u32))
+        .unwrap_or(0);
+    let messages: Vec<feeds::HearthMsg> = get(&format!("messages?household_id=eq.{hid}&select=id,author_label,body,people(name)&order=created_at.desc&limit=3"))
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|m| {
+            let id = m.get("id").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+            let label = m.get("author_label").and_then(|x| x.as_str()).unwrap_or_default();
+            let author = if !label.is_empty() { label.to_string() } else { m.pointer("/people/name").and_then(|x| x.as_str()).unwrap_or("Hearth").to_string() };
+            let body = m.get("body")?.as_str()?.lines().next().unwrap_or_default().to_string();
+            Some(feeds::HearthMsg { id, author, body })
+        })
+        .collect();
+    Some(feeds::Hearth { household, url: app_url.to_string(), dinner, dinner_notes, chores, events, groceries_left, messages })
+}
+
+pub fn hearth_patch_chore(id: String, done: bool) {
+    thread("hearth-patch", move || {
+        let Ok(raw) = std::fs::read_to_string(data_dir().join("hearth-sync.json")) else { return };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else { return };
+        let url = v.get("url").and_then(|x| x.as_str()).unwrap_or_default().trim_end_matches('/');
+        let key = v.get("key").and_then(|x| x.as_str()).unwrap_or_default();
+        if url.is_empty() || key.is_empty() {
+            return;
+        }
+        let auth = format!("Bearer {key}");
+        let hdrs = [("apikey", key), ("Authorization", auth.as_str()), ("Content-Type", "application/json")];
+        let body = format!(r#"{{"status":"{}"}}"#, if done { "done" } else { "todo" });
+        let _ = os::web::request("PATCH", &format!("{url}/rest/v1/chore_instances?id=eq.{id}"), &hdrs, Some(body.as_bytes()));
+    });
+}
+
+pub fn nfl_game(link: &Link, team: String) {
+    let link = link.clone();
+    thread("sports", move || {
+        if team.trim().is_empty() {
+            return link.send(Msg::Game(None));
+        }
+        let today = Date::of(os::util::local_now());
+        let today_iso = format!("{:04}-{:02}-{:02}", today.y, today.m, today.d);
+        let g = os::web::get("https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard")
+            .ok()
+            .and_then(|t| feeds::nfl_game_from_espn(&t, &team, &today_iso));
+        link.send(Msg::Game(g));
+    });
+}
+
+/// Scans Antigravity's local brain transcripts to report active / recently finished agent runs.
+fn antigravity_agents() -> Vec<Agent> {
+    let Some(home) = std::env::var_os("USERPROFILE") else { return vec![] };
+    let brain = PathBuf::from(home).join(r".gemini\antigravity\brain");
+    let Ok(entries) = std::fs::read_dir(&brain) else { return vec![] };
+    let now = std::time::SystemTime::now();
+    let mut out = vec![];
+    for e in entries.flatten() {
+        let path = e.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let log = path.join(r".system_generated\logs\transcript.jsonl");
+        let Ok(meta) = std::fs::metadata(&log) else { continue };
+        let Ok(mod_time) = meta.modified() else { continue };
+        let Ok(age) = now.duration_since(mod_time) else { continue };
+        let secs = age.as_secs();
+        if secs > 600 {
+            continue;
+        }
+        let id = format!("agy:{}", e.file_name().to_string_lossy());
+        let phase = if secs <= 12 { smooth_core::agents::Phase::Working } else { smooth_core::agents::Phase::Done };
+        let run = format!("{}", meta.len() / 256);
+        out.push(Agent { id, title: "Antigravity".into(), project: String::new(), run, phase });
+    }
+    out
+}
+
 pub fn agents(link: &Link) {
     let link = link.clone();
     thread("agents", move || {
-        let rows = os::agents::root().and_then(|r| os::agents::read(&r));
-        link.send(Msg::Agents(rows.map(|r| smooth_core::agents::agents(&r))));
+        let mut all = os::agents::root().and_then(|r| os::agents::read(&r)).map(|r| smooth_core::agents::agents(&r)).unwrap_or_default();
+        all.extend(antigravity_agents());
+        link.send(Msg::Agents((!all.is_empty()).then_some(all)));
     });
 }
 /// Reads the limits the tools left on this computer, and whatever else the settings name.
@@ -378,6 +533,18 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         let mut all: Vec<Plan> = std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)).into_iter().collect();
         if cfg.codex {
             all.extend(codex());
+        }
+        if cfg.gemini {
+            let gf = data_dir().join("gemini-limits.json");
+            if let Ok(t) = std::fs::read_to_string(&gf) {
+                for mut p in usage::own(&t, "gemini", age(&gf).unwrap_or(0)) {
+                    if p.maker.eq_ignore_ascii_case("gemini") || p.name.to_ascii_lowercase().contains("gemini") {
+                        p.id = "gemini".into();
+                        p.maker = "Gemini".into();
+                    }
+                    all.push(p);
+                }
+            }
         }
         let files = t3_files();
         let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
@@ -397,12 +564,13 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
             all.extend(own);
         }
         all = usage::merge(all);
-        // Claude and Codex first, accounts of one service together.
+        // Gemini, Claude, and Codex first, accounts of one service together.
         let maker: Vec<String> = all.iter().map(|p| p.maker.clone()).collect();
         all.sort_by_key(|p| match p.id.as_str() {
-            "claude" => 0,
-            "codex" => 1,
-            _ => 2 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
+            "gemini" => 0,
+            "claude" => 1,
+            "codex" => 2,
+            _ => 3 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
         });
         link.send(Msg::Limits(all, found));
     });

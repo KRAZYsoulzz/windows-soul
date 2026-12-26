@@ -92,6 +92,7 @@ pub enum Island {
     Disk,
     Network,
     Ai,
+    Hearth,
     Github,
     ScreenTime,
     Wallpaper,
@@ -99,7 +100,7 @@ pub enum Island {
 
 impl Island {
     pub const ALL: &'static [Island] =
-        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper];
+        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Hearth, Island::Github, Island::ScreenTime, Island::Wallpaper];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
@@ -160,6 +161,8 @@ pub struct Look {
 #[serde(default)]
 pub struct Bar {
     pub edge: Edge,
+    /// Continuous bar scale multiplier (0.65 – 1.30).
+    pub scale: f32,
     pub order: Vec<Island>,
     pub all_screens: bool,
     pub hide: Hide,
@@ -167,6 +170,8 @@ pub struct Bar {
     pub reserve_space: bool,
     pub magnify: bool,
     pub labels: bool,
+    /// Open islands and pills on hover (folds back when the pointer leaves).
+    pub hover_open: bool,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
@@ -191,6 +196,8 @@ pub struct Home {
 pub struct WeatherCfg {
     pub town: Option<Town>,
     pub units: Units,
+    /// Show wind speed next to the temperature on the bar (great for disc golf / outdoor sports).
+    pub show_wind: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -229,6 +236,8 @@ pub struct Feeds {
     pub github: String,
     pub calendars: Vec<String>,
     pub clipboard: bool,
+    /// Optional NFL team abbreviation (e.g. "DAL", "KC") for game-day pill/bar badge.
+    pub nfl_team: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -237,6 +246,8 @@ pub struct Ai {
     /// Read what T3 Code knows.
     pub t3: bool,
     pub codex: bool,
+    /// Read Gemini limits from `gemini-limits.json` in the data folder.
+    pub gemini: bool,
     /// Files and https addresses with numbers of one's own.
     pub sources: Vec<String>,
     pub number: Number,
@@ -261,7 +272,7 @@ impl Default for General {
             clock: Clock::Auto,
             week_starts_monday: true,
             welcomed: false,
-            updates: true,
+            updates: false,
         }
     }
 }
@@ -285,12 +296,14 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            scale: 1.0,
+            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai, Hearth],
             all_screens: true,
             hide: Hide::Never,
             reserve_space: true,
             magnify: true,
             labels: true,
+            hover_open: true,
             pins: None,
             hidden_apps: vec![],
             icons: BTreeMap::new(),
@@ -305,7 +318,7 @@ impl Default for Home {
 }
 impl Default for WeatherCfg {
     fn default() -> Self {
-        Self { town: None, units: Units::Celsius }
+        Self { town: None, units: Units::Celsius, show_wind: true }
     }
 }
 impl Default for SearchCfg {
@@ -325,13 +338,13 @@ impl Default for Games {
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), calendars: vec![], clipboard: true }
+        Self { github: String::new(), calendars: vec![], clipboard: true, nfl_team: String::new() }
     }
 }
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self { t3: true, codex: true, gemini: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
     }
 }
 impl Ai {

@@ -257,35 +257,44 @@ impl App {
         self.previews(hit, spot.map(|s| (s.act, s.tip)));
     }
 
-    /// Tooltips, and pictures of an app's windows when pointing at it.
+    /// What panel opens when resting on this bar spot.
+    fn hover_panel(&self, slot: Option<Slot>, act: Option<&Act>) -> Option<What> {
+        if !matches!(slot, Some(Slot::Bar(_))) {
+            return None;
+        }
+        match act? {
+            Act::App(id) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| What::Windows(t.id.clone())),
+            Act::Open(What::Shot) => Some(What::Shot),
+            Act::Toggle(w) if self.st.cfg.bar.hover_open && matches!(w, What::Home | What::Weather | What::Quick(_) | What::Widget(_)) => Some(w.clone()),
+            _ => None,
+        }
+    }
+
+    /// Tooltips, and opening pills / window previews when pointing at them.
     fn previews(&mut self, hit: Option<(isize, Slot, Option<Place>)>, spot: Option<(Act, Option<String>)>) {
         self.hide_tip();
         // Whoever has just called the bar is still looking for something, not pointing at it.
         let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
-        let rest = if calling { 1000 } else { 450 };
-        let windows = match &spot {
-            Some((Act::App(id), _)) if matches!(hit, Some((_, Slot::Bar(_), _))) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| t.id.clone()),
-            _ => None,
-        };
+        let rest = if calling { 300 } else { 160 };
+        let target = self.hover_panel(hit.map(|h| h.1), spot.as_ref().map(|s| &s.0));
         if self.soft {
-            let over_it = matches!(hit, Some((_, s, _)) if s == Slot::Pop || matches!(s, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&p.what) == Some(i))));
-            match (&windows, self.panel()) {
-                (Some(a), Some(What::Windows(b))) if a == b => self.cancel(Tick::Unhover),
-                // From one app to the next without waiting.
-                (Some(_), Some(What::Windows(_))) => {
+            let over_it = matches!(hit, Some((_, s, _)) if s == Slot::Pop || matches!(s, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&p.what) == Some(i) || matches!(p.what, What::Widget(w) if w == i))));
+            match (&target, self.panel()) {
+                (Some(a), Some(b)) if a == b => self.cancel(Tick::Unhover),
+                // Sliding from one island/app to the next switches quickly.
+                (Some(_), Some(_)) => {
                     self.cancel(Tick::Unhover);
-                    self.after(Tick::Tip, 60);
+                    self.after(Tick::Tip, 75);
                 }
                 _ if over_it => self.cancel(Tick::Unhover),
                 _ => self.after(Tick::Unhover, 260),
             }
-            if windows.is_none() && spot.as_ref().is_some_and(|s| s.1.is_some()) {
+            if target.is_none() && spot.as_ref().is_some_and(|s| s.1.is_some()) {
                 self.after(Tick::Tip, rest);
             }
-        } else if self.shown.panel.is_none() && matches!(spot, Some((Act::Open(What::Shot), _))) {
-            // Long enough for a pointer that only passes by.
-            self.after(Tick::Tip, 140);
-        } else if windows.is_some() && self.shown.panel.is_none() || windows.is_none() && spot.is_some_and(|s| s.1.is_some()) {
+        } else if self.shown.panel.is_none() && target.is_some() {
+            self.after(Tick::Tip, rest);
+        } else if target.is_none() && spot.as_ref().is_some_and(|s| s.1.is_some()) {
             self.after(Tick::Tip, rest);
         }
     }
@@ -304,16 +313,11 @@ impl App {
         }
         let Some((s, r)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
         let mon = self.screens[n].m.id;
-        if let (Act::App(id), Slot::Bar(_)) = (&s.act, slot) {
-            if self.st.tasks.iter().any(|t| t.id == *id && !t.windows.is_empty()) {
-                if self.soft || self.shown.panel.is_none() {
-                    self.open_soft(What::Windows(id.clone()), mon, r);
-                }
-                return;
+        if let Some(what) = self.hover_panel(Some(slot), Some(&s.act)) {
+            if self.soft || self.shown.panel.is_none() {
+                self.open_soft(what, mon, r);
             }
-        }
-        if matches!(s.act, Act::Open(What::Shot)) && self.shown.panel.is_none() {
-            return self.open_soft(What::Shot, mon, r);
+            return;
         }
         if let Some(t) = s.tip.filter(|t| !t.is_empty()) {
             if self.soft {
@@ -527,12 +531,20 @@ impl App {
                 }
             }
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
+            Slide::BarScale => self.set(|c| c.bar.scale = (0.65 + 0.65 * v).clamp(0.65, 1.30)),
         }
     }
     fn slide_end(&mut self, s: &Slide) {
         // A song is moved once, when the finger lifts.
         if let (Slide::Seek, Some(t)) = (s, &self.st.track) {
             let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
+        }
+        if matches!(s, Slide::BarScale) {
+            let open = self.shown.panel.clone();
+            self.start_over();
+            if let Some(p) = open {
+                self.open(p.what, Some(p.monitor), None);
+            }
         }
     }
 

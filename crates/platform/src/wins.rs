@@ -354,11 +354,16 @@ fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT,
     r.left <= q.left && r.top <= q.top && r.right >= q.right && r.bottom >= q.bottom
 }
 
+/// True when the foreground window is the Windows desktop (e.g. after Win+D).
+pub fn is_desktop(h: isize) -> bool {
+    h != 0 && matches!(class(hwnd(h)).as_str(), "WorkerW" | "Progman")
+}
+
 /// The monitor a window covers completely, taskbar area included.
 pub fn fullscreen(h: isize) -> Option<isize> {
     unsafe {
         let w = hwnd(h);
-        if h == 0 || !IsWindowVisible(w).as_bool() || cloaked(w) {
+        if h == 0 || !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() || cloaked(w) {
             return None;
         }
         let mut pid = 0;

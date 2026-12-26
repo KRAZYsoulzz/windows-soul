@@ -130,6 +130,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
         Island::Ai => w("AI limits"),
+        Island::Hearth => w("Hearth"),
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
@@ -199,6 +200,13 @@ pub fn degrees(st: &State, t: f32) -> String {
     let t = if st.cfg.weather.units == smooth_core::config::Units::Fahrenheit { t * 1.8 + 32.0 } else { t };
     format!("{}°", t.round() as i32)
 }
+pub fn wind_speed(st: &State, kmh: f32) -> String {
+    if st.cfg.weather.units == smooth_core::config::Units::Fahrenheit {
+        format!("{:.0} mph", kmh * 0.621_371)
+    } else {
+        format!("{:.0} km/h", kmh)
+    }
+}
 pub fn net_glyph(st: &State) -> char {
     let n = &st.net;
     if n.name.is_empty() {
@@ -254,6 +262,16 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
                     f.gap(5.0);
                     f.text(&degrees(st, w.temp), 13.0, 600, c.text);
+                    if st.cfg.weather.show_wind {
+                        f.gap(6.0);
+                        f.text(&wind_speed(st, w.wind), 11.5, 400, c.dim);
+                    }
+                });
+            }
+            if let Some(g) = st.game.as_ref().filter(|g| g.today || g.live) {
+                let label = if g.live { format!("🏈 {} · {}", g.matchup, g.status) } else { format!("🏈 {} · {}", g.matchup, g.status) };
+                chunk(f, &g.matchup, g.status.clone(), Act::Url("https://www.espn.com/nfl/scoreboard".into()), &mut |f| {
+                    f.text(&label, 12.0, 600, if g.live { c.accent } else { c.text });
                 });
             }
             let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
@@ -361,6 +379,27 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.icon(g::BOLT, 14.0, c.dim);
                 f.gap(7.0);
                 f.text(tr("AI limits"), 12.5, 400, c.dim);
+            }
+        }
+        Island::Hearth => {
+            f.icon(g::HOME, 14.0, c.accent);
+            f.gap(7.0);
+            if let Some(h) = &st.hearth {
+                let todo = h.chores.iter().filter(|x| !x.done).count();
+                if !h.dinner.is_empty() {
+                    let short: String = h.dinner.chars().take(20).collect();
+                    f.text(&short, 12.5, 600, c.text);
+                    if todo > 0 {
+                        f.gap(7.0);
+                        f.text(&format!("{todo}"), 12.0, 600, c.accent);
+                    }
+                } else if todo > 0 {
+                    f.text(&format!("{todo} chores"), 12.5, 600, c.text);
+                } else {
+                    f.text("Hearth", 12.5, 600, c.text);
+                }
+            } else {
+                f.text("Hearth", 12.5, 400, c.dim);
             }
         }
         Island::Github => {

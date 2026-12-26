@@ -28,6 +28,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
+            Island::Hearth => (410.0, 420.0f32.min(max)),
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
@@ -131,6 +132,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
         }
         Island::Ai => limits(ui, a),
+        Island::Hearth => hearth(ui, a),
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
@@ -208,7 +210,7 @@ fn weather(ui: &mut Ui, mut a: Rect) {
     ui.right(sky_name(w.sky), rect(h.x, h.y + 32.0, h.w, 18.0), 12.5, 400, c.dim);
     a.cut_top(8.0);
     let row = a.cut_top(24.0).columns(3, 4.0);
-    for (r, (l, v)) in row.into_iter().zip([(tr("Feels like"), degrees(st, w.feels)), (tr("Wind"), format!("{:.0} km/h", w.wind)), (tr("Humidity"), format!("{:.0}%", w.humidity))]) {
+    for (r, (l, v)) in row.into_iter().zip([(tr("Feels like"), degrees(st, w.feels)), (tr("Wind"), wind_speed(st, w.wind)), (tr("Humidity"), format!("{:.0}%", w.humidity))]) {
         let lw = ui.p.measure(l, 12.0, 400) + 5.0;
         ui.text(l, r, 12.0, 400, c.faint);
         ui.text(&v, rect(r.x + lw, r.y, r.w - lw, r.h), 12.0, 600, c.dim);
@@ -482,10 +484,81 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool) {
     ui.text(&w.title, h, 12.0, 400, ui.c.text);
     let shot = rect(r.x + 8.0, r.y + 34.0, r.w - 16.0, r.h - 42.0);
     ui.p.fill(shot, 9.0, ui.c.card);
-    if !w.minimized {
-        ui.out.thumbs.push((w.hwnd, shot));
-    } else if let Some(id) = ui.st.owner.get(&w.hwnd) {
+    if let Some(id) = ui.st.owner.get(&w.hwnd) {
         ui.picture(&IconRef::App(id.clone()), shot.center(40.0, 40.0));
+    }
+    ui.out.thumbs.push((w.hwnd, shot));
+}
+
+fn hearth(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let Some(h) = &st.hearth else {
+        title(ui, &mut a, "Hearth", "");
+        return ui.empty(a, g::HOME, "No Hearth data yet", "Add hearth.json or hearth-sync.json in your Windows Soul data folder");
+    };
+    let heading = if h.household.is_empty() { "Hearth" } else { &h.household };
+    let mut head = a.cut_top(30.0);
+    a.cut_top(6.0);
+    if !h.url.is_empty() {
+        let bw = ui.p.measure("Open", 12.0, 600) + 22.0;
+        ui.button(head.cut_right(bw).center(bw, 26.0), None, "Open", Kind::Quiet, Act::Url(h.url.clone()));
+    }
+    ui.text(heading, head, 15.0, 600, c.text);
+
+    // Tonight's dinner card
+    let dinner_r = a.cut_top(64.0);
+    a.cut_top(10.0);
+    ui.card(dinner_r);
+    let mut dq = dinner_r.inset(14.0, 10.0);
+    ui.text("TONIGHT'S DINNER", dq.cut_top(15.0), 10.5, 600, c.accent);
+    let meal = if h.dinner.is_empty() { "Not planned yet" } else { &h.dinner };
+    ui.text(meal, dq.cut_top(20.0), 14.0, 600, c.text);
+    if !h.dinner_notes.is_empty() {
+        ui.text(&h.dinner_notes, dq, 11.5, 400, c.dim);
+    }
+
+    // Today's chores (clickable to toggle done!)
+    let left = h.chores.iter().filter(|x| !x.done).count();
+    let mut ch = a.cut_top(22.0);
+    ui.right(&format!("{left} left"), ch.cut_right(64.0), 11.5, 600, if left > 0 { c.accent } else { c.dim });
+    ui.text("Today's chores", ch, 12.5, 600, c.dim);
+    a.cut_top(4.0);
+    if h.chores.is_empty() {
+        ui.text("Chore-free day!", a.cut_top(24.0), 12.5, 400, c.faint);
+    } else {
+        for (idx, ch_item) in h.chores.iter().take(5).enumerate() {
+            let mut r = a.cut_top(28.0);
+            ui.spot(r, &ch_item.name, 8.0, Act::HearthToggleChore(idx));
+            ui.p.icon(if ch_item.done { g::CHECK } else { g::TODO }, r.cut_left(22.0), 12.5, if ch_item.done { c.accent } else { c.dim });
+            if !ch_item.assignee.is_empty() {
+                ui.right(&ch_item.assignee, r.cut_right(70.0), 11.5, 400, c.faint);
+            }
+            ui.text(&ch_item.name, r, 12.5, if ch_item.done { 400 } else { 600 }, if ch_item.done { c.faint } else { c.text });
+        }
+    }
+
+    // Today's events
+    if !h.events.is_empty() && a.h > 56.0 {
+        a.cut_top(8.0);
+        ui.text("Schedule", a.cut_top(20.0), 12.5, 600, c.dim);
+        a.cut_top(4.0);
+        for ev in h.events.iter().take(3) {
+            if a.h < 24.0 {
+                break;
+            }
+            let mut r = a.cut_top(24.0);
+            if !ev.time.is_empty() {
+                ui.right(&ev.time, r.cut_right(76.0), 11.5, 600, c.accent);
+            }
+            ui.text(&ev.title, r, 12.5, 400, c.text);
+        }
+    }
+
+    // Footer: groceries + latest message
+    if a.h >= 24.0 {
+        let foot = a.cut_bottom(22.0);
+        let msg = h.messages.first().map(|m| format!("{}: {}", m.author, m.body)).unwrap_or_else(|| format!("Groceries: {} items on list", h.groceries_left));
+        ui.text(&msg, foot, 11.5, 400, c.faint);
     }
 }
 

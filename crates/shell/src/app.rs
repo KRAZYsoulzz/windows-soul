@@ -67,6 +67,8 @@ pub enum Tick {
     Rescan,
     Weather,
     Calendars,
+    Hearth,
+    Game,
     Github,
     Limits,
     Agents,
@@ -309,7 +311,7 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Hearth, Tick::Game, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
         a.arrived();
@@ -604,6 +606,18 @@ impl App {
                     self.after(Tick::Calendars, 30 * 60_000);
                 }
             }
+            Tick::Hearth => {
+                jobs::hearth(&self.link);
+                self.after(Tick::Hearth, 3 * 60_000);
+            }
+            Tick::Game => {
+                if !self.st.cfg.feeds.nfl_team.is_empty() {
+                    jobs::nfl_game(&self.link, self.st.cfg.feeds.nfl_team.clone());
+                    self.after(Tick::Game, 5 * 60_000);
+                } else {
+                    self.st.game = None;
+                }
+            }
             Tick::Github => {
                 if !self.st.cfg.feeds.github.is_empty() {
                     jobs::github(&self.link, &self.st.cfg.feeds.github);
@@ -615,12 +629,8 @@ impl App {
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
-                let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
-                if now != self.agents_at {
-                    self.agents_at = now;
-                    jobs::agents(&self.link);
-                }
-                self.after(Tick::Agents, 2000);
+                jobs::agents(&self.link);
+                self.after(Tick::Agents, 3000);
             }
             Tick::Agents => {
                 (self.agents_at, self.st.agents) = (None, None);
@@ -979,6 +989,32 @@ impl App {
                 st.events = v;
                 self.dirty |= topic::AGENDA;
             }
+            Msg::Hearth(h) => {
+                if let Some(ref nh) = h {
+                    if let Some(m) = nh.messages.first() {
+                        let sig = if !m.id.is_empty() { m.id.clone() } else { format!("{}:{}", m.author, m.body) };
+                        let had_prev = st.last_hearth_msg.is_some();
+                        if st.last_hearth_msg.as_deref() != Some(sig.as_str()) {
+                            st.last_hearth_msg = Some(sig);
+                            if had_prev {
+                                let title = format!("Hearth · {}", m.author);
+                                let body = m.body.clone();
+                                self.say(&title, &body);
+                            }
+                        }
+                    }
+                }
+                if self.st.hearth != h {
+                    self.st.hearth = h;
+                    self.dirty |= topic::AGENDA | topic::VIEW;
+                }
+            }
+            Msg::Game(g) => {
+                if st.game != g {
+                    st.game = g;
+                    self.dirty |= topic::WEATHER | topic::VIEW;
+                }
+            }
             Msg::Github(v) => {
                 st.github = v;
                 self.dirty |= topic::GITHUB;
@@ -1271,15 +1307,18 @@ impl App {
         let front = wins::foreground();
         let mut covered: Vec<isize> = vec![];
         self.reached.clear();
+        let on_desktop = wins::is_desktop(front);
         for s in &self.screens {
             let reaches = |w: &wins::Win| !w.minimized && wins::reaches(w.hwnd, s.m.id, s.area(&self.st));
-            if self.st.cfg.bar.hide == Hide::Covered && self.st.wins.iter().any(reaches) {
+            if !on_desktop && self.st.cfg.bar.hide == Hide::Covered && self.st.wins.iter().any(reaches) {
                 self.reached.push(s.m.id);
             }
-            // What is in front on that screen decides, not only what has the keyboard.
-            let top = self.st.wins.iter().find(|w| w.monitor == s.m.id && !w.minimized).map(|w| w.hwnd);
-            if [Some(front), top].into_iter().flatten().any(|h| wins::fullscreen(h) == Some(s.m.id)) {
-                covered.push(s.m.id);
+            // What is in front on that screen decides, not only what has the keyboard — unless the user pressed Win+D to show the desktop.
+            if !on_desktop {
+                let top = self.st.wins.iter().find(|w| w.monitor == s.m.id && !w.minimized).map(|w| w.hwnd);
+                if [Some(front), top].into_iter().flatten().any(|h| wins::fullscreen(h) == Some(s.m.id)) {
+                    covered.push(s.m.id);
+                }
             }
         }
         let game = self.st.cfg.games.step_aside && !covered.is_empty() && {
@@ -1291,9 +1330,6 @@ impl App {
             self.game = game;
             if game {
                 self.close(false);
-                keys::stop();
-            } else {
-                self.take_over();
             }
             for s in &self.screens {
                 s.vanish(game);
@@ -1427,6 +1463,11 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        if self.game {
+            for s in &self.screens {
+                s.vanish(false);
+            }
+        }
         self.close_menu();
         self.cancel(Tick::Unhover);
         // A screen that has just lost its bar cannot show anything.
@@ -1522,7 +1563,7 @@ impl App {
             }
             What::Settings(_) => {
                 let c = &self.st.cfg;
-                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
+                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github), (Field::NflTeam, &c.feeds.nfl_team)] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
@@ -1536,6 +1577,11 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
+        if self.game {
+            for s in &self.screens {
+                s.vanish(true);
+            }
+        }
         self.commit_field();
         self.set_field(None);
         self.forget_password();
@@ -1867,6 +1913,10 @@ impl App {
         if was.feeds.github != now.feeds.github {
             self.st.github.clear();
             self.later(Tick::Github, 0);
+        }
+        if was.feeds.nfl_team != now.feeds.nfl_team {
+            self.st.game = None;
+            self.later(Tick::Game, 0);
         }
         if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps {
             self.windows();

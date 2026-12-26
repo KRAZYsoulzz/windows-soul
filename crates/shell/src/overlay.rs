@@ -174,7 +174,7 @@ impl Overlay {
         })
     }
     fn inside(gfx: &Rc<Gfx>, st: &State, m: &Monitor, show: isize, input: isize) -> Result<Overlay> {
-        let scale = m.scale * st.cfg.general.size.factor();
+        let scale = m.scale * st.cfg.general.size.factor() * st.cfg.bar.scale.clamp(0.65, 1.30);
         let c = &gfx.compositor;
         // Not the topmost layer: live pictures of windows go above it.
         let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(smooth_platform::util::hwnd(show), false)? };
@@ -493,8 +493,11 @@ impl Overlay {
         if list.is_empty() {
             self.thumbs.clear();
             self.thumbs_at = None;
+        } else if self.sheet.is_some() {
+            self.thumbs_at = None;
+            self.thumbs.show(&list, 9.0 * self.scale);
         } else {
-            self.thumbs_at = Some(Instant::now() + if self.sheet.is_some() { motion.content_out() / 2 } else { motion.popover() });
+            self.thumbs_at = Some(Instant::now() + motion.popover());
         }
     }
     fn wanted_pictures(&self) -> Vec<(isize, Rect)> {

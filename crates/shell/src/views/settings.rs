@@ -177,6 +177,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Disk => tr("Disks"),
         Island::Network => tr("Network"),
         Island::Ai => tr("AI limits"),
+        Island::Hearth => "Hearth",
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
@@ -224,6 +225,11 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Bar => {
             l.section(tr("Position"));
+            let pct = format!("{}%", (cfg.bar.scale.clamp(0.65, 1.30) * 100.0).round() as u32);
+            if let Some(q) = l.row("Scale", &pct, 230.0) {
+                let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+                l.ui.slider(r, (cfg.bar.scale.clamp(0.65, 1.30) - 0.65) / 0.65, None, "Scale", Slide::BarScale);
+            }
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
             l.pick(
@@ -243,6 +249,7 @@ fn rows(l: &mut List, p: Page) {
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
             }
             l.section(tr("Apps"));
+            l.toggle("Open pills on hover", "Rest on any island or pill to peek, move away to fold back", cfg.bar.hover_open, |c| c.bar.hover_open ^= true);
             l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
             l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
             for id in &cfg.bar.hidden_apps {
@@ -346,6 +353,7 @@ fn rows(l: &mut List, p: Page) {
             } else {
                 l.button("Claude Code", tr("Reads your limits from its status line, never your account"), tr("Connect"), Act::ClaudeSetup);
             }
+            l.toggle("Gemini", "Reads gemini-limits.json in your Windows Soul data folder", cfg.ai.gemini, |c| c.ai.gemini ^= true);
             l.toggle("Codex", tr("Reads what it writes down on this PC"), cfg.ai.codex, |c| c.ai.codex ^= true);
             for (i, s) in cfg.ai.sources.iter().enumerate() {
                 let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
@@ -398,6 +406,7 @@ fn rows(l: &mut List, p: Page) {
                 }
             }
             l.pick(tr("Units"), "", picks!(cfg.weather.units, weather.units; "°C" => Units::Celsius, "°F" => Units::Fahrenheit));
+            l.toggle("Show wind on the bar", "Handy for disc golf and outdoor plans", cfg.weather.show_wind, |c| c.weather.show_wind ^= true);
             l.section(tr("Calendars"));
             for (i, u) in cfg.feeds.calendars.iter().enumerate() {
                 l.button(
@@ -414,6 +423,7 @@ fn rows(l: &mut List, p: Page) {
             l.field(tr("Add a calendar"), tr("Private .ics address from Google, Outlook or Apple"), Field::Calendar, "https://…");
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
+            l.field("NFL game-day badge", "Team code (e.g. DAL, KC, PHI) — leave empty to hide", Field::NflTeam, "DAL");
         }
         Page::Privacy => {
             l.section(tr("What stays here"));

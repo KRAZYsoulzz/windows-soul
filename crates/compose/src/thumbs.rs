@@ -121,27 +121,8 @@ impl Thumbs {
             let k = (at.w / w).min(at.h / h).min(1.0);
             let q = at.center((w * k).round(), (h * k).round());
             let q = rect(q.x.round(), q.y.round(), q.w, q.h);
-            let whole = RECT { left: 0, top: 0, right: size.cx, bottom: size.cy };
-            if let (Some(f), Some(t)) = (shared(), self.tree()) {
-                const ENABLE_3D: u32 = 0x400_0000;
-                let p = DWM_THUMBNAIL_PROPERTIES {
-                    dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | ENABLE_3D,
-                    rcDestination: whole,
-                    rcSource: whole,
-                    opacity: 255,
-                    fVisible: true.into(),
-                    ..Default::default()
-                };
-                let (mut v, mut id) = (std::ptr::null_mut(), 0isize);
-                if f(win, source, 2, &p, t.dev.as_raw(), &mut v, &mut id).is_ok() && !v.is_null() {
-                    let v = IUnknown::from_raw(v);
-                    if let Ok(page) = place(t, &v, q, k, (w, h), radius) {
-                        let _ = DwmUnregisterThumbnail(plain);
-                        return Some(Pic { source: src, at, fills: q, k, id, page: Some(page) });
-                    }
-                    let _ = DwmUnregisterThumbnail(id);
-                }
-            }
+            // Standard DWM thumbnails reliably composite Chromium/Edge/Electron GPU swapchains and minimized cached windows across all Win11 builds.
+            let _ = radius;
             let p = Pic { source: src, at, fills: q, k, id: plain, page: None };
             p.put();
             Some(p)

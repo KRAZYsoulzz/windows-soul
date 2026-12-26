@@ -122,6 +122,93 @@ pub fn contributions(html: &str) -> Vec<(Date, u8, u32)> {
     out
 }
 
+/// Hearth household snapshot (read from `hearth.json`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hearth {
+    pub household: String,
+    pub url: String,
+    pub dinner: String,
+    pub dinner_notes: String,
+    pub chores: Vec<HearthChore>,
+    pub events: Vec<HearthEvent>,
+    pub groceries_left: u32,
+    pub messages: Vec<HearthMsg>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HearthChore {
+    pub id: String,
+    pub name: String,
+    pub assignee: String,
+    pub done: bool,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HearthEvent {
+    pub title: String,
+    pub time: String,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HearthMsg {
+    pub id: String,
+    pub author: String,
+    pub body: String,
+}
+
+pub fn hearth(json: &str) -> Option<Hearth> {
+    serde_json::from_str::<Hearth>(json).ok()
+}
+
+/// NFL game-day status for any team abbreviation (e.g. "DAL", "KC") parsed from ESPN's public scoreboard.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SportsGame {
+    pub team: String,
+    pub matchup: String,
+    pub status: String,
+    pub live: bool,
+    pub today: bool,
+}
+
+pub fn nfl_game_from_espn(json: &str, team_abbr: &str, today_iso: &str) -> Option<SportsGame> {
+    let team = team_abbr.trim().to_ascii_uppercase();
+    if team.is_empty() {
+        return None;
+    }
+    let v: Value = serde_json::from_str(json).ok()?;
+    for ev in v.get("events")?.as_array()? {
+        let short = ev.get("shortName").and_then(Value::as_str).unwrap_or_default();
+        if !short.split(|c: char| !c.is_ascii_alphanumeric()).any(|t| t.eq_ignore_ascii_case(&team)) {
+            continue;
+        }
+        let date = ev.get("date").and_then(Value::as_str).unwrap_or_default();
+        let today = date.starts_with(today_iso);
+        let st = ev.pointer("/status/type")?;
+        let state = st.get("state").and_then(Value::as_str).unwrap_or_default();
+        let live = state == "in";
+        let detail = st.get("shortDetail").and_then(Value::as_str).unwrap_or_default().to_string();
+        let mut matchup = short.to_string();
+        if live || state == "post" {
+            if let Some(comps) = ev.pointer("/competitions/0/competitors").and_then(Value::as_array) {
+                let parts: Vec<String> = comps
+                    .iter()
+                    .filter_map(|c| {
+                        let abbr = c.pointer("/team/abbreviation")?.as_str()?;
+                        let score = c.get("score").and_then(Value::as_str).unwrap_or("0");
+                        Some(format!("{abbr} {score}"))
+                    })
+                    .collect();
+                if parts.len() == 2 {
+                    matchup = format!("{} - {}", parts[0], parts[1]);
+                }
+            }
+        }
+        return Some(SportsGame { team, matchup, status: detail, live, today });
+    }
+    None
+}
+
 /// `"key" "value"` pairs anywhere in a Valve KeyValues file.
 pub fn vdf<'a>(text: &'a str, key: &str) -> Vec<&'a str> {
     text.lines()
@@ -157,6 +244,23 @@ mod tests {
         .unwrap();
         assert_eq!((w.sky, w.hours.len(), w.hours[0].0, w.days[0].3), (Sky::Rain, 2, 11, Sky::Storm));
         assert!(weather("{}").is_none());
+    }
+    #[test]
+    fn reads_hearth_snapshot() {
+        let h = hearth(r#"{"household":"My Hearth","dinner":"Tacos","chores":[{"name":"Dishes","assignee":"Alex","done":false}]}"#).unwrap();
+        assert_eq!(h.household, "My Hearth");
+        assert_eq!(h.dinner, "Tacos");
+        assert_eq!(h.chores.len(), 1);
+        assert!(hearth("not json").is_none());
+    }
+    #[test]
+    fn reads_nfl_espn() {
+        let j = r#"{"events":[{"shortName":"PHI @ DAL","date":"2026-12-27T21:25Z","status":{"type":{"state":"pre","shortDetail":"Sun 3:25 PM"}}}]}"#;
+        let g = nfl_game_from_espn(j, "DAL", "2026-12-27").unwrap();
+        assert_eq!(g.matchup, "PHI @ DAL");
+        assert!(g.today);
+        assert!(!g.live);
+        assert!(nfl_game_from_espn(j, "KC", "2026-12-27").is_none());
     }
     #[test]
     fn reads_contributions() {

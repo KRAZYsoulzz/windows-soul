@@ -105,6 +105,7 @@ pub enum Field {
     WifiPassword,
     Town,
     Github,
+    NflTeam,
     Calendar,
     /// A file or address with limits.
     Limits,
@@ -122,6 +123,7 @@ pub enum Slide {
     App(String),
     Seek,
     Tint,
+    BarScale,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,6 +162,7 @@ pub enum Act {
     EndProcess(u32),
     Window(isize),
     CloseWindow(isize),
+    HearthToggleChore(usize),
     Media(os::media::Cmd),
     Timer(i64),
     Focus,
@@ -389,6 +392,9 @@ pub struct State {
     pub screen: ScreenTime,
     pub accounts: Vec<Plan>,
     pub found: crate::jobs::Found,
+    pub hearth: Option<smooth_core::feeds::Hearth>,
+    pub last_hearth_msg: Option<String>,
+    pub game: Option<smooth_core::feeds::SportsGame>,
     pub github: Vec<(Date, u8, u32)>,
     pub update: Update,
     pub wallpaper: Option<Rc<Bitmap>>,
@@ -470,6 +476,9 @@ impl State {
             screen: Default::default(),
             accounts: vec![],
             found: Default::default(),
+            hearth: None,
+            last_hearth_msg: None,
+            game: None,
             github: vec![],
             update: Update::default(),
             wallpaper: None,

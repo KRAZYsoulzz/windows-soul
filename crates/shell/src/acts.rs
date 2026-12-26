@@ -125,6 +125,21 @@ impl App {
                 wins::close(h);
                 self.after(Tick::Windows, 200);
             }
+            Act::HearthToggleChore(idx) => {
+                if let Some(h) = &mut self.st.hearth {
+                    if let Some(ch) = h.chores.get_mut(idx) {
+                        ch.done = !ch.done;
+                        let (id, done) = (ch.id.clone(), ch.done);
+                        if let Ok(json) = serde_json::to_string_pretty(h) {
+                            let _ = smooth_core::store::write_atomic(&smooth_platform::util::data_dir().join("hearth.json"), json.as_bytes());
+                        }
+                        if !id.is_empty() {
+                            jobs::hearth_patch_chore(id, done);
+                        }
+                        self.dirty |= topic::AGENDA | topic::VIEW;
+                    }
+                }
+            }
 
             Act::Media(c) => {
                 if c == media::Cmd::Toggle {
@@ -562,7 +577,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::NflTeam => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -576,6 +591,10 @@ impl App {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();
                 self.set(|c| c.feeds.github = name)
+            }
+            Field::NflTeam => {
+                let team = t.trim().to_ascii_uppercase();
+                self.set(|c| c.feeds.nfl_team = team)
             }
             _ => {}
         }
