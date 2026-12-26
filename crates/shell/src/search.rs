@@ -1,9 +1,9 @@
 //! What typing in Start finds.
 use crate::state::*;
 use crate::ui::g;
-use smooth_core::i18n::tr;
-use smooth_core::removal::Remove;
-use smooth_core::{calc, quickadd, search};
+use soul_core::i18n::tr;
+use soul_core::removal::Remove;
+use soul_core::{calc, quickadd, search};
 
 /// Pages of Windows settings people look for, with words they might type.
 const PAGES: &[(&str, &str, char)] = &[
@@ -34,13 +34,14 @@ const PAGES: &[(&str, &str, char)] = &[
 ];
 
 fn hit(title: &str, sub: &str, icon: IconRef, kind: &'static str, act: Act, score: i32) -> Hit {
-    Hit { title: title.into(), sub: sub.into(), icon, act, kind, more: vec![], score }
+    Hit { title: title.into(), sub: sub.into(), icon, act, kind, swatch: None, frecency_key: String::new(), more: vec![], score }
 }
 
 pub fn app_hit(st: &State, id: &str, score: i32) -> Hit {
     let key = st.cfg.bar.icons.get(id).cloned().unwrap_or(id.into());
     let game = id.starts_with("steam:");
     let mut h = hit(&st.app_name(id), "", IconRef::App(key), if game { tr("Game") } else { tr("App") }, Act::Launch(id.into()), score);
+    h.frecency_key = format!("app:{id}");
     h.more = with_app(st, id).concat();
     h
 }
@@ -87,7 +88,7 @@ pub fn pins_changed(st: &mut State) {
         h.more = more.unwrap_or(std::mem::take(&mut h.more));
     }
 }
-pub fn file_hit(f: &smooth_platform::files::Hit) -> Hit {
+pub fn file_hit(f: &soul_platform::files::Hit) -> Hit {
     let dir = std::path::Path::new(&f.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let mut h = hit(&f.name, &dir, IconRef::File(f.path.clone()), if f.folder { tr("Folder") } else { tr("File") }, Act::Url(f.path.clone()), 60);
     h.more = vec![(g::FOLDER, tr("Show in folder"), Act::Reveal(f.path.clone())), (g::COPY, tr("Copy the path"), Act::Copy(f.path.clone()))];
@@ -101,27 +102,88 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         return vec![];
     }
     let mut v = vec![];
-    if let Some(x) = calc::eval(q) {
-        let s = calc::show(x);
-        v.push(hit(&s, q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s.replace(' ', "")), 1000));
+    if let Some(ans) = calc::evaluate(q) {
+        let mut h = hit(&ans.value, &ans.detail, IconRef::Glyph(if ans.color.is_some() { g::PICKER } else { g::CALC }), if ans.color.is_some() { tr("Colour") } else { tr("Result") }, Act::Copy(ans.copy.clone()), 1000);
+        h.swatch = ans.color;
+        if let Some(col) = ans.color {
+            let (r, g, b) = ((col.r * 255.0).round() as u8, (col.g * 255.0).round() as u8, (col.b * 255.0).round() as u8);
+            let rgb_s = format!("rgb({r}, {g}, {b})");
+            h.more.push((g::COPY, tr("Copy RGB"), Act::Copy(rgb_s)));
+        }
+        v.push(h);
     }
     let words: Vec<&str> = q.split_whitespace().collect();
     if words.len() > 1 && ["timer", "minutnik"].contains(&words[0].to_lowercase().as_str()) {
         if let Some(s) = quickadd::duration(&words[1..].join(" ")) {
-            v.push(hit(&format!("{} {}", tr("Timer"), smooth_core::date::exact(s)), "", IconRef::Glyph(g::TIMER), tr("Command"), Act::Timer(s), 990));
+            v.push(hit(&format!("{} {}", tr("Timer"), soul_core::date::exact(s)), "", IconRef::Glyph(g::TIMER), tr("Command"), Act::Timer(s), 990));
+        }
+    }
+    // Quick Hearth grocery add: `hearth milk` or `buy eggs`.
+    if words.len() > 1 && matches!(words[0].to_ascii_lowercase().as_str(), "hearth" | "grocery" | "buy") {
+        let item = words[1..].join(" ");
+        v.push(hit(&format!("{}: {item}", tr("Add to Hearth groceries")), "Hearth", IconRef::Glyph(g::HOME), tr("Command"), Act::HearthAddGrocery(item), 985));
+    }
+    // Quick kill running app: `kill chrome`.
+    if words.len() > 1 && words[0].eq_ignore_ascii_case("kill") {
+        let target = words[1..].join(" ");
+        for t in &st.tasks {
+            if !t.windows.is_empty() {
+                let name = st.app_name(&t.id);
+                if let Some(s) = search::score(&target, &name) {
+                    v.push(hit(&format!("{} {name}", tr("End task")), &t.id, IconRef::App(t.id.clone()), tr("Command"), Act::EndTask(t.id.clone()), 960 + s / 10));
+                }
+            }
+        }
+    }
+    // Inline clipboard search: `clip <query>`.
+    if words.len() > 1 && words[0].eq_ignore_ascii_case("clip") {
+        let subq = words[1..].join(" ");
+        for id in st.stash.find(&subq, soul_core::stash::Sort::All).into_iter().take(5) {
+            if let Some(item) = st.stash.get(id) {
+                let title = crate::views::clips::title(item);
+                v.push(hit(&title, &crate::views::clips::about(item), IconRef::Glyph(g::STASH), tr("Clipboard"), Act::Paste(id), 945));
+            }
+        }
+    }
+    // Quick snap commands for the previous foreground window: `snap left/right/max/center`.
+    if words.len() == 2 && words[0].eq_ignore_ascii_case("snap") && st.active != 0 {
+        use soul_core::layout::SnapZone;
+        let zone = match words[1].to_ascii_lowercase().as_str() {
+            "left" | "l" => Some(SnapZone::LeftHalf),
+            "right" | "r" => Some(SnapZone::RightHalf),
+            "top" | "up" => Some(SnapZone::TopHalf),
+            "bottom" | "down" => Some(SnapZone::BottomHalf),
+            "max" | "full" => Some(SnapZone::Maximize),
+            "center" | "focus" | "c" => Some(SnapZone::CenterFocus),
+            _ => None,
+        };
+        if let Some(z) = zone {
+            v.push(hit(&format!("Snap: {}", z.label()), &st.wins.iter().find(|w| w.hwnd == st.active).map(|w| w.title.clone()).unwrap_or_default(), IconRef::Glyph(g::WINDOW), tr("Command"), Act::SnapWindow(st.active, z), 975));
+        }
+    }
+    // User-defined custom web bangs (`config.search.bangs`).
+    if words.len() > 1 {
+        let k = words[0].to_ascii_lowercase();
+        if let Some(tpl) = st.cfg.search.bangs.get(&k) {
+            let rest = words[1..].join(" ");
+            let enc = search::encode(&rest);
+            let url = if tpl.contains("{}") { tpl.replace("{}", &enc) } else { format!("{tpl}{enc}") };
+            v.push(hit(&format!("{}: {rest}", k.to_uppercase()), &url, IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(url.clone()), 955));
         }
     }
     if let Some((name, url)) = search::shortcut(q) {
         v.push(hit(&format!("{}: {}", name, words[1..].join(" ")), "", IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(url), 950));
     }
+    let now_utc = soul_platform::util::now();
     for a in &st.apps {
         if let Some(s) = search::score(q, &a.name) {
-            // Something already open or pinned is more likely to be meant.
+            // Something already open or pinned is more likely to be meant; frecency lifts repeat picks.
             let known = st.tasks.iter().any(|t| t.id == a.id) as i32 * 25;
-            v.push(app_hit(st, &a.id, s + known));
+            let freq = st.frecency.boost(&format!("app:{}", a.id), now_utc);
+            v.push(app_hit(st, &a.id, s + known + freq));
         }
     }
-    let commands: [(&'static str, char, Act); 13] = [
+    let commands: [(&'static str, char, Act); 17] = [
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
@@ -135,13 +197,20 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Colour picker", g::PICKER, Act::ColorPicker),
         ("Task Manager", g::SPEED, Act::Url("taskmgr.exe".into())),
         ("Weather", g::SUN, Act::Open(What::Weather)),
+        ("Do not disturb", g::BELL, Act::Set(std::rc::Rc::new(|c| c.alerts.do_not_disturb ^= true))),
+        ("Mute microphone", g::MIC, Act::MicMute),
+        ("Hearth", g::HOME, Act::Open(What::Widget(soul_core::config::Island::Hearth))),
+        ("AI Agents", g::BOLT, Act::Open(What::Agents)),
     ];
     for (name, glyph, act) in commands {
         if name == "Weather" && st.weather.is_none() {
             continue;
         }
         if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
-            v.push(hit(tr(name), smooth_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30));
+            let freq = st.frecency.boost(&format!("cmd:{name}"), now_utc);
+            let mut h = hit(tr(name), soul_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30 + freq);
+            h.frecency_key = format!("cmd:{name}");
+            v.push(h);
         }
     }
     for (name, url, glyph) in PAGES {
@@ -182,9 +251,9 @@ pub fn refresh(st: &State, query: &str, previous: &[Hit]) -> Vec<Hit> {
 mod tests {
     use super::*;
     fn state() -> State {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let look = soul_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
         let mut st = State::new(Default::default(), look);
-        st.apps = ["Notepad", "Notion", "Steam", "Calculator"].iter().map(|n| smooth_platform::apps::App { id: n.to_lowercase(), name: n.to_string(), ..Default::default() }).collect();
+        st.apps = ["Notepad", "Notion", "Steam", "Calculator"].iter().map(|n| soul_platform::apps::App { id: n.to_lowercase(), name: n.to_string(), ..Default::default() }).collect();
         st
     }
     #[test]
@@ -242,7 +311,7 @@ mod tests {
         walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
         all.retain(|t| !t.contains("\").skip"));
         assert!(all.len() > 300);
-        let missing: Vec<_> = all.iter().filter(|t| !smooth_core::i18n::known(t)).collect();
+        let missing: Vec<_> = all.iter().filter(|t| !soul_core::i18n::known(t)).collect();
         assert!(missing.is_empty(), "{missing:?}");
     }
     #[test]
@@ -253,7 +322,7 @@ mod tests {
     fn refresh_drops_uninstalled_apps_and_keeps_files() {
         let mut st = state();
         let mut prev = results(&st, "notep");
-        prev.push(file_hit(&smooth_platform::files::Hit { name: "notes.txt".into(), path: r"C:\notes.txt".into(), folder: false }));
+        prev.push(file_hit(&soul_platform::files::Hit { name: "notes.txt".into(), path: r"C:\notes.txt".into(), folder: false }));
         st.apps.retain(|a| a.id != "notepad");
         let after = refresh(&st, "notep", &prev);
         assert!(!after.iter().any(|h| matches!(&h.act, Act::Launch(id) if id == "notepad")));

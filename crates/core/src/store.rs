@@ -113,6 +113,150 @@ impl ScreenTime {
     }
 }
 
+/// Frecency tracker for Start launcher: frequently and recently chosen items float to the top.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Frecency {
+    pub items: BTreeMap<String, FrecencyEntry>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FrecencyEntry {
+    pub count: u32,
+    pub last: i64,
+}
+impl Frecency {
+    pub fn record(&mut self, key: &str, now: i64) {
+        if key.is_empty() {
+            return;
+        }
+        let e = self.items.entry(key.to_string()).or_default();
+        e.count = e.count.saturating_add(1);
+        e.last = now;
+        // Keep bounded to the 400 most recently used entries.
+        if self.items.len() > 400 {
+            let mut by_age: Vec<(String, i64)> = self.items.iter().map(|(k, v)| (k.clone(), v.last)).collect();
+            by_age.sort_by_key(|x| x.1);
+            for (k, _) in by_age.into_iter().take(self.items.len() - 400) {
+                self.items.remove(&k);
+            }
+        }
+    }
+    /// Score boost in `0..=260` combining frequency and recency half-life.
+    pub fn boost(&self, key: &str, now: i64) -> i32 {
+        let Some(e) = self.items.get(key) else { return 0 };
+        let age_hours = ((now - e.last).max(0) as f64) / 3600.0;
+        let recency = match age_hours {
+            h if h < 4.0 => 4.0,
+            h if h < 24.0 => 2.8,
+            h if h < 168.0 => 1.6,
+            h if h < 720.0 => 0.8,
+            _ => 0.35,
+        };
+        ((e.count.min(40) as f64).ln_1p() * 48.0 * recency).round().min(260.0) as i32
+    }
+}
+
+/// Persistent quick scratchpad sticky notes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StickyNote {
+    pub id: u64,
+    pub title: String,
+    pub body: String,
+    pub pinned: bool,
+    pub updated: i64,
+}
+
+/// Daily habit streak entry for the Habit Tracker widget.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Habit {
+    pub name: String,
+    /// `YYYY-MM-DD` keys of completed days.
+    pub days: Vec<String>,
+}
+impl Habit {
+    pub fn done_on(&self, day: Date) -> bool {
+        self.days.iter().any(|d| d == &day.key())
+    }
+    pub fn toggle(&mut self, day: Date) {
+        let k = day.key();
+        if let Some(i) = self.days.iter().position(|d| d == &k) {
+            self.days.remove(i);
+        } else {
+            self.days.push(k);
+            self.days.sort();
+            self.days.dedup();
+            if self.days.len() > 120 {
+                self.days.drain(0..self.days.len() - 120);
+            }
+        }
+    }
+    pub fn streak(&self, today: Date) -> u32 {
+        let start = if self.done_on(today) { 0 } else { 1 };
+        (start..120i64).take_while(|i| self.done_on(today.add(-i))).count() as u32
+    }
+}
+
+/// Countdown milestone (birthday, trip, release, game day).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Milestone {
+    pub title: String,
+    pub date: Date,
+}
+
+/// Saved window workspace arrangement.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedWindow {
+    pub app_id: String,
+    pub exe: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub maximized: bool,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Workspace {
+    pub name: String,
+    pub windows: Vec<SavedWindow>,
+}
+
+/// Picked colour history (most recent first, max 16).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColorLog {
+    pub colors: Vec<String>,
+}
+impl ColorLog {
+    pub fn push(&mut self, hex: String) {
+        let h = hex.to_uppercase();
+        self.colors.retain(|c| c != &h);
+        self.colors.insert(0, h);
+        self.colors.truncate(16);
+    }
+}
+
+/// User-saved scratchpad, habits, milestones, workspaces, and colour palette history.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Vault {
+    pub notes: Vec<StickyNote>,
+    pub habits: Vec<Habit>,
+    pub milestones: Vec<Milestone>,
+    pub workspaces: Vec<Workspace>,
+    pub colors: ColorLog,
+    /// Custom quick-launch bookmarks: `(label, target_or_url)`.
+    pub bookmarks: Vec<(String, String)>,
+    /// Watched local Git repository paths.
+    pub repos: Vec<String>,
+    /// World clock zones: `(label, utc_offset_minutes)`.
+    pub clocks: Vec<(String, i32)>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,7 +269,7 @@ mod tests {
     }
     #[test]
     fn broken_file_is_kept() {
-        let p = std::env::temp_dir().join(format!("smooth-test-{}.json", std::process::id()));
+        let p = std::env::temp_dir().join(format!("soul-test-{}.json", std::process::id()));
         std::fs::write(&p, "{oops").unwrap();
         let v: Vec<Todo> = load(&p);
         assert!(v.is_empty() && p.with_extension("bad").exists());
@@ -136,7 +280,7 @@ mod tests {
     }
     #[test]
     fn reads_what_editors_write() {
-        let p = std::env::temp_dir().join(format!("smooth-read-{}.txt", std::process::id()));
+        let p = std::env::temp_dir().join(format!("soul-read-{}.txt", std::process::id()));
         let bad = p.with_extension("bad");
         assert_eq!(read(&p), None);
         for (bytes, text, kept) in [(&b"\xef\xbb\xbf\xc5\xbb"[..], "Ż", false), (b"\xff\xfe\x7b\x01a\0", "Ża", false), (b"a = \xaf", "a = \u{fffd}", true)] {
@@ -156,5 +300,28 @@ mod tests {
         s.add(d, "Edge", 60);
         assert_eq!((s.total(d), s.top(d, 1)), (210, vec![("Edge".into(), 120)]));
         assert_eq!(s.days.len(), 1);
+    }
+    #[test]
+    fn frecency_habits_and_colors() {
+        let mut f = Frecency::default();
+        f.record("app:code", 10_000);
+        f.record("app:code", 10_050);
+        assert!(f.boost("app:code", 10_100) > f.boost("app:code", 10_100 + 86400 * 10));
+        assert_eq!(f.boost("unknown", 10_100), 0);
+
+        let d = Date::new(2026, 12, 26);
+        let mut h = Habit { name: "Hydrate".into(), days: vec![] };
+        h.toggle(d.add(-2));
+        h.toggle(d.add(-1));
+        h.toggle(d);
+        assert_eq!(h.streak(d), 3);
+        h.toggle(d);
+        assert_eq!(h.streak(d), 2);
+
+        let mut cl = ColorLog::default();
+        cl.push("#7aa2f7".into());
+        cl.push("#ffffff".into());
+        cl.push("#7aa2f7".into());
+        assert_eq!(cl.colors, ["#7AA2F7", "#FFFFFF"]);
     }
 }

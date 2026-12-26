@@ -1,8 +1,8 @@
 //! Open windows: which there are, whose they are, and what can be done with them.
 use crate::util::{file_stem, hwnd, id, process_path, text};
 use crate::Post;
-use smooth_core::layout::land;
-use smooth_core::{rect, Rect};
+use soul_core::layout::{land, snap_rect, snap_zone, SnapZone};
+use soul_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -29,6 +29,7 @@ pub struct Win {
     pub exe: String,
     pub pid: u32,
     pub minimized: bool,
+    pub topmost: bool,
     pub monitor: isize,
 }
 
@@ -147,7 +148,8 @@ impl Lister {
                 }
                 let o = owners.entry(id(h)).or_insert_with(|| owner_of(h)).clone();
                 let monitor = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize };
-                Some(Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: unsafe { IsIconic(h).as_bool() }, monitor })
+                let ex = unsafe { WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32) };
+                Some(Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: unsafe { IsIconic(h).as_bool() }, topmost: ex.contains(WS_EX_TOPMOST), monitor })
             })
             .collect();
         let live: std::collections::HashSet<isize> = out.iter().map(|w| w.hwnd).collect();
@@ -208,6 +210,8 @@ pub struct Landing {
     /// Its real place, which includes the invisible edges that are there to be grabbed.
     place: Rect,
     maximized: bool,
+    /// Magnetic snap zone if dropped near an edge or corner.
+    pub snap: Option<SnapZone>,
 }
 fn from(r: RECT) -> Rect {
     rect(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32)
@@ -231,9 +235,11 @@ pub fn landing(h: isize, x: i32, y: i32) -> Option<Landing> {
         };
         let (was, to) = (MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST));
         let (old, new) = (info(was)?, info(to)?);
+        let work = from(new.rcWork);
         let hidden = IsIconic(w).as_bool();
         let maximized = IsZoomed(w).as_bool() || hidden && p.flags.contains(WPF_RESTORETOMAXIMIZED);
-        if maximized && !hidden && was == to {
+        let snap = snap_zone((x as f32, y as f32), work);
+        if maximized && !hidden && was == to && snap.is_none() {
             return None;
         }
         let mut place = from(p.rcNormalPosition);
@@ -242,9 +248,9 @@ pub fn landing(h: isize, x: i32, y: i32) -> Option<Landing> {
             let mut r = RECT::default();
             GetWindowRect(w, &mut r).ok()?;
             place = from(r);
-            if r == old.rcMonitor {
+            if r == old.rcMonitor && snap.is_none() {
                 let all = from(new.rcMonitor);
-                return (was != to).then_some(Landing { monitor: id_of(to), seen: all, place: all, maximized });
+                return (was != to).then_some(Landing { monitor: id_of(to), seen: all, place: all, maximized, snap: None });
             }
             let mut q = RECT::default();
             if DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32).is_ok() {
@@ -253,9 +259,14 @@ pub fn landing(h: isize, x: i32, y: i32) -> Option<Landing> {
         }
         let k = dpi(to) / dpi(was);
         let [l, t, r, b] = edges;
-        let seen = land(((place.w - l - r) * k, (place.h - t - b) * k), (x as f32, y as f32), from(new.rcWork));
+        if let Some((zone, target)) = snap {
+            let max = zone == SnapZone::Maximize;
+            let place = rect(target.x - l * k, target.y - t * k, target.w + (l + r) * k, target.h + (t + b) * k);
+            return Some(Landing { monitor: id_of(to), seen: target, place, maximized: max, snap: Some(zone) });
+        }
+        let seen = land(((place.w - l - r) * k, (place.h - t - b) * k), (x as f32, y as f32), work);
         let place = rect(seen.x - l * k, seen.y - t * k, seen.w + (l + r) * k, seen.h + (t + b) * k);
-        Some(Landing { monitor: id_of(to), seen: if maximized { from(new.rcWork) } else { seen }, place, maximized })
+        Some(Landing { monitor: id_of(to), seen: if maximized { work } else { seen }, place, maximized, snap: None })
     }
 }
 /// Move it there. `false` when Windows does not allow it, because the program
@@ -289,6 +300,63 @@ pub fn move_to(h: isize, l: &Landing) -> bool {
 }
 fn id_of(m: HMONITOR) -> isize {
     m.0 as isize
+}
+pub fn is_topmost(h: isize) -> bool {
+    if h == 0 {
+        return false;
+    }
+    unsafe { WINDOW_EX_STYLE(GetWindowLongW(hwnd(h), GWL_EXSTYLE) as u32).contains(WS_EX_TOPMOST) }
+}
+pub fn set_topmost(h: isize, on: bool) -> bool {
+    if h == 0 {
+        return false;
+    }
+    unsafe {
+        SetWindowPos(hwnd(h), Some(if on { HWND_TOPMOST } else { HWND_NOTOPMOST }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).is_ok()
+    }
+}
+/// Snap a window directly to a zone on its current monitor.
+pub fn snap_window(h: isize, zone: SnapZone) -> bool {
+    if h == 0 {
+        return false;
+    }
+    unsafe {
+        let w = hwnd(h);
+        let m = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(m, &mut i).as_bool() {
+            return false;
+        }
+        if zone == SnapZone::Maximize && IsZoomed(w).as_bool() {
+            return ShowWindowAsync(w, SW_RESTORE).as_bool();
+        }
+        let work = from(i.rcWork);
+        let target = snap_rect(zone, work);
+        let mut edges = [0.0f32; 4];
+        let mut r = RECT::default();
+        let mut q = RECT::default();
+        if !IsIconic(w).as_bool() && !IsZoomed(w).as_bool() && GetWindowRect(w, &mut r).is_ok()
+            && DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32).is_ok()
+        {
+            edges = [q.left - r.left, q.top - r.top, r.right - q.right, r.bottom - q.bottom].map(|e| e.max(0) as f32);
+        }
+        let [l, t, rr, b] = edges;
+        let place = rect(target.x - l, target.y - t, target.w + l + rr, target.h + t + b);
+        move_to(h, &Landing { monitor: id_of(m), seen: target, place, maximized: zone == SnapZone::Maximize, snap: Some(zone) })
+    }
+}
+/// Move a window to the next (`dir > 0`) or previous (`dir < 0`) monitor, preserving proportional placement.
+pub fn move_monitor(h: isize, dir: i32) -> bool {
+    let mons = crate::util::monitors();
+    if mons.len() < 2 || h == 0 {
+        return false;
+    }
+    let cur = unsafe { MonitorFromWindow(hwnd(h), MONITOR_DEFAULTTONEAREST).0 as isize };
+    let idx = mons.iter().position(|m| m.id == cur).unwrap_or(0);
+    let next = &mons[(idx as isize + if dir >= 0 { 1 } else { -1 }).rem_euclid(mons.len() as isize) as usize];
+    let cx = next.x + next.w / 2;
+    let cy = next.y + next.h / 2;
+    landing(h, cx, cy).is_some_and(|l| move_to(h, &l))
 }
 pub fn minimize(h: isize) {
     unsafe {

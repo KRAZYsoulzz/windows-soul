@@ -1,17 +1,17 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
-use smooth_core::agents::Agent;
-use smooth_core::color::Color;
-use smooth_core::date::{self, Date};
-use smooth_core::feeds::{self, Town, Weather};
-use smooth_core::i18n::tr;
-use smooth_core::ics::{self, Event};
-use smooth_core::removal::Remove;
-use smooth_core::stash::{is_shot, Picture, StashKind};
-use smooth_core::usage::{self, Plan};
-use smooth_platform as os;
-use smooth_platform::image::Pixels;
-use smooth_platform::util::{data_dir, hwnd, thread, to_local};
-use smooth_platform::Post;
+use soul_core::agents::Agent;
+use soul_core::color::Color;
+use soul_core::date::{self, Date};
+use soul_core::feeds::{self, Town, Weather};
+use soul_core::i18n::tr;
+use soul_core::ics::{self, Event};
+use soul_core::removal::Remove;
+use soul_core::stash::{is_shot, Picture, StashKind};
+use soul_core::usage::{self, Plan};
+use soul_platform as os;
+use soul_platform::image::Pixels;
+use soul_platform::util::{data_dir, hwnd, thread, to_local};
+use soul_platform::Post;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -45,7 +45,7 @@ pub enum Msg {
     /// Installed apps changed on this computer.
     AppsChanged,
     /// What is pinned to the Windows taskbar.
-    Pins(Vec<smooth_core::tasks::Shortcut>),
+    Pins(Vec<soul_core::tasks::Shortcut>),
     Name(String, String),
     Recent(Vec<(String, String)>),
     Files(String, Vec<os::files::Hit>),
@@ -53,7 +53,9 @@ pub enum Msg {
     Towns(Vec<Town>),
     Events(Vec<Event>),
     Hearth(Option<feeds::Hearth>),
-    Game(Option<feeds::SportsGame>),
+    /// Rollback a failed optimistic chore toggle if offline/error.
+    HearthChoreRollback(usize, bool),
+    Games(Vec<feeds::SportsGame>),
     Github(Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
@@ -180,7 +182,7 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
             let what = if shot { tr("Screenshot") } else { tr("Picture") };
             let path = own.join(format!("{what} {}.png", date::stamp(os::util::local_now())));
             match png {
-                Some(b) => smooth_core::store::write_atomic(&path, b).ok()?,
+                Some(b) => soul_core::store::write_atomic(&path, b).ok()?,
                 None => os::image::save_png(&path, p).ok()?,
             }
             path
@@ -225,7 +227,7 @@ pub fn apps(link: &Link) {
                 v.push(g);
             }
         }
-        v.sort_by_key(|a| a.name.chars().flat_map(|c| smooth_core::search::fold(c).to_lowercase()).collect::<String>());
+        v.sort_by_key(|a| a.name.chars().flat_map(|c| soul_core::search::fold(c).to_lowercase()).collect::<String>());
         // A newer scan has started in the meantime.
         if APPS.load(SeqCst) == turn {
             link.send(Msg::Apps(v));
@@ -298,8 +300,8 @@ pub fn weather(link: &Link, t: &Town) {
     thread("weather", move || link.send(Msg::Weather(os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
 }
 pub fn towns(link: &Link, name: &str) {
-    let lang = if smooth_core::i18n::polish() { "pl" } else { "en" };
-    let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", smooth_core::search::encode(name));
+    let lang = if soul_core::i18n::polish() { "pl" } else { "en" };
+    let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", soul_core::search::encode(name));
     let link = link.clone();
     thread("towns", move || link.send(Msg::Towns(os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));
 }
@@ -315,7 +317,7 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
             let copy = dir.join(format!("{:016x}.ics", hash(u)));
             let text = match os::web::get(u) {
                 Ok(t) if t.contains("BEGIN:VCALENDAR") => {
-                    let _ = smooth_core::store::write_atomic(&copy, t.as_bytes());
+                    let _ = soul_core::store::write_atomic(&copy, t.as_bytes());
                     t
                 }
                 _ => std::fs::read_to_string(&copy).unwrap_or_default(),
@@ -365,27 +367,46 @@ fn t3_files() -> Option<Vec<PathBuf>> {
     v.sort();
     Some(v)
 }
+/// Read saved Hearth Supabase sync configuration (if configured in Settings or `hearth-sync.json`).
+#[derive(Clone, Debug, Default)]
+pub struct HearthSync {
+    pub url: String,
+    pub key: String,
+    pub household_id: String,
+    pub app_url: String,
+}
+
+pub fn load_hearth_sync() -> HearthSync {
+    let Ok(raw) = std::fs::read_to_string(data_dir().join("hearth-sync.json")) else { return HearthSync::default() };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else { return HearthSync::default() };
+    let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
+    HearthSync { url: get("url"), key: get("key"), household_id: get("household_id"), app_url: get("app_url") }
+}
+pub fn save_hearth_sync(cfg: &HearthSync) -> std::io::Result<()> {
+    let val = serde_json::json!({
+        "url": cfg.url,
+        "key": cfg.key,
+        "household_id": cfg.household_id,
+        "app_url": cfg.app_url,
+    });
+    let json = serde_json::to_string_pretty(&val).map_err(std::io::Error::other)?;
+    soul_core::store::write_atomic(&data_dir().join("hearth-sync.json"), json.as_bytes())
+}
+
 pub fn hearth(link: &Link) {
     let link = link.clone();
     thread("hearth", move || {
         let dir = data_dir();
         let cache = dir.join("hearth.json");
-        let sync_cfg = dir.join("hearth-sync.json");
-        if let Ok(raw) = std::fs::read_to_string(&sync_cfg) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-                let url = v.get("url").and_then(|x| x.as_str()).unwrap_or_default().trim_end_matches('/');
-                let key = v.get("key").and_then(|x| x.as_str()).unwrap_or_default();
-                let hid = v.get("household_id").and_then(|x| x.as_str()).unwrap_or_default();
-                let app_url = v.get("app_url").and_then(|x| x.as_str()).unwrap_or_default();
-                if !url.is_empty() && !key.is_empty() && !hid.is_empty() {
-                    if let Some(live) = fetch_hearth_supabase(url, key, hid, app_url) {
-                        if let Ok(json) = serde_json::to_string_pretty(&live) {
-                            let _ = smooth_core::store::write_atomic(&cache, json.as_bytes());
-                        }
-                        link.send(Msg::Hearth(Some(live)));
-                        return;
-                    }
+        let sync = load_hearth_sync();
+        let url = sync.url.trim_end_matches('/');
+        if !url.is_empty() && !sync.key.is_empty() && !sync.household_id.is_empty() {
+            if let Some(live) = fetch_hearth_supabase(url, &sync.key, &sync.household_id, &sync.app_url) {
+                if let Ok(json) = serde_json::to_string_pretty(&live) {
+                    let _ = soul_core::store::write_atomic(&cache, json.as_bytes());
                 }
+                link.send(Msg::Hearth(Some(live)));
+                return;
             }
         }
         let h = std::fs::read_to_string(&cache).ok().and_then(|t| feeds::hearth(&t));
@@ -398,7 +419,8 @@ fn fetch_hearth_supabase(url: &str, key: &str, hid: &str, app_url: &str) -> Opti
     let hdrs = [("apikey", key), ("Authorization", auth.as_str()), ("Accept", "application/json")];
     let today = Date::of(os::util::local_now());
     let today_iso = format!("{:04}-{:02}-{:02}", today.y, today.m, today.d);
-    let dow = today.weekday();
+    // Hearth stores `days_of_week` in JS convention (0 = Sunday .. 6 = Saturday).
+    let js_dow = ((today.weekday() + 1) % 7) as i64;
     let get = |path: &str| -> Option<serde_json::Value> {
         let body = os::web::request("GET", &format!("{url}/rest/v1/{path}"), &hdrs, None).ok()?;
         serde_json::from_str(&body).ok()
@@ -432,7 +454,7 @@ fn fetch_hearth_supabase(url: &str, key: &str, hid: &str, app_url: &str) -> Opti
                 return None;
             }
             let on_date = e.get("event_date").and_then(|x| x.as_str()) == Some(today_iso.as_str());
-            let on_dow = e.get("days_of_week").and_then(|x| x.as_array()).is_some_and(|a| a.iter().any(|d| d.as_i64() == Some(dow as i64)));
+            let on_dow = e.get("days_of_week").and_then(|x| x.as_array()).is_some_and(|a| a.iter().any(|d| d.as_i64() == Some(js_dow)));
             if !on_date && !on_dow {
                 return None;
             }
@@ -443,7 +465,7 @@ fn fetch_hearth_supabase(url: &str, key: &str, hid: &str, app_url: &str) -> Opti
     let groceries_left = get(&format!("grocery_items?household_id=eq.{hid}&done=eq.false&select=id"))
         .and_then(|v| v.as_array().map(|a| a.len() as u32))
         .unwrap_or(0);
-    let messages: Vec<feeds::HearthMsg> = get(&format!("messages?household_id=eq.{hid}&select=id,author_label,body,people(name)&order=created_at.desc&limit=3"))
+    let messages: Vec<feeds::HearthMsg> = get(&format!("messages?household_id=eq.{hid}&select=id,author_label,body,people(name)&order=created_at.desc&limit=5"))
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default()
         .into_iter()
@@ -458,39 +480,88 @@ fn fetch_hearth_supabase(url: &str, key: &str, hid: &str, app_url: &str) -> Opti
     Some(feeds::Hearth { household, url: app_url.to_string(), dinner, dinner_notes, chores, events, groceries_left, messages })
 }
 
-pub fn hearth_patch_chore(id: String, done: bool) {
+pub fn hearth_patch_chore(link: &Link, idx: usize, id: String, done: bool) {
+    let link = link.clone();
     thread("hearth-patch", move || {
-        let Ok(raw) = std::fs::read_to_string(data_dir().join("hearth-sync.json")) else { return };
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else { return };
-        let url = v.get("url").and_then(|x| x.as_str()).unwrap_or_default().trim_end_matches('/');
-        let key = v.get("key").and_then(|x| x.as_str()).unwrap_or_default();
-        if url.is_empty() || key.is_empty() {
+        let sync = load_hearth_sync();
+        let url = sync.url.trim_end_matches('/');
+        if url.is_empty() || sync.key.is_empty() {
             return;
         }
-        let auth = format!("Bearer {key}");
-        let hdrs = [("apikey", key), ("Authorization", auth.as_str()), ("Content-Type", "application/json")];
+        let auth = format!("Bearer {}", sync.key);
+        let hdrs = [("apikey", sync.key.as_str()), ("Authorization", auth.as_str()), ("Content-Type", "application/json")];
         let body = format!(r#"{{"status":"{}"}}"#, if done { "done" } else { "todo" });
-        let _ = os::web::request("PATCH", &format!("{url}/rest/v1/chore_instances?id=eq.{id}"), &hdrs, Some(body.as_bytes()));
+        if os::web::request("PATCH", &format!("{url}/rest/v1/chore_instances?id=eq.{id}"), &hdrs, Some(body.as_bytes())).is_err() {
+            link.send(Msg::HearthChoreRollback(idx, !done));
+        }
     });
 }
 
-pub fn nfl_game(link: &Link, team: String) {
+pub fn hearth_add_grocery(link: &Link, item: String) {
+    let link = link.clone();
+    thread("hearth-grocery", move || {
+        let sync = load_hearth_sync();
+        let url = sync.url.trim_end_matches('/');
+        if url.is_empty() || sync.key.is_empty() || sync.household_id.is_empty() {
+            return;
+        }
+        let auth = format!("Bearer {}", sync.key);
+        let hdrs = [("apikey", sync.key.as_str()), ("Authorization", auth.as_str()), ("Content-Type", "application/json")];
+        let payload = serde_json::json!({ "household_id": sync.household_id, "name": item, "done": false }).to_string();
+        if os::web::request("POST", &format!("{url}/rest/v1/grocery_items"), &hdrs, Some(payload.as_bytes())).is_ok() {
+            hearth(&link);
+        }
+    });
+}
+
+pub fn hearth_send_msg(link: &Link, author: String, body: String) {
+    let link = link.clone();
+    thread("hearth-msg", move || {
+        let sync = load_hearth_sync();
+        let url = sync.url.trim_end_matches('/');
+        if url.is_empty() || sync.key.is_empty() || sync.household_id.is_empty() {
+            return;
+        }
+        let auth = format!("Bearer {}", sync.key);
+        let hdrs = [("apikey", sync.key.as_str()), ("Authorization", auth.as_str()), ("Content-Type", "application/json")];
+        let payload = serde_json::json!({ "household_id": sync.household_id, "author_label": author, "body": body }).to_string();
+        if os::web::request("POST", &format!("{url}/rest/v1/messages"), &hdrs, Some(payload.as_bytes())).is_ok() {
+            hearth(&link);
+        }
+    });
+}
+
+pub fn sports_games(link: &Link, spec: String) {
     let link = link.clone();
     thread("sports", move || {
-        if team.trim().is_empty() {
-            return link.send(Msg::Game(None));
+        let teams = feeds::parse_sports_teams(&spec);
+        if teams.is_empty() {
+            return link.send(Msg::Games(vec![]));
         }
         let today = Date::of(os::util::local_now());
         let today_iso = format!("{:04}-{:02}-{:02}", today.y, today.m, today.d);
-        let g = os::web::get("https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard")
-            .ok()
-            .and_then(|t| feeds::nfl_game_from_espn(&t, &team, &today_iso));
-        link.send(Msg::Game(g));
+        let mut by_league: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for (l, t) in teams {
+            by_league.entry(l).or_default().push(t);
+        }
+        let mut out = vec![];
+        for (league, list) in by_league {
+            let Some((code, api, default_url)) = feeds::espn_scoreboard_url(&league) else { continue };
+            let Ok(json) = os::web::get(api) else { continue };
+            for team in list {
+                if let Some(g) = feeds::game_from_espn(&json, code, &team, &today_iso, default_url) {
+                    out.push(g);
+                }
+            }
+        }
+        out.sort_by_key(|g| (!g.live, !g.today, g.final_game));
+        link.send(Msg::Games(out));
     });
 }
 
-/// Scans Antigravity's local brain transcripts to report active / recently finished agent runs.
+/// Scans Antigravity's local brain directories for real conversation titles, active work, and waiting states.
 fn antigravity_agents() -> Vec<Agent> {
+    use std::io::{Read, Seek, SeekFrom};
     let Some(home) = std::env::var_os("USERPROFILE") else { return vec![] };
     let brain = PathBuf::from(home).join(r".gemini\antigravity\brain");
     let Ok(entries) = std::fs::read_dir(&brain) else { return vec![] };
@@ -506,27 +577,78 @@ fn antigravity_agents() -> Vec<Agent> {
         let Ok(mod_time) = meta.modified() else { continue };
         let Ok(age) = now.duration_since(mod_time) else { continue };
         let secs = age.as_secs();
-        if secs > 600 {
+        if secs > 900 {
             continue;
         }
-        let id = format!("agy:{}", e.file_name().to_string_lossy());
-        let phase = if secs <= 12 { smooth_core::agents::Phase::Working } else { smooth_core::agents::Phase::Done };
+        let conv = e.file_name().to_string_lossy().into_owned();
+        let id = format!("agy:{conv}");
+        let title = antigravity_title(&path, &log).unwrap_or_else(|| "Antigravity".into());
+        // Read tail of transcript (at most 12 KB) to distinguish waiting/question vs active work vs done.
+        let mut tail = String::new();
+        if let Ok(mut f) = std::fs::File::open(&log) {
+            let len = meta.len();
+            let _ = f.seek(SeekFrom::Start(len.saturating_sub(12 * 1024)));
+            let mut buf = vec![];
+            if f.read_to_end(&mut buf).is_ok() {
+                tail = String::from_utf8_lossy(&buf).into_owned();
+            }
+        }
+        let last_line = tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+        let waiting_q = last_line.contains("ask_question") || last_line.contains("\"RequestFeedback\":true");
+        let phase = if waiting_q && secs < 600 {
+            soul_core::agents::Phase::Question
+        } else if secs <= 15 {
+            soul_core::agents::Phase::Working
+        } else {
+            soul_core::agents::Phase::Done
+        };
         let run = format!("{}", meta.len() / 256);
-        out.push(Agent { id, title: "Antigravity".into(), project: String::new(), run, phase });
+        out.push(Agent { id, title, project: "Antigravity".into(), run, phase });
     }
+    out.sort_by_key(|a| (!a.phase.waits(), a.phase != soul_core::agents::Phase::Working));
     out
 }
 
-pub fn agents(link: &Link) {
+fn antigravity_title(dir: &std::path::Path, log: &std::path::Path) -> Option<String> {
+    // 1. Prefer `# Heading` from plan.md or task.md if present.
+    for name in ["plan.md", "task.md", "implementation_plan.md"] {
+        if let Ok(s) = std::fs::read_to_string(dir.join(name)) {
+            if let Some(h) = s.lines().find_map(|l| l.trim().strip_prefix("# ").map(str::trim)).filter(|h| !h.is_empty()) {
+                return Some(h.chars().take(48).collect());
+            }
+        }
+    }
+    // 2. Otherwise inspect the opening lines of transcript.jsonl for the user's request text.
+    let mut f = std::fs::File::open(log).ok()?;
+    let mut buf = [0u8; 4096];
+    let n = std::io::Read::read(&mut f, &mut buf).ok()?;
+    let head = String::from_utf8_lossy(&buf[..n]);
+    for line in head.lines().take(6) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let text = v.get("text").or_else(|| v.get("content")).or_else(|| v.pointer("/message/content")).and_then(|x| x.as_str());
+        if let Some(t) = text {
+            let clean = t.trim().trim_start_matches("<USER_REQUEST>").trim();
+            let first = clean.lines().find(|l| !l.trim().is_empty())?.trim();
+            if first.len() >= 3 {
+                return Some(first.chars().take(46).collect());
+            }
+        }
+    }
+    None
+}
+
+pub fn agents(link: &Link, watch_antigravity: bool) {
     let link = link.clone();
     thread("agents", move || {
-        let mut all = os::agents::root().and_then(|r| os::agents::read(&r)).map(|r| smooth_core::agents::agents(&r)).unwrap_or_default();
-        all.extend(antigravity_agents());
+        let mut all = os::agents::root().and_then(|r| os::agents::read(&r)).map(|r| soul_core::agents::agents(&r)).unwrap_or_default();
+        if watch_antigravity {
+            all.extend(antigravity_agents());
+        }
         link.send(Msg::Agents((!all.is_empty()).then_some(all)));
     });
 }
 /// Reads the limits the tools left on this computer, and whatever else the settings name.
-pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
+pub fn limits(link: &Link, cfg: &soul_core::config::Ai) {
     let (link, cfg) = (link.clone(), cfg.clone());
     thread("limits", move || {
         let f = claude_file();
@@ -616,7 +738,7 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
     let link = link.clone();
     thread("wallpaper", move || {
         let small = os::wallpaper::pixels(&os::wallpaper::current(main.0, main.1), 320, 180);
-        let accent = smooth_core::color::accent(&small.rgba());
+        let accent = soul_core::color::accent(&small.rgba());
         let blurred = screens
             .into_iter()
             .map(|(id, x, y, w, h)| {

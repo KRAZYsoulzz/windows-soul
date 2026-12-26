@@ -2,12 +2,12 @@
 use super::bar::*;
 use crate::state::*;
 use crate::ui::*;
-use smooth_core::config::{Count, Island, Seat};
-use smooth_core::date::{span, Date, DAY};
-use smooth_core::i18n::{capital, plural, tr, weekday, weekday_short};
-use smooth_core::usage::{seats, Plan, Window};
-use smooth_core::{rect, Rect};
-use smooth_platform::wins::Win;
+use soul_core::config::{Count, Island, Seat};
+use soul_core::date::{span, Date, DAY};
+use soul_core::i18n::{capital, plural, tr, weekday, weekday_short};
+use soul_core::usage::{seats, Plan, Window};
+use soul_core::{rect, Rect};
+use soul_platform::wins::Win;
 
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
@@ -18,6 +18,10 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     let max = ctx.h - 90.0;
     match w {
         What::Weather => (400.0, 376.0),
+        What::Agents => {
+            let n = st.agents.as_ref().map_or(0, Vec::len);
+            (416.0, (PAD * 2.0 + 38.0 + if n == 0 { 140.0 } else { (n.min(6) as f32 * 56.0) + 12.0 }).min(max))
+        }
         What::Windows(id) => {
             let n = windows(st, id).len().max(1);
             let cols = n.min(4) as f32;
@@ -25,10 +29,18 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         }
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
-            Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
+            Island::Gpu => (360.0, PAD * 2.0 + 34.0 + 88.0 + 78.0 + 34.0 + 4.0 * 38.0),
+            Island::Network => (356.0, PAD * 2.0 + 30.0 + 150.0 + 66.0 + 42.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
-            Island::Hearth => (410.0, 420.0f32.min(max)),
+            Island::Hearth => {
+                let h = if st.hearth.is_none() { 230.0 } else { hearth_content_height(st).clamp(320.0, 560.0) };
+                (428.0, h.min(max))
+            }
+            Island::Sports => {
+                let n = st.games.len();
+                (400.0, (PAD * 2.0 + 36.0 + if n == 0 { 160.0 } else { n.min(4) as f32 * 116.0 }).min(max))
+            }
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
@@ -58,6 +70,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
     let mut a = ui.p.area().inset(PAD, PAD);
     let i = match w {
         What::Weather => return weather(ui, a),
+        What::Agents => return agents_panel(ui, a),
         What::Windows(id) => return app_windows(ui, id),
         What::Carried(h) => {
             if let Some(w) = st.wins.iter().find(|w| w.hwnd == *h) {
@@ -90,6 +103,35 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.p.chart(r, &h, 2.0, load_color(&c, st.stats.cpu), true);
             top(ui, a, false);
         }
+        Island::Gpu => {
+            let s = &st.stats;
+            let name = if s.gpu_name.is_empty() { tr("Graphics") } else { &s.gpu_name };
+            title(ui, &mut a, tr("Graphics"), if s.gpu_name.is_empty() { "" } else { name });
+            let mut r = a.cut_top(80.0);
+            a.cut_top(10.0);
+            ui.card(r);
+            r = r.inset(14.0, 12.0);
+            ui.text(&percent(s.gpu), r.cut_left(86.0), 26.0, 600, c.text);
+            let mut h: Vec<f32> = st.gpu.iter().copied().collect();
+            while h.len() < 60 {
+                h.insert(0, 0.0);
+            }
+            ui.p.chart(r, &h, 2.0, load_color(&c, s.gpu), true);
+            let vcard = a.cut_top(66.0);
+            a.cut_top(10.0);
+            ui.card(vcard);
+            let mut vq = vcard.inset(14.0, 11.0);
+            let vfrac = if s.vram_total > 0 { s.vram_used as f32 / s.vram_total as f32 } else { 0.0 };
+            let mut vh = vq.cut_top(20.0);
+            ui.right(&format!("{} / {}", bytes(s.vram_used), bytes(s.vram_total)), vh.cut_right(140.0), 12.0, 600, c.text);
+            ui.text(tr("Video memory"), vh, 12.5, 600, c.dim);
+            let bar = rect(vq.x, vq.bottom() - 10.0, vq.w, 7.0);
+            ui.p.fill(bar, 3.5, c.track);
+            if vfrac > 0.0 {
+                ui.p.fill(rect(bar.x, bar.y, (bar.w * vfrac.min(1.0)).max(7.0), bar.h), 3.5, load_color(&c, vfrac));
+            }
+            top(ui, a, true);
+        }
         Island::Network => {
             title(ui, &mut a, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name });
             let r = a.cut_top(138.0);
@@ -104,11 +146,24 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.p.chart(r.inset(12.0, 16.0), &h, 2.0, col, k == 0);
             }
             ui.right(&speed(peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
-            for (r, (l, v, col)) in a.columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent), (tr("Upload"), st.stats.up, c.good)]) {
+            let cards = a.cut_top(62.0);
+            for (r, (l, v, col)) in cards.columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent), (tr("Upload"), st.stats.up, c.good)]) {
                 ui.card(r);
                 ui.p.circle(r.x + 17.0, r.y + 21.0, 4.0, col);
                 ui.text(l, rect(r.x + 28.0, r.y + 11.0, r.w - 34.0, 18.0), 12.0, 400, c.dim);
                 ui.text(&speed(v), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
+            }
+            a.cut_top(8.0);
+            let mut info = a.cut_top(30.0);
+            let ip = if st.net.local_ip.is_empty() { "—" } else { &st.net.local_ip };
+            let link = if st.net.link_mbps >= 1000 { format!("{:.1} Gbps", st.net.link_mbps as f64 / 1000.0) } else if st.net.link_mbps > 0 { format!("{} Mbps", st.net.link_mbps) } else { String::new() };
+            if !link.is_empty() {
+                ui.right(&link, info.cut_right(86.0), 11.5, 600, c.dim);
+            }
+            let ip_txt = format!("IP: {ip}");
+            ui.text(&ip_txt, info, 11.5, 400, c.faint);
+            if !st.net.local_ip.is_empty() {
+                ui.spot(info, tr("Copy IP"), 8.0, Act::Copy(st.net.local_ip.clone()));
             }
         }
         Island::Disk => {
@@ -133,6 +188,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         }
         Island::Ai => limits(ui, a),
         Island::Hearth => hearth(ui, a),
+        Island::Sports => sports(ui, a),
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
@@ -179,7 +235,7 @@ fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str) {
 fn share(v: f32) -> String {
     let p = v * 100.0;
     let s = if p < 9.95 { format!("{p:.1}%") } else { format!("{p:.0}%") };
-    if smooth_core::i18n::polish() {
+    if soul_core::i18n::polish() {
         s.replace('.', ",")
     } else {
         s
@@ -189,12 +245,19 @@ fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
     let (st, c) = (ui.st, ui.c);
     ui.text(if memory { tr("Takes the most memory") } else { tr("Works the hardest") }, a.cut_top(28.0), 12.5, 600, c.dim);
     a.cut_top(6.0);
-    for p in st.top.iter().take(TOP) {
+    let max_rows = ((a.h / 38.0).floor() as usize).clamp(1, TOP);
+    for p in st.top.iter().take(max_rows) {
         let mut r = a.cut_top(38.0);
+        let hit = r.inset(-4.0, 2.0);
+        let name = st.app_name(&p.exe);
+        let win = st.wins.iter().find(|w| w.exe.eq_ignore_ascii_case(&p.exe)).map(|w| w.hwnd);
+        let act = win.map_or_else(|| Act::Reveal(p.exe.clone()), Act::Window);
+        let s = ui.spot(hit, &name, 10.0, act);
+        s.alt = Act::Open(What::Menu(Menu::Process(p.exe.clone())));
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
         ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(74.0), 12.5, 600, c.text);
-        ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
+        ui.text(&name, r, 13.0, 400, c.text);
     }
 }
 
@@ -203,7 +266,7 @@ fn weather(ui: &mut Ui, mut a: Rect) {
     let Some(w) = &st.weather else { return };
     let town = st.cfg.weather.town.as_ref().map_or("", |t| t.name.as_str());
     let mut h = a.cut_top(64.0);
-    ui.p.text(sky_glyph(w.sky, w.day), h.cut_left(60.0), Ui::style(42.0, 400, c.text, smooth_compose::Align::Left));
+    ui.p.text(sky_glyph(w.sky, w.day), h.cut_left(60.0), Ui::style(42.0, 400, c.text, soul_compose::Align::Left));
     h.cut_left(8.0);
     ui.text(&degrees(st, w.temp), h.cut_left(84.0), 38.0, 600, c.text);
     ui.right(town, rect(h.x, h.y + 10.0, h.w, 22.0), 15.0, 600, c.text);
@@ -220,7 +283,7 @@ fn weather(ui: &mut Ui, mut a: Rect) {
     ui.card(hours);
     for (r, (h, t, s, rain)) in hours.inset(8.0, 8.0).columns(7, 0.0).into_iter().zip(w.hours.iter().step_by(2)) {
         ui.center(&st.clock(*h as i64 * 60), rect(r.x, r.y, r.w, 16.0), 10.8, 400, c.faint);
-        ui.p.text(sky_glyph(*s, (6..21).contains(h)), rect(r.x, r.y + 18.0, r.w, 24.0), Ui::style(17.0, 400, c.text, smooth_compose::Align::Center));
+        ui.p.text(sky_glyph(*s, (6..21).contains(h)), rect(r.x, r.y + 18.0, r.w, 24.0), Ui::style(17.0, 400, c.text, soul_compose::Align::Center));
         ui.center(&degrees(st, *t), rect(r.x, r.y + 43.0, r.w, 18.0), 13.0, 600, c.text);
         ui.center(&if *rain >= 10.0 { format!("{rain:.0}%") } else { String::new() }, rect(r.x, r.y + 61.0, r.w, 14.0), 10.5, 400, c.accent);
     }
@@ -230,7 +293,7 @@ fn weather(ui: &mut Ui, mut a: Rect) {
         let mut r = a.cut_top(27.0);
         let name = if n == 0 { tr("Today").to_string() } else { capital(weekday(d.weekday())) };
         ui.text(&name, r.cut_left(108.0), 13.0, 400, c.text);
-        ui.p.text(sky_glyph(*s, true), r.cut_left(34.0), Ui::style(15.0, 400, c.text, smooth_compose::Align::Center));
+        ui.p.text(sky_glyph(*s, true), r.cut_left(34.0), Ui::style(15.0, 400, c.text, soul_compose::Align::Center));
         ui.right(&degrees(st, *l), r.cut_left(38.0), 12.5, 400, c.dim);
         ui.right(&degrees(st, *h), r.cut_right(36.0), 12.5, 600, c.text);
         let b = rect(r.x + 10.0, r.cy() - 2.5, r.w - 14.0, 5.0);
@@ -239,8 +302,8 @@ fn weather(ui: &mut Ui, mut a: Rect) {
         ui.p.fill_gradient(rect(b.x + b.w * (l - lo) / k, b.y, (b.w * (h - l) / k).max(5.0), 5.0), 2.5, &[(0.0, c.accent), (1.0, c.warn)], true);
     }
 }
-fn sky_name(s: smooth_core::feeds::Sky) -> &'static str {
-    use smooth_core::feeds::Sky::*;
+fn sky_name(s: soul_core::feeds::Sky) -> &'static str {
+    use soul_core::feeds::Sky::*;
     match s {
         Clear => tr("Clear"),
         Partly => tr("Partly cloudy"),
@@ -417,7 +480,7 @@ fn screen(ui: &mut Ui, mut a: Rect) {
     let name = match st.screen_day {
         0 => tr("Today").to_string(),
         -1 => tr("Yesterday").to_string(),
-        _ => smooth_core::i18n::long_date(day),
+        _ => soul_core::i18n::long_date(day),
     };
     ui.text(tr("Screen time"), h, 15.0, 600, c.text);
     let mut t = a.cut_top(60.0);
@@ -480,6 +543,9 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool) {
     let x = h.cut_right(26.0);
     if closes {
         ui.icon_button(x.center(24.0, 24.0), g::CLOSE, &format!("{} {}", tr("Close"), w.title), Act::CloseWindow(w.hwnd));
+        let pin = h.cut_right(24.0).center(22.0, 22.0);
+        ui.p.icon(if w.topmost { g::UNPIN } else { g::PIN }, pin, 11.5, if w.topmost { ui.c.accent } else { ui.c.faint });
+        ui.spot(pin, tr("Always on top"), 11.0, Act::ToggleTopmost(w.hwnd)).role = Role::Toggle(w.topmost);
     }
     ui.text(&w.title, h, 12.0, 400, ui.c.text);
     let shot = rect(r.x + 8.0, r.y + 34.0, r.w - 16.0, r.h - 42.0);
@@ -490,81 +556,244 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool) {
     ui.out.thumbs.push((w.hwnd, shot));
 }
 
+/// Multi-agent mission control panel for Antigravity & T3 Code sessions.
+fn agents_panel(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let mut head = a.cut_top(30.0);
+    ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Alerts)));
+    ui.text(tr("AI Agents"), head, 15.0, 600, c.text);
+    a.cut_top(8.0);
+    let list = st.agents.as_deref().unwrap_or(&[]);
+    if list.is_empty() {
+        ui.empty(a, g::BOLT, tr("No active agents"), tr("Antigravity and T3 Code sessions appear here automatically"));
+        return;
+    }
+    for ag in list.iter().take(6) {
+        let r = a.cut_top(52.0).inset(0.0, 3.0);
+        ui.card(r);
+        ui.spot(r, &ag.title, 14.0, Act::Agent(ag.id.clone()));
+        let mut q = r.inset(12.0, 6.0);
+        let icon_r = q.cut_left(28.0).center(26.0, 26.0);
+        if ag.id.starts_with("agy:") {
+            if let Some(app) = st.antigravity() {
+                ui.picture(&IconRef::App(app.id.clone()), icon_r);
+            } else {
+                super::welcome::mark(ui, icon_r);
+            }
+        } else if let Some(app) = st.t3() {
+            ui.picture(&IconRef::App(app.id.clone()), icon_r);
+        } else {
+            ui.p.icon(g::CODE, icon_r, 15.0, c.dim);
+        }
+        q.cut_left(10.0);
+        let col = match ag.phase {
+            soul_core::agents::Phase::Question | soul_core::agents::Phase::Approval => c.warn,
+            soul_core::agents::Phase::Working => c.accent,
+            soul_core::agents::Phase::Done => c.good,
+            soul_core::agents::Phase::Failed => c.bad,
+            soul_core::agents::Phase::Idle => c.faint,
+        };
+        let dot = q.cut_right(14.0);
+        ui.p.circle(dot.cx(), dot.cy(), 4.0, col);
+        ui.text(&ag.title, rect(q.x, q.y, q.w, 19.0), 13.0, 600, c.text);
+        let sub = if ag.project.is_empty() { doing(ag.phase).to_string() } else { format!("{} · {}", doing(ag.phase), ag.project) };
+        ui.text(&sub, rect(q.x, q.y + 19.0, q.w, 16.0), 11.5, 400, if ag.phase.waits() { c.warn } else { c.dim });
+    }
+}
+
+/// Multi-league Game Day scoreboard popover.
+fn sports(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let mut head = a.cut_top(28.0);
+    ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Feeds)));
+    ui.text(tr("Game day"), head, 15.0, 600, c.text);
+    a.cut_top(8.0);
+    if st.games.is_empty() {
+        let foot = a.cut_bottom(36.0);
+        ui.empty(a, g::TROPHY, tr("No games right now"), tr("Add teams like nfl:DAL, nba:DAL, mlb:TEX in settings"));
+        ui.button(foot, None, tr("Open settings"), Kind::Normal, Act::Open(What::Settings(Page::Feeds)));
+        return;
+    }
+    for g in st.games.iter().take(4) {
+        let r = a.cut_top(110.0).inset(0.0, 4.0);
+        ui.card(r);
+        ui.spot(r, &g.matchup, 16.0, Act::Url(g.url.clone()));
+        let mut q = r.inset(14.0, 10.0);
+        let mut top = q.cut_top(18.0);
+        if g.live {
+            let dot = top.cut_left(12.0);
+            ui.p.circle(dot.x + 4.0, dot.cy(), 3.6, c.good);
+        }
+        if !g.broadcast.is_empty() {
+            ui.right(&g.broadcast, top.cut_right(84.0), 11.0, 600, c.faint);
+        }
+        ui.text(&format!("{} · {}", g.league, g.status), top, 11.5, 600, if g.live { c.accent } else { c.dim });
+        q.cut_top(6.0);
+        let mid = q.cut_top(30.0);
+        if !g.away.is_empty() && !g.home.is_empty() {
+            let cols = mid.columns(2, 12.0);
+            let draw_side = |ui: &mut Ui, b: Rect, team: &str, rec: &str, score: &str, show_score: bool| {
+                let mut b = b;
+                if show_score {
+                    ui.right(score, b.cut_right(44.0), 20.0, 600, c.text);
+                }
+                ui.text(team, rect(b.x, b.y, b.w, 18.0), 15.0, 600, c.text);
+                if !rec.is_empty() {
+                    ui.text(rec, rect(b.x, b.y + 17.0, b.w, 13.0), 10.5, 400, c.faint);
+                }
+            };
+            draw_side(ui, cols[0], &g.away, &g.away_record, &g.away_score, g.live || g.final_game);
+            draw_side(ui, cols[1], &g.home, &g.home_record, &g.home_score, g.live || g.final_game);
+        } else {
+            ui.text(&g.matchup, mid, 16.0, 600, c.text);
+        }
+        q.cut_top(6.0);
+        let sub = if !g.situation.is_empty() {
+            &g.situation
+        } else if !g.venue.is_empty() {
+            &g.venue
+        } else {
+            ""
+        };
+        if !sub.is_empty() {
+            ui.text(sub, q, 11.5, 400, c.dim);
+        }
+    }
+}
+
+fn hearth_body_height(st: &State) -> f32 {
+    let Some(h) = &st.hearth else { return 0.0 };
+    let mut y = 86.0; // Dinner card
+    y += 28.0 + (h.chores.len().max(1) as f32 * 30.0) + 12.0;
+    if !h.events.is_empty() {
+        y += 26.0 + (h.events.len().min(5) as f32 * 26.0) + 10.0;
+    }
+    y += 28.0 + 38.0 + 12.0; // Groceries quick-add
+    y += 26.0 + (h.messages.len().min(4) as f32 * 28.0) + 38.0 + 10.0; // Family chat + reply
+    y
+}
+fn hearth_content_height(st: &State) -> f32 {
+    PAD * 2.0 + 38.0 + hearth_body_height(st)
+}
+
 fn hearth(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let Some(h) = &st.hearth else {
         title(ui, &mut a, "Hearth", "");
-        return ui.empty(a, g::HOME, "No Hearth data yet", "Add hearth.json or hearth-sync.json in your Windows Soul data folder");
+        let foot = a.cut_bottom(36.0);
+        ui.empty(a, g::HOME, tr("Connect your Hearth"), tr("Enter your household details in Settings to sync dinner, chores, groceries and chat"));
+        ui.button(foot, None, tr("Open settings"), Kind::Primary, Act::Open(What::Settings(Page::Feeds)));
+        return;
     };
     let heading = if h.household.is_empty() { "Hearth" } else { &h.household };
     let mut head = a.cut_top(30.0);
-    a.cut_top(6.0);
+    a.cut_top(8.0);
+    ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Feeds)));
     if !h.url.is_empty() {
-        let bw = ui.p.measure("Open", 12.0, 600) + 22.0;
-        ui.button(head.cut_right(bw).center(bw, 26.0), None, "Open", Kind::Quiet, Act::Url(h.url.clone()));
+        head.cut_right(4.0);
+        let bw = ui.p.measure(tr("Open"), 12.0, 600) + 22.0;
+        ui.button(head.cut_right(bw).center(bw, 26.0), None, tr("Open"), Kind::Quiet, Act::Url(h.url.clone()));
     }
     ui.text(heading, head, 15.0, 600, c.text);
+    ui.out.body = Some((a, hearth_body_height(st)));
+}
 
-    // Tonight's dinner card
-    let dinner_r = a.cut_top(64.0);
+fn hearth_body(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let Some(h) = &st.hearth else { return };
+
+    // Tonight's dinner card with warm accent gradient wash.
+    let dinner_r = a.cut_top(76.0);
     a.cut_top(10.0);
-    ui.card(dinner_r);
+    ui.p.fill_gradient(dinner_r, 16.0, &[(0.0, c.accent.alpha(0.18)), (1.0, c.card)], true);
     let mut dq = dinner_r.inset(14.0, 10.0);
-    ui.text("TONIGHT'S DINNER", dq.cut_top(15.0), 10.5, 600, c.accent);
-    let meal = if h.dinner.is_empty() { "Not planned yet" } else { &h.dinner };
-    ui.text(meal, dq.cut_top(20.0), 14.0, 600, c.text);
+    ui.text(tr("TONIGHT'S DINNER"), dq.cut_top(15.0), 10.5, 600, c.accent);
+    let meal = if h.dinner.is_empty() { tr("Not planned yet") } else { &h.dinner };
+    ui.text(meal, dq.cut_top(21.0), 14.5, 600, c.text);
     if !h.dinner_notes.is_empty() {
         ui.text(&h.dinner_notes, dq, 11.5, 400, c.dim);
     }
 
-    // Today's chores (clickable to toggle done!)
+    // Today's chores (interactive with optimistic sync + offline rollback).
     let left = h.chores.iter().filter(|x| !x.done).count();
-    let mut ch = a.cut_top(22.0);
-    ui.right(&format!("{left} left"), ch.cut_right(64.0), 11.5, 600, if left > 0 { c.accent } else { c.dim });
-    ui.text("Today's chores", ch, 12.5, 600, c.dim);
+    let mut ch = a.cut_top(24.0);
+    ui.right(&format!("{left} {}", tr("left")), ch.cut_right(72.0), 11.5, 600, if left > 0 { c.accent } else { c.good });
+    ui.text(tr("Today's chores"), ch, 12.5, 600, c.dim);
     a.cut_top(4.0);
     if h.chores.is_empty() {
-        ui.text("Chore-free day!", a.cut_top(24.0), 12.5, 400, c.faint);
+        ui.text(tr("Chore-free day!"), a.cut_top(28.0), 12.5, 400, c.faint);
     } else {
-        for (idx, ch_item) in h.chores.iter().take(5).enumerate() {
-            let mut r = a.cut_top(28.0);
-            ui.spot(r, &ch_item.name, 8.0, Act::HearthToggleChore(idx));
-            ui.p.icon(if ch_item.done { g::CHECK } else { g::TODO }, r.cut_left(22.0), 12.5, if ch_item.done { c.accent } else { c.dim });
+        for (idx, ch_item) in h.chores.iter().enumerate() {
+            let mut r = a.cut_top(30.0);
+            ui.spot(r, &ch_item.name, 9.0, Act::HearthToggleChore(idx)).role = Role::Toggle(ch_item.done);
+            let box_r = r.cut_left(22.0).center(17.0, 17.0);
+            if ch_item.done {
+                ui.p.fill(box_r, 5.0, c.accent);
+                ui.p.icon(g::CHECK, box_r, 10.0, c.on_accent);
+            } else {
+                ui.p.stroke(box_r, 5.0, 1.5, c.faint);
+            }
+            r.cut_left(8.0);
             if !ch_item.assignee.is_empty() {
-                ui.right(&ch_item.assignee, r.cut_right(70.0), 11.5, 400, c.faint);
+                ui.right(&ch_item.assignee, r.cut_right(76.0), 11.5, 400, c.faint);
             }
             ui.text(&ch_item.name, r, 12.5, if ch_item.done { 400 } else { 600 }, if ch_item.done { c.faint } else { c.text });
         }
     }
+    a.cut_top(10.0);
 
-    // Today's events
-    if !h.events.is_empty() && a.h > 56.0 {
-        a.cut_top(8.0);
-        ui.text("Schedule", a.cut_top(20.0), 12.5, 600, c.dim);
+    // Today's schedule.
+    if !h.events.is_empty() {
+        ui.text(tr("Schedule"), a.cut_top(22.0), 12.5, 600, c.dim);
         a.cut_top(4.0);
-        for ev in h.events.iter().take(3) {
-            if a.h < 24.0 {
-                break;
-            }
-            let mut r = a.cut_top(24.0);
+        for ev in h.events.iter().take(5) {
+            let mut r = a.cut_top(26.0);
+            ui.p.fill(rect(r.x, r.y + 5.0, 3.0, r.h - 10.0), 1.5, c.accent);
+            r.cut_left(10.0);
             if !ev.time.is_empty() {
-                ui.right(&ev.time, r.cut_right(76.0), 11.5, 600, c.accent);
+                ui.right(&ev.time, r.cut_right(72.0), 11.5, 600, c.accent);
             }
             ui.text(&ev.title, r, 12.5, 400, c.text);
         }
+        a.cut_top(10.0);
     }
 
-    // Footer: groceries + latest message
-    if a.h >= 24.0 {
-        let foot = a.cut_bottom(22.0);
-        let msg = h.messages.first().map(|m| format!("{}: {}", m.author, m.body)).unwrap_or_else(|| format!("Groceries: {} items on list", h.groceries_left));
-        ui.text(&msg, foot, 11.5, 400, c.faint);
+    // Groceries quick-add.
+    let mut gh = a.cut_top(22.0);
+    ui.right(&format!("{} {}", h.groceries_left, tr("on list")), gh.cut_right(84.0), 11.5, 600, c.dim);
+    ui.text(tr("Groceries"), gh, 12.5, 600, c.dim);
+    a.cut_top(4.0);
+    let mut grow = a.cut_top(34.0);
+    let add_b = grow.cut_right(36.0);
+    grow.cut_right(6.0);
+    ui.field(grow, Field::HearthGrocery, tr("Add grocery item…"), Some(g::ADD), 12.5);
+    ui.button(add_b, Some(g::ADD), "", Kind::Normal, Act::Submit(Field::HearthGrocery));
+    a.cut_top(12.0);
+
+    // Live family messages + quick reply.
+    ui.text(tr("Family board"), a.cut_top(22.0), 12.5, 600, c.dim);
+    a.cut_top(4.0);
+    for m in h.messages.iter().take(4) {
+        let mut r = a.cut_top(26.0);
+        let aw = ui.p.measure(&m.author, 11.5, 600) + 8.0;
+        ui.text(&m.author, r.cut_left(aw.min(92.0)), 11.5, 600, c.accent);
+        ui.text(&m.body, r, 12.0, 400, c.text);
     }
+    a.cut_top(4.0);
+    let mut mrow = a.cut_top(34.0);
+    let send_b = mrow.cut_right(36.0);
+    mrow.cut_right(6.0);
+    ui.field(mrow, Field::HearthMsg, tr("Post to Hearth…"), Some(g::NOTE), 12.5);
+    ui.button(send_b, Some(g::SEND), "", Kind::Primary, Act::Submit(Field::HearthMsg));
 }
 
 pub fn body(ui: &mut Ui, w: &What) {
     let st = ui.st;
     let mut a = ui.p.area();
+    if *w == What::Widget(Island::Hearth) {
+        hearth_body(ui, a);
+        return;
+    }
     if *w == What::Widget(Island::Ai) {
         let all: Vec<_> = plans(st).cloned().collect();
         for p in &all {
@@ -583,7 +812,7 @@ pub fn body(ui: &mut Ui, w: &What) {
                 Some(b) => ui.p.image(&b, r, 12.0, 1.0),
                 None => ui.p.fill(r, 12.0, ui.c.card),
             }
-            let name = smooth_platform::util::file_stem(p);
+            let name = soul_platform::util::file_stem(p);
             ui.spot(r, &name, 12.0, Act::Wallpaper(p.clone()));
         }
     }

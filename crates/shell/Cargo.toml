@@ -1,6 +1,6 @@
 [package]
-name = "smooth-shell"
-description = "A shell for Windows 11: a floating bar of glass islands and a pill that turns into whatever you need"
+name = "soul-shell"
+description = "Windows Soul: a floating glass shell, power launcher, and widget deck for Windows 11"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,14 +8,14 @@ authors.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "smooth"
+name = "windows-soul"
 path = "src/main.rs"
 
 [dependencies]
-smooth-core.workspace = true
-smooth-motion.workspace = true
-smooth-compose.workspace = true
-smooth-platform.workspace = true
+soul-core.workspace = true
+soul-motion.workspace = true
+soul-compose.workspace = true
+soul-platform.workspace = true
 serde_json.workspace = true
 windows.workspace = true
 windows-core.workspace = true

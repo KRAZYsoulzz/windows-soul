@@ -8,12 +8,12 @@ use crate::ui::Role;
 use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
-use smooth_core::config::Island;
-use smooth_core::edit::{Move, TextBox};
-use smooth_core::i18n::tr;
-use smooth_core::layout::{drop_index, move_item};
-use smooth_core::{rect, Rect};
-use smooth_platform::{audio, clipboard, keys, util, wins};
+use soul_core::config::Island;
+use soul_core::edit::{Move, TextBox};
+use soul_core::i18n::tr;
+use soul_core::layout::{drop_index, move_item};
+use soul_core::{rect, Rect};
+use soul_platform::{audio, clipboard, keys, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -279,22 +279,36 @@ impl App {
         let target = self.hover_panel(hit.map(|h| h.1), spot.as_ref().map(|s| &s.0));
         if self.soft {
             let over_it = matches!(hit, Some((_, s, _)) if s == Slot::Pop || matches!(s, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&p.what) == Some(i) || matches!(p.what, What::Widget(w) if w == i))));
+            // Diagonal hover safe-corridor: while gliding from an island into its open popover,
+            // briefly brushing a neighbouring bar island must not snap the popover away.
+            let in_safe_corridor = if let (Some((w, px, py)), Some(anchor), Some(panel)) = (self.pointer, self.soft_anchor, &self.shown.panel) {
+                self.index(w).and_then(|n| {
+                    let s = &self.screens[n];
+                    let pop_r = s.surface(Slot::Pop).or_else(|| crate::overlay::grows_from(&panel.what).and_then(|i| s.surface(Slot::Bar(i)))).map(|f| f.rect)?;
+                    Some(soul_core::layout::in_corridor(anchor, (px, py), pop_r))
+                }).unwrap_or(false)
+            } else {
+                false
+            };
             match (&target, self.panel()) {
                 (Some(a), Some(b)) if a == b => self.cancel(Tick::Unhover),
-                // Sliding from one island/app to the next switches quickly.
+                // Inside the safe diagonal corridor: give the user extra grace to reach the popup.
+                (Some(_), Some(_)) if in_safe_corridor => {
+                    self.cancel(Tick::Unhover);
+                    self.after(Tick::Tip, 280);
+                }
+                // Sliding intentionally from one island/app to the next switches briskly.
                 (Some(_), Some(_)) => {
                     self.cancel(Tick::Unhover);
-                    self.after(Tick::Tip, 75);
+                    self.after(Tick::Tip, 95);
                 }
-                _ if over_it => self.cancel(Tick::Unhover),
+                _ if over_it || in_safe_corridor => self.cancel(Tick::Unhover),
                 _ => self.after(Tick::Unhover, 260),
             }
             if target.is_none() && spot.as_ref().is_some_and(|s| s.1.is_some()) {
                 self.after(Tick::Tip, rest);
             }
-        } else if self.shown.panel.is_none() && target.is_some() {
-            self.after(Tick::Tip, rest);
-        } else if target.is_none() && spot.as_ref().is_some_and(|s| s.1.is_some()) {
+        } else if (self.shown.panel.is_none() && target.is_some()) || (target.is_none() && spot.as_ref().is_some_and(|s| s.1.is_some())) {
             self.after(Tick::Tip, rest);
         }
     }
@@ -437,17 +451,19 @@ impl App {
                         }
                         let act = match (&spot.alt, slot) {
                             (Act::None, _) if self.is_island(n, slot) => Act::Open(What::Menu(Menu::Bar)),
-                            (Act::TrayMenu(i), _) if win::held(VK_SHIFT) => match self.st.tray.get(*i).map(smooth_platform::tray::owner_pid) {
-                                Some(p) if !smooth_platform::wins::is_shell(p) => Act::Open(What::Menu(Menu::Tray(p))),
+                            (Act::TrayMenu(i), _) if win::held(VK_SHIFT) => match self.st.tray.get(*i).map(soul_platform::tray::owner_pid) {
+                                Some(p) if !soul_platform::wins::is_shell(p) => Act::Open(What::Menu(Menu::Tray(p))),
                                 _ => spot.alt,
                             },
                             _ => spot.alt,
                         };
                         self.act(act, at);
                     }
-                    Button::Middle => match spot.act {
-                        Act::App(id) => self.act(Act::NewWindow(id), at),
-                        Act::Window(w) => self.act(Act::CloseWindow(w), at),
+                    Button::Middle => match (&spot.act, slot) {
+                        (Act::App(id), _) => self.act(Act::NewWindow(id.clone()), at),
+                        (Act::Window(w), _) => self.act(Act::CloseWindow(*w), at),
+                        (_, Slot::Bar(Island::Pill)) if self.st.track.is_some() => self.act(Act::Media(soul_platform::media::Cmd::Toggle), at),
+                        (_, Slot::Bar(Island::Status)) => self.act(Act::Mute, at),
                         _ => {}
                     },
                 }
@@ -512,6 +528,11 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::Volume(v));
                 self.dirty |= topic::SOUND;
             }
+            Slide::MicVolume => {
+                (self.st.sound.mic_volume, self.st.sound.mic_muted) = (v, v <= 0.001);
+                let _ = self.to.audio.send(audio::Cmd::MicVolume(v));
+                self.dirty |= topic::SOUND | topic::PRIVACY;
+            }
             Slide::App(exe) => {
                 for x in self.st.sound.sessions.iter_mut().filter(|x| x.exe == *exe) {
                     x.volume = v;
@@ -523,7 +544,7 @@ impl App {
                 for x in self.st.screens.iter_mut().filter(|x| x.monitor == *m) {
                     x.level = v;
                 }
-                let _ = self.to.light.send(smooth_platform::power::Cmd::Set(*m, v));
+                let _ = self.to.light.send(soul_platform::power::Cmd::Set(*m, v));
                 self.dirty |= topic::SOUND;
             }
             Slide::Seek => {
@@ -533,13 +554,13 @@ impl App {
                 }
             }
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
-            Slide::BarScale => self.set(|c| c.bar.scale = (0.65 + 0.65 * v).clamp(0.65, 1.30)),
+            Slide::BarScale => self.set(|c| c.bar.scale = (0.70 + 0.65 * v).clamp(0.70, 1.35)),
         }
     }
     fn slide_end(&mut self, s: &Slide) {
         // A song is moved once, when the finger lifts.
         if let (Slide::Seek, Some(t)) = (s, &self.st.track) {
-            let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
+            let _ = self.to.media.send(soul_platform::media::Cmd::Seek(t.position));
         }
         if matches!(s, Slide::BarScale) {
             let open = self.shown.panel.clone();
@@ -655,7 +676,7 @@ impl App {
         let Some((left, size)) = self.screens[n].surface(slot).and_then(|s| s.page.edit(f).map(|(r, q)| (r.x + s.rect.x, q))) else { return };
         let sh = self.gfx.shared.clone();
         let Some(t) = self.st.drafts.get_mut(&f) else { return };
-        let shown = if f == Field::WifiPassword { "•".repeat(t.len()) } else { t.text.clone() };
+        let shown = if matches!(f, Field::WifiPassword | Field::HearthKey) { "•".repeat(t.len()) } else { t.text.clone() };
         t.place(sh.char_at(&shown, size, 400, x - left), select);
         self.dirty |= topic::EDIT;
     }
@@ -674,8 +695,8 @@ impl App {
             VK_A if ctrl => t.select_all(),
             VK_C | VK_X | VK_INSERT if ctrl => {
                 let s = t.selected();
-                // A password is never copied out.
-                if !s.is_empty() && f != Field::WifiPassword {
+                // A secret field is never copied out.
+                if !s.is_empty() && !matches!(f, Field::WifiPassword | Field::HearthKey) {
                     clipboard::write(host, &clipboard::Clip::Text(s));
                     if k == VK_X {
                         t.insert("");
@@ -998,6 +1019,7 @@ impl App {
                     self.windows();
                     self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
                     self.st.switch = self.switch_all.clone();
+                    self.st.switch_app = None;
                     self.st.selected = 0;
                     self.st.drafts.remove(&Field::Filter);
                     // A quick press switches at once, without showing anything.
@@ -1031,6 +1053,7 @@ impl App {
         self.cancel(Tick::Switcher);
         keys::SWITCHING.store(false, Relaxed);
         self.st.switch.clear();
+        self.st.switch_app = None;
         self.switch_all.clear();
         if self.panel() == Some(&What::Switcher) {
             self.close(false);
@@ -1043,6 +1066,38 @@ impl App {
             VK_LEFT => return self.choose(-1),
             VK_RIGHT => return self.choose(1),
             VK_UP | VK_DOWN => return self.go_switcher(if k == VK_UP { -1.0 } else { 1.0 }),
+            VK_OEM_3 => {
+                // `~` toggles same-app window filtering in Oriel Alt+Tab.
+                if self.st.switch_app.is_some() {
+                    self.st.switch_app = None;
+                } else if let Some(h) = self.st.switch.get(self.st.selected) {
+                    self.st.switch_app = self.st.owner.get(h).cloned();
+                }
+                self.filter_switcher();
+                return;
+            }
+            VK_M if !filter => {
+                if let Some(h) = self.st.switch.get(self.st.selected).copied() {
+                    wins::minimize(h);
+                    if let Some(w) = self.st.wins.iter_mut().find(|w| w.hwnd == h) {
+                        w.minimized = true;
+                    }
+                    self.dirty |= topic::VIEW;
+                }
+                return;
+            }
+            VK_P if !filter => {
+                if let Some(h) = self.st.switch.get(self.st.selected).copied() {
+                    let on = !wins::is_topmost(h);
+                    if wins::set_topmost(h, on) {
+                        if let Some(w) = self.st.wins.iter_mut().find(|w| w.hwnd == h) {
+                            w.topmost = on;
+                        }
+                        self.dirty |= topic::APPS | topic::VIEW;
+                    }
+                }
+                return;
+            }
             VK_DELETE => {
                 if let Some(h) = self.st.switch.get(self.st.selected).copied() {
                     wins::close(h);
@@ -1071,17 +1126,18 @@ impl App {
         }
         self.filter_switcher();
     }
-    /// One row up or down.
+    /// One row up or down in the Oriel Alt+Tab grid.
     fn go_switcher(&mut self, dy: f32) {
         let Some((n, slot)) = self.front() else { return };
         let Some(s) = self.screens[n].surface(slot) else { return };
-        let Some(here) = s.page.out.spots.get(self.st.selected).map(|s| s.r) else { return };
-        let best = s.page.out.spots.iter().enumerate().filter(|(_, s)| (s.r.y - here.y) * dy > 1.0).min_by(|a, b| {
+        let cards: Vec<(usize, Rect)> = s.page.out.spots.iter().filter(|sp| matches!(sp.act, Act::Window(_))).enumerate().map(|(i, sp)| (i, sp.r)).collect();
+        let Some((_, here)) = cards.get(self.st.selected).copied() else { return };
+        let best = cards.iter().filter(|(_, r)| (r.y - here.y) * dy > 1.0).min_by(|a, b| {
             let d = |r: &Rect| (r.y - here.y).abs() * 10.0 + (r.cx() - here.cx()).abs();
-            d(&a.1.r).total_cmp(&d(&b.1.r))
+            d(&a.1).total_cmp(&d(&b.1))
         });
         if let Some((i, _)) = best {
-            self.st.selected = i;
+            self.st.selected = *i;
             self.dirty |= topic::VIEW;
         }
     }
@@ -1089,9 +1145,14 @@ impl App {
         let q = self.st.draft(Field::Filter).trim().to_string();
         let st = &self.st;
         let fits = |h: &isize| {
+            if let Some(only) = &st.switch_app {
+                if st.owner.get(h) != Some(only) {
+                    return false;
+                }
+            }
             let Some(w) = st.wins.iter().find(|w| w.hwnd == *h) else { return false };
             let app = st.owner.get(h).map(|o| st.app_name(o)).unwrap_or_default();
-            q.is_empty() || smooth_core::search::score(&q, &app).max(smooth_core::search::score(&q, &w.title)).is_some()
+            q.is_empty() || soul_core::search::score(&q, &app).max(soul_core::search::score(&q, &w.title)).is_some()
         };
         let v: Vec<isize> = self.switch_all.iter().filter(|h| fits(h)).copied().collect();
         self.st.switch = v;
@@ -1132,7 +1193,7 @@ impl App {
         }
     }
     pub fn dropped(&mut self, _h: isize, files: Vec<String>, text: Option<String>) {
-        use smooth_core::stash::StashKind;
+        use soul_core::stash::StashKind;
         if !files.is_empty() {
             self.keep(StashKind::Files(files));
         } else if let Some(t) = text.filter(|t| !t.trim().is_empty()) {

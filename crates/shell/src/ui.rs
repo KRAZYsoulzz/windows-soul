@@ -1,11 +1,12 @@
 //! The controls. A view is a function that draws itself and says what can be clicked;
 //! anything that has to move is declared here and carried out by the compositor.
 use crate::state::*;
-use smooth_compose::{Align, Bitmap, Painter, TextStyle};
-use smooth_core::color::{Color, Palette};
-use smooth_core::{rect, Rect};
+use soul_compose::{Align, Bitmap, Painter, TextStyle};
+use soul_core::color::{Color, Palette};
+use soul_core::{rect, Rect};
 use std::rc::Rc;
 
+#[allow(dead_code)]
 pub mod g {
     //! Glyphs of Segoe Fluent Icons.
     pub const SETTINGS: char = '\u{E713}';
@@ -84,6 +85,17 @@ pub mod g {
     pub const EDIT: char = '\u{E70F}';
     pub const KEY: char = '\u{E8D7}';
     pub const STOP: char = '\u{E71A}';
+    pub const MIC_OFF: char = '\u{EC54}';
+    pub const GPU: char = '\u{E964}';
+    pub const TROPHY: char = '\u{EA86}';
+    pub const BOARD: char = '\u{F0E2}';
+    pub const COFFEE: char = '\u{E799}';
+    pub const EJECT: char = '\u{F847}';
+    pub const NOTE: char = '\u{E70B}';
+    pub const MONITOR: char = '\u{E7F8}';
+    pub const SNAP_LEFT: char = '\u{E90C}';
+    pub const SNAP_RIGHT: char = '\u{E90D}';
+    pub const SEND: char = '\u{E724}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];
     pub const CHARGING: [char; 11] = ['\u{E85A}', '\u{E85B}', '\u{E85C}', '\u{E85D}', '\u{E85E}', '\u{E85F}', '\u{E860}', '\u{E861}', '\u{E862}', '\u{E83E}', '\u{EA93}'];
 }
@@ -319,7 +331,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         let empty = Default::default();
         let t = self.st.drafts.get(&f).unwrap_or(&empty);
         let on = self.st.field == Some(f);
-        let secret = f == Field::WifiPassword;
+        let secret = matches!(f, Field::WifiPassword | Field::HearthKey);
         let mask = |s: String| if secret { "•".repeat(s.chars().count()) } else { s };
         let shown = mask(t.text.clone());
         if shown.is_empty() {
@@ -359,7 +371,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         }
     }
     /// Who a notification is from: their picture with the app in the corner, or just the app.
-    pub fn sender(&self, n: &smooth_platform::notify::Note, r: Rect) {
+    pub fn sender(&self, n: &soul_platform::notify::Note, r: Rect) {
         let app = if n.aumid.is_empty() { IconRef::Glyph(g::BELL) } else { IconRef::App(self.st.sender(n)) };
         match n.face.as_ref().filter(|_| self.p.sees(r)).and_then(|f| Some((self.st.icon(&format!("{}{}", crate::icons::FACE, f.path))?, f.round))) {
             Some((b, round)) => {
@@ -386,19 +398,33 @@ pub fn letter(p: &Painter, c: &Palette, name: &str, r: Rect) {
     p.text(&l, r, Ui::style(r.h * 0.5, 600, c.dim, Align::Center));
 }
 
-pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
+/// Decode the sculpted Windows Soul emblem from the embedded Nano Banana 3 studio asset.
+pub fn decode_mark() -> Option<Rc<Bitmap>> {
+    const PNG: &[u8] = include_bytes!("../res/mark.png");
+    soul_platform::image::decode(PNG, 0).ok().map(|p| Bitmap::new(p.w, p.h, p.bgra))
+}
+
+pub fn draw_mark(p: &Painter, c: &Palette, mark: Option<&Bitmap>, r: Rect) {
+    if let Some(b) = mark {
+        p.image_fit(b, r, 1.0);
+        return;
+    }
+    // Vector fallback: four chamfered window panes framing an amber soul core.
+    let (s, gap) = (r.w * 0.43, r.w * 0.08);
+    for (i, col) in [c.accent, c.accent.mix(c.text, 0.45), c.accent.mix(c.text, 0.45), c.accent].into_iter().enumerate() {
+        let x = r.cx() + if i % 2 == 0 { -s - gap / 2.0 } else { gap / 2.0 };
+        let y = r.cy() + if i < 2 { -s - gap / 2.0 } else { gap / 2.0 };
+        p.fill(rect(x, y, s, s), s * 0.28, col);
+    }
+    p.circle(r.cx(), r.cy(), r.w * 0.14, soul_core::color::rgb(0xf6c46e));
+}
+
+pub fn draw_sprite(p: &Painter, c: &Palette, mark: Option<&Bitmap>, d: &Drawn, r: Rect) {
     match d {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
-        // Four drops around a point.
-        Drawn::Mark => {
-            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                let s = r.h * 0.285;
-                let q = rect(r.cx() + if dx < 0.0 { -s - 1.0 } else { 1.0 }, r.cy() + if dy < 0.0 { -s - 1.0 } else { 1.0 }, s, s);
-                p.fill(q, s * 0.38, if dx * dy > 0.0 { c.accent } else { c.accent.mix(c.text, 0.55) });
-            }
-        }
+        Drawn::Mark => draw_mark(p, c, mark, r),
     }
 }
 
@@ -412,5 +438,5 @@ pub fn bytes(n: u64) -> String {
         _ => (n / 1024.0, "KB"),
     };
     let s = if v >= 100.0 || u == "KB" { format!("{v:.0}") } else { format!("{v:.1}") };
-    format!("{} {u}", if smooth_core::i18n::polish() { s.replace('.', ",") } else { s })
+    format!("{} {u}", if soul_core::i18n::polish() { s.replace('.', ",") } else { s })
 }

@@ -4,9 +4,9 @@
 //! compositor, and everything else is an expression of them, so no part can lag behind another.
 use crate::effect::Effect;
 use crate::gfx::Gfx;
-use smooth_motion::{Animated, Spring};
-use smooth_shapes::color::{Color, Palette};
-use smooth_shapes::{rect, Rect};
+use soul_motion::{Animated, Spring};
+use soul_shapes::color::{Color, Palette};
+use soul_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -41,6 +41,9 @@ pub struct GlassStyle {
     pub backdrop: Backdrop,
     pub shadow: CompositionNineGridBrush,
     pub shadow_reach: f32,
+    /// Subtle studio micro-grain surface shared across all glass on this screen (zero per-frame cost).
+    pub grain: CompositionSurfaceBrush,
+    _grain_layer: crate::gfx::Layer,
 }
 
 impl GlassStyle {
@@ -55,8 +58,31 @@ impl GlassStyle {
         let nine = gfx.compositor.CreateNineGridBrush()?;
         nine.SetInsets(inset)?;
         nine.SetSource(layer.brush())?;
-        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach })
+
+        // Deterministic fine monochrome optical grain (160x160) eliminates dark-glass banding.
+        const GN: u32 = 160;
+        let gpx = grain_pixels(GN);
+        let grain_layer = gfx.layer()?;
+        grain_layer.paint(GN as f32, GN as f32, 1.0, |p| p.raw(GN, GN, &gpx))?;
+        let grain = grain_layer.brush().clone();
+        grain.SetStretch(CompositionStretch::UniformToFill)?;
+        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach, grain, _grain_layer: grain_layer })
     }
+}
+
+fn grain_pixels(n: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity((n * n * 4) as usize);
+    let mut s = 0x9e37_79b9_7f4a_7c15u64;
+    for _ in 0..n * n {
+        s ^= s >> 12;
+        s ^= s << 25;
+        s ^= s >> 27;
+        let v = ((s.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 56) & 0xff) as u8;
+        // Premultiplied subtle neutral speckle (alpha = v, white/grey tone).
+        let a = (v as u16 * 180 / 255) as u8;
+        out.extend_from_slice(&[a, a, a, a]);
+    }
+    out
 }
 
 fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
@@ -92,6 +118,8 @@ pub struct Glass {
     props: CompositionPropertySet,
     backdrop: SpriteVisual,
     tint: SpriteVisual,
+    sheen: SpriteVisual,
+    grain: SpriteVisual,
     shadow: SpriteVisual,
     rim: ShapeVisual,
     /// Clipped to the shape; its origin is the overlay's origin.
@@ -138,8 +166,8 @@ impl Glass {
         let body = c.CreateContainerVisual()?;
         body.SetSize(Vector2 { X: overlay.0, Y: overlay.1 })?;
         body.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)?;
-        let (backdrop, tint) = (c.CreateSpriteVisual()?, c.CreateSpriteVisual()?);
-        for v in [&backdrop, &tint] {
+        let (backdrop, tint, sheen, grain) = (c.CreateSpriteVisual()?, c.CreateSpriteVisual()?, c.CreateSpriteVisual()?, c.CreateSpriteVisual()?);
+        for v in [&backdrop, &tint, &sheen, &grain] {
             v.StartAnimation(h!("Offset"), &pos3)?;
             v.StartAnimation(h!("Size"), &size)?;
             body.Children()?.InsertAtTop(v)?;
@@ -170,6 +198,8 @@ impl Glass {
             props,
             backdrop,
             tint,
+            sheen,
+            grain,
             shadow,
             rim,
             content,
@@ -205,9 +235,9 @@ impl Glass {
         let c = &self.gfx.compositor;
         match &s.backdrop {
             Backdrop::Live => {
-                // Raw blur washes colours out; put some life back.
+                // Raw blur washes colours out; put some life back using the material's saturation profile.
                 let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
-                let fx = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, if p.dark { 1.55 } else { 1.35 });
+                let fx = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, p.sat);
                 let brush = c.CreateEffectFactory(&fx)?.CreateBrush()?;
                 brush.SetSourceParameter(h!("behind"), &c.CreateHostBackdropBrush()?)?;
                 self.backdrop.SetBrush(&brush)?;
@@ -243,11 +273,25 @@ impl Glass {
         tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
         self.tint.SetBrush(&tint)?;
 
+        // Soft inner top-edge optical specular sheen.
+        let sheen = c.CreateLinearGradientBrush()?;
+        sheen.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+        sheen.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
+        sheen.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.sheen))?)?;
+        sheen.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.14, ui_color(p.sheen.alpha(p.sheen.a * 0.25)))?)?;
+        sheen.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.42, ui_color(p.sheen.alpha(0.0)))?)?;
+        self.sheen.SetBrush(&sheen)?;
+
+        self.grain.SetBrush(&s.grain)?;
+        self.grain.SetOpacity(p.grain)?;
+        self.grain.SetIsVisible(p.grain > 0.001)?;
+
         let rim = c.CreateLinearGradientBrush()?;
         rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
         rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim))?)?;
-        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.3)))?)?;
+        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.35, ui_color(p.rim.alpha(p.rim.a * 0.45)))?)?;
+        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.22)))?)?;
         self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeBrush(&rim)?;
 
         self.shadow.SetBrush(&s.shadow)?;

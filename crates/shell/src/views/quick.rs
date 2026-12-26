@@ -2,9 +2,9 @@
 use super::bar::{battery_glyph, net_glyph, percent, volume_glyph};
 use crate::state::*;
 use crate::ui::*;
-use smooth_core::i18n::tr;
-use smooth_core::{rect, Rect};
-use smooth_platform::power::Mode;
+use soul_core::i18n::tr;
+use soul_core::{rect, Rect};
+use soul_platform::power::Mode;
 use std::rc::Rc;
 
 const W: f32 = 384.0;
@@ -14,18 +14,18 @@ const TRAY_COLS: usize = 8;
 fn tray(st: &State) -> Vec<usize> {
     st.tray.iter().enumerate().filter(|(_, i)| !i.hidden && !i.of_windows() && i.image.is_some()).map(|(i, _)| i).collect()
 }
-fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
+fn brightness(st: &State, ctx: Ctx) -> Option<&soul_platform::power::Screen> {
     st.screens.iter().find(|s| s.monitor == ctx.monitor)
 }
 
 #[test]
 fn brightness_never_controls_a_different_screen() {
-    let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+    let look = soul_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
     let mut st = State::new(Default::default(), look);
     let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
-    st.screens.push(smooth_platform::power::Screen { monitor: 2, level: 0.5 });
+    st.screens.push(soul_platform::power::Screen { monitor: 2, level: 0.5 });
     assert!(brightness(&st, ctx).is_none());
-    st.screens.push(smooth_platform::power::Screen { monitor: 1, level: 0.3 });
+    st.screens.push(soul_platform::power::Screen { monitor: 1, level: 0.3 });
     assert_eq!(brightness(&st, ctx).unwrap().level, 0.3);
 }
 
@@ -37,7 +37,10 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
             PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
-        Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + st.sound.sessions.len().max(1) as f32 * 56.0).min(620.0),
+        Quick::Sound => {
+            let mics = if st.sound.mic_devices.is_empty() { 0.0 } else { 32.0 + 46.0 + st.sound.mic_devices.len() as f32 * 44.0 };
+            (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + mics + 44.0 + st.sound.sessions.len().max(1) as f32 * 56.0).min(640.0)
+        }
         Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
     };
     (W, h.min(ctx.h - 24.0))
@@ -53,7 +56,8 @@ pub fn draw(ui: &mut Ui, q: Quick) {
             let mut a = a;
             head(ui, &mut a, tr("Sound"), None);
             let st = ui.st;
-            ui.out.body = Some((a, 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + st.sound.sessions.len().max(1) as f32 * 56.0));
+            let mics = if st.sound.mic_devices.is_empty() { 0.0 } else { 32.0 + 46.0 + st.sound.mic_devices.len() as f32 * 44.0 };
+            ui.out.body = Some((a, 28.0 + st.sound.devices.len() as f32 * 44.0 + mics + 44.0 + st.sound.sessions.len().max(1) as f32 * 56.0));
         }
         Quick::Power => power(ui, a),
     }
@@ -169,13 +173,13 @@ fn main(ui: &mut Ui, mut a: Rect) {
         (g::FOCUS, tr("Focus"), Some(focus), if focus { Act::TimerStop } else { Act::Focus }),
         (g::BRUSH, if c.dark { tr("Dark") } else { tr("Light") }, Some(c.dark), {
             let dark = c.dark;
-            Act::Set(Rc::new(move |c| c.look.theme = if dark { smooth_core::config::Theme::Light } else { smooth_core::config::Theme::Dark }))
+            Act::Set(Rc::new(move |c| c.look.theme = if dark { soul_core::config::Theme::Light } else { soul_core::config::Theme::Dark }))
         }),
+        (if st.sound.mic_muted { g::MIC_OFF } else { g::MIC }, tr("Mic mute"), Some(st.sound.mic_muted), Act::MicMute),
         (g::PICTURE, tr("Screenshot"), None, Act::Url("ms-screenclip:".into())),
         (g::PICKER, tr("Colour picker"), None, Act::ColorPicker),
         (g::NIGHT, tr("Night light"), None, Act::Url("ms-settings:nightlight".into())),
         (g::CAST, tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
-        (g::ACCESS, tr("Accessibility"), None, Act::Url("ms-settings:easeofaccess".into())),
     ];
     let mut it = tiles.into_iter();
     for _ in 0..2 {
@@ -210,7 +214,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
     if let Some(b) = &st.battery {
         ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, c.text);
         foot.cut_left(6.0);
-        let left = b.minutes.map(|m| format!(" · {}", smooth_core::date::span(m as i64 * 60))).unwrap_or_default();
+        let left = b.minutes.map(|m| format!(" · {}", soul_core::date::span(m as i64 * 60))).unwrap_or_default();
         ui.text(&format!("{}%{left}", b.percent), foot, 12.5, 400, c.dim);
     } else if let Some(m) = st.in_use.microphone.first() {
         ui.p.icon(g::MIC, foot.cut_left(20.0), 14.0, c.warn);
@@ -273,7 +277,7 @@ fn power(ui: &mut Ui, mut a: Rect) {
         } else if b.plugged {
             tr("Plugged in").to_string()
         } else {
-            b.minutes.map_or(tr("On battery").to_string(), |m| format!("{} {}", smooth_core::date::span(m as i64 * 60), tr("left")))
+            b.minutes.map_or(tr("On battery").to_string(), |m| format!("{} {}", soul_core::date::span(m as i64 * 60), tr("left")))
         };
         ui.text(&sub, rect(r.x, r.cy() + 2.0, r.w, 18.0), 12.5, 400, c.dim);
     }
@@ -337,14 +341,17 @@ pub fn body(ui: &mut Ui, q: Quick) {
         }
         Quick::Bluetooth => {
             for d in &st.net.devices {
-                let mut r = a.cut_top(48.0).inset(12.0, 2.0);
+                let row = a.cut_top(48.0).inset(0.0, 2.0);
+                ui.p.fill(row, 12.0, if d.connected { c.accent.alpha(0.18) } else { c.card });
+                ui.spot(row, &d.name, 12.0, Act::BluetoothToggle(d.id.clone(), d.name.clone(), !d.connected)).role = Role::Toggle(d.connected);
+                let mut r = row.inset(12.0, 0.0);
                 ui.p.icon(g::BLUETOOTH, r.cut_left(20.0), 15.0, if d.connected { c.accent } else { c.dim });
                 r.cut_left(12.0);
                 if let Some(b) = d.battery {
                     ui.right(&format!("{b}%"), r.cut_right(44.0), 12.5, 600, c.dim);
                 }
                 ui.text(&d.name, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 600, c.text);
-                ui.text(if d.connected { tr("Connected") } else { tr("Paired") }, rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
+                ui.text(if d.connected { tr("Connected · click to disconnect") } else { tr("Paired · click to connect") }, rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
             }
         }
         Quick::Sound => {
@@ -352,6 +359,20 @@ pub fn body(ui: &mut Ui, q: Quick) {
             for d in &st.sound.devices {
                 let r = a.cut_top(44.0).inset(0.0, 2.0);
                 choice(ui, r, &d.name, d.id == st.sound.device, Act::Output(d.id.clone()));
+            }
+            if !st.sound.mic_devices.is_empty() {
+                a.cut_top(8.0);
+                let mut mh = a.cut_top(24.0).inset(4.0, 0.0);
+                let mlabel = if st.sound.mic_muted { tr("Muted") } else { tr("Active") };
+                let mw = ui.p.measure(mlabel, 13.0, 600) + 24.0;
+                ui.button(mh.cut_right(mw).center(mw, 24.0), None, mlabel, if st.sound.mic_muted { Kind::Primary } else { Kind::Quiet }, Act::MicMute);
+                ui.text(tr("Microphone"), mh, 12.5, 600, c.dim);
+                ui.slider(a.cut_top(38.0).inset(0.0, 3.0), if st.sound.mic_muted { 0.0 } else { st.sound.mic_volume }, Some(if st.sound.mic_muted { g::MIC_OFF } else { g::MIC }), tr("Microphone"), Slide::MicVolume);
+                a.cut_top(8.0);
+                for d in &st.sound.mic_devices {
+                    let r = a.cut_top(44.0).inset(0.0, 2.0);
+                    choice(ui, r, &d.name, d.id == st.sound.mic_device, Act::MicDevice(d.id.clone()));
+                }
             }
             a.cut_top(12.0);
             ui.text(tr("Apps"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);

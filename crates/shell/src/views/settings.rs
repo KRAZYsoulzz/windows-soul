@@ -3,12 +3,12 @@ use super::bar::{limit, utc};
 use super::welcome::mark;
 use crate::state::*;
 use crate::ui::*;
-use smooth_core::config::*;
-use smooth_core::date::minutes;
-use smooth_core::i18n::{plural, tr};
-use smooth_core::release::Version;
-use smooth_core::usage::seats;
-use smooth_core::{rect, Rect};
+use soul_core::config::*;
+use soul_core::date::minutes;
+use soul_core::i18n::{plural, tr};
+use soul_core::release::Version;
+use soul_core::usage::seats;
+use soul_core::{rect, Rect};
 use std::rc::Rc;
 
 pub const W: f32 = 880.0;
@@ -41,7 +41,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     top.cut_left(8.0);
     mark(ui, top.cut_left(22.0).center(20.0, 20.0));
     top.cut_left(10.0);
-    ui.text(smooth_core::APP, top, 15.0, 600, c.text);
+    ui.text(soul_core::APP, top, 15.0, 600, c.text);
     nav.cut_top(6.0);
     for x in Page::ALL {
         let r = nav.cut_top(40.0).inset(0.0, 1.5);
@@ -174,13 +174,16 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Apps => tr("Apps"),
         Island::Memory => tr("Memory"),
         Island::Cpu => tr("Processor"),
+        Island::Gpu => tr("Graphics"),
         Island::Disk => tr("Disks"),
         Island::Network => tr("Network"),
         Island::Ai => tr("AI limits"),
         Island::Hearth => "Hearth",
+        Island::Sports => tr("Game day"),
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
+        Island::Board => tr("Widgets"),
     }
 }
 
@@ -192,7 +195,6 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Basics"));
             l.pick(tr("Language"), "", picks!(cfg.general.language, general.language; tr("Automatic") => Lang::Auto, "English" => Lang::En, "Polski" => Lang::Pl));
             l.field(tr("What to call you"), "", Field::Name, st.user.split(' ').next().unwrap_or(""));
-            l.pick(tr("Size"), "", picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, "24 h" => Clock::H24, "12 h" => Clock::H12));
             l.toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);
             l.section("Windows");
@@ -208,6 +210,7 @@ fn rows(l: &mut List, p: Page) {
                 tr("Live blurs what is behind; wallpaper costs less"),
                 picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
             );
+            material_picker(l);
             if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
@@ -219,16 +222,28 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
             l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
+            l.toggle(tr("Pill progress hairline"), tr("Subtle progress line along the pill for media and timers"), cfg.look.pill_progress, |c| c.look.pill_progress ^= true);
             if !st.look.animations {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
             }
         }
         Page::Bar => {
             l.section(tr("Position"));
-            let pct = format!("{}%", (cfg.bar.scale.clamp(0.65, 1.30) * 100.0).round() as u32);
-            if let Some(q) = l.row("Scale", &pct, 230.0) {
+            let sc = cfg.bar.scale.clamp(0.70, 1.35);
+            l.pick(
+                tr("Interface scale"),
+                tr("Unified size for the bar and all panels"),
+                &[
+                    ("85%", (sc - 0.85).abs() < 0.03, Rc::new(|c: &mut Config| c.bar.scale = 0.85) as Change),
+                    ("100%", (sc - 1.00).abs() < 0.03, Rc::new(|c: &mut Config| c.bar.scale = 1.00) as Change),
+                    ("115%", (sc - 1.15).abs() < 0.03, Rc::new(|c: &mut Config| c.bar.scale = 1.15) as Change),
+                    ("130%", (sc - 1.30).abs() < 0.03, Rc::new(|c: &mut Config| c.bar.scale = 1.30) as Change),
+                ],
+            );
+            let pct = format!("{}%", (sc * 100.0).round() as u32);
+            if let Some(q) = l.row(tr("Fine scale"), &pct, 230.0) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
-                l.ui.slider(r, (cfg.bar.scale.clamp(0.65, 1.30) - 0.65) / 0.65, None, "Scale", Slide::BarScale);
+                l.ui.slider(r, (sc - 0.70) / 0.65, None, tr("Fine scale"), Slide::BarScale);
             }
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
@@ -279,8 +294,14 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Start"));
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
+            l.section(tr("Custom search bangs"));
+            for (k, url) in &cfg.search.bangs {
+                let rem = k.clone();
+                l.button(&format!("{k} …"), &short_url(url), tr("Remove"), Act::Set(Rc::new(move |c| { c.search.bangs.remove(&rem); })));
+            }
+            l.field(tr("Add a bang"), tr("Format: key https://site.com/search?q={}"), Field::CustomBang, "mdn https://developer.mozilla.org/search?q={}");
             l.section(tr("Good to know"));
-            l.note(tr("Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”, “wiki” or “maps” and a few words to search there."));
+            l.note(tr("Try math, unit conversions (72f to c, 320ft to m), #hex colours, timer 10, snap left, kill app, clip query, hearth item, or yt/gh/wiki/maps."));
         }
         Page::Alerts => {
             l.section(tr("Notifications"));
@@ -289,12 +310,13 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
-            l.section("T3 Code");
+            l.section(tr("AI Agents"));
             l.pick(
                 tr("Agents"),
-                if st.found.t3.is_some() { tr("The pill tells, a click opens the thread") } else { tr("T3 Code is not on this computer") },
+                tr("The pill shows active and waiting sessions; click opens Mission Control"),
                 picks!(cfg.alerts.agents, alerts.agents; tr("Off") => Agents::Off, tr("When needed") => Agents::Needed, tr("Also when done") => Agents::All),
             );
+            l.toggle("Antigravity", tr("Watch local Antigravity brain transcripts"), cfg.alerts.antigravity, |c| c.alerts.antigravity ^= true);
             l.section(tr("From other programs"));
             for id in &cfg.alerts.muted {
                 let k = id.clone();
@@ -356,7 +378,7 @@ fn rows(l: &mut List, p: Page) {
             l.toggle("Gemini", "Reads gemini-limits.json in your Windows Soul data folder", cfg.ai.gemini, |c| c.ai.gemini ^= true);
             l.toggle("Codex", tr("Reads what it writes down on this PC"), cfg.ai.codex, |c| c.ai.codex ^= true);
             for (i, s) in cfg.ai.sources.iter().enumerate() {
-                let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
+                let name = if s.starts_with("https://") { short_url(s) } else { soul_platform::util::file_stem(s) };
                 let sub = match st.found.own.get(i) {
                     Some(0) => tr("No limits in there").to_string(),
                     Some(n) => plural(*n as u64, "account with limits", "accounts with limits", ["konto z limitami", "konta z limitami", "kont z limitami"]),
@@ -423,7 +445,18 @@ fn rows(l: &mut List, p: Page) {
             l.field(tr("Add a calendar"), tr("Private .ics address from Google, Outlook or Apple"), Field::Calendar, "https://…");
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
-            l.field("NFL game-day badge", "Team code (e.g. DAL, KC, PHI) — leave empty to hide", Field::NflTeam, "DAL");
+            l.field(tr("Game day teams"), tr("Comma-separated: nfl:DAL, nba:DAL, mlb:TEX, nhl:DAL"), Field::SportsTeams, "nfl:DAL");
+            l.section("Hearth");
+            l.field(tr("Hearth Supabase URL"), tr("Project REST URL for live household sync"), Field::HearthUrl, "https://….supabase.co");
+            l.field(tr("Hearth API key"), tr("Anon or household key (stored locally only)"), Field::HearthKey, "eyJ…");
+            l.field(tr("Household ID"), tr("Your Hearth household UUID"), Field::HearthHousehold, "xxxxxxxx-xxxx-…");
+            l.field(tr("Hearth web URL"), tr("Optional link for the Open button"), Field::HearthAppUrl, "https://…");
+            l.button(
+                tr("Hearth connection"),
+                if st.hearth_sync_ready { tr("Connected — saves locally in hearth-sync.json") } else { tr("Save credentials to start syncing Hearth") },
+                tr("Save"),
+                Act::HearthSaveSync,
+            );
         }
         Page::Privacy => {
             l.section(tr("What stays here"));
@@ -431,16 +464,16 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
             l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
-            l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
+            l.button(tr("Your data"), "", tr("Open folder"), Act::Url(soul_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
-            l.section(smooth_core::APP);
+            l.section(soul_core::APP);
             let u = &st.update;
             let title = format!("{} {}", tr("Version"), Version::own());
             let last = || u.looked.map_or(String::new(), |t| format!("{} {}", tr("looked at"), st.clock(minutes(t))));
             match (&u.stage, u.newer()) {
                 (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
-                (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
+                (_, Some(r)) => l.button(&title, &tr("Windows Soul {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
                 (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
                 (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
                 (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
@@ -456,6 +489,46 @@ fn rows(l: &mut List, p: Page) {
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
 
+fn material_picker(l: &mut List) {
+    use soul_core::color::{rgb, Material};
+    let r = l.a.cut_top(134.0).inset(0.0, 3.0);
+    if l.dry {
+        return;
+    }
+    let c = l.ui.c;
+    let cur = l.ui.st.cfg.look.material;
+    l.ui.p.fill(r, ROW_RADIUS, c.card);
+    let mut q = r.inset(ROW_PAD, 10.0);
+    l.ui.text(tr("Material"), q.cut_top(20.0), 13.5, 400, c.text);
+    l.ui.text(tr("Curated glass tint, optical grain and rim sheen"), q.cut_top(18.0), 12.0, 400, c.faint);
+    q.cut_top(8.0);
+    let items: [(Material, &str, soul_core::color::Color); 6] = [
+        (Material::Adaptive, tr("Adaptive"), l.ui.st.accent),
+        (Material::Obsidian, "Obsidian", rgb(0x161820)),
+        (Material::Quartz, "Quartz", rgb(0xe6eaf4)),
+        (Material::Liquid, tr("Liquid"), rgb(0x74b9ff)),
+        (Material::WarmHearth, "Hearth", rgb(0xe09f67)),
+        (Material::Midnight, "Midnight", rgb(0x283668)),
+    ];
+    for row in items.chunks(3) {
+        let strip = q.cut_top(30.0);
+        q.cut_top(6.0);
+        for ((m, name, swatch), cell) in row.iter().zip(strip.columns(3, 8.0)) {
+            let on = *m == cur;
+            l.ui.p.fill(cell, 9.0, if on { c.accent.alpha(0.22) } else { c.track });
+            if on {
+                l.ui.p.stroke(cell.inset(0.5, 0.5), 8.5, 1.5, c.accent);
+            }
+            let dot = rect(cell.x + 8.0, cell.cy() - 6.0, 12.0, 12.0);
+            l.ui.p.circle(dot.cx(), dot.cy(), 6.0, *swatch);
+            l.ui.p.stroke(dot, 6.0, 1.0, c.line);
+            l.ui.text(name, rect(cell.x + 26.0, cell.y, cell.w - 30.0, cell.h), 12.0, if on { 600 } else { 400 }, c.text);
+            let m = *m;
+            l.ui.spot(cell, name, 9.0, Act::Set(Rc::new(move |cfg| cfg.look.material = m))).role = Role::Radio(on);
+        }
+    }
+}
+
 fn accent(l: &mut List) {
     let st = l.ui.st;
     let cur = st.cfg.look.accent.clone();
@@ -466,10 +539,10 @@ fn accent(l: &mut List) {
     for hex in choices.iter().rev() {
         let r = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
         x -= 31.0;
-        let col = smooth_core::color::Color::parse(hex).unwrap_or(st.accent);
+        let col = soul_core::color::Color::parse(hex).unwrap_or(st.accent);
         l.ui.p.circle(r.cx(), r.cy(), 10.0, col);
         if hex.is_empty() {
-            l.ui.center("A", r, 11.0, 600, smooth_core::color::rgb(0x101014));
+            l.ui.center("A", r, 11.0, 600, soul_core::color::rgb(0x101014));
         }
         if *hex == cur {
             l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, c.text, c.text);

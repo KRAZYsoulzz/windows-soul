@@ -1,26 +1,26 @@
-//! Draws any view into a file, without touching the screen: `smooth --render home out.png`.
+//! Draws any view into a file, without touching the screen: `windows-soul --render home out.png`.
 //! Used to look at the interface while working on it, and for the pictures in the docs.
 use crate::state::*;
 use crate::ui::*;
 use crate::{layout, views};
-use smooth_compose::{Bitmap, Gfx, Painter};
-use smooth_core::agents::{Agent, Phase};
-use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Agents, Config, Island};
-use smooth_core::date::Date;
-use smooth_core::edit::TextBox;
-use smooth_core::feeds::{Sky, Town, Weather};
-use smooth_core::i18n::tr;
-use smooth_core::ics::Event;
-use smooth_core::release::{Note, Release, Version};
-use smooth_core::removal::{Entry, Remove};
-use smooth_core::stash::{Picture, Sort, StashKind};
-use smooth_core::store::{OwnEvent, Todo};
-use smooth_core::tasks::Task;
-use smooth_core::usage::{Plan, Window};
-use smooth_core::{rect, Rect};
-use smooth_platform as os;
-use smooth_platform::image::Pixels;
+use soul_compose::{Bitmap, Gfx, Painter};
+use soul_core::agents::{Agent, Phase};
+use soul_core::color::{rgb, Color, Palette};
+use soul_core::config::{Agents, Config, Island};
+use soul_core::date::Date;
+use soul_core::edit::TextBox;
+use soul_core::feeds::{Sky, Town, Weather};
+use soul_core::i18n::tr;
+use soul_core::ics::Event;
+use soul_core::release::{Note, Release, Version};
+use soul_core::removal::{Entry, Remove};
+use soul_core::stash::{Picture, Sort, StashKind};
+use soul_core::store::{OwnEvent, Todo};
+use soul_core::tasks::Task;
+use soul_core::usage::{Plan, Window};
+use soul_core::{rect, Rect};
+use soul_platform as os;
+use soul_platform::image::Pixels;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -35,7 +35,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let _queue = CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?;
         let has = |f: &str| args.iter().any(|a| a == f);
         let val = |f: &str| args.iter().find_map(|a| a.strip_prefix(f)?.strip_prefix('='));
-        smooth_core::i18n::set_polish(has("pl"));
+        soul_core::i18n::set_polish(has("pl"));
         let gfx = Gfx::new()?;
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
@@ -50,9 +50,9 @@ pub fn run(args: &[String]) -> Result<()> {
             icons.insert(format!("{}{}", crate::icons::FACE, val("face").unwrap_or("")), picture("face"));
             let staged = || {
                 let mut st = demo(!has("light"), None, val("accent").and_then(Color::parse));
-                st.notes[0].face = val("face").map(|f| smooth_core::toast::Face { path: f.into(), round: true });
+                st.notes[0].face = val("face").map(|f| soul_core::toast::Face { path: f.into(), round: true });
                 if let Some(p) = val("cover").and_then(|p| os::image::load(p, 640).ok()) {
-                    let tint = smooth_core::color::accent(&p.rgba());
+                    let tint = soul_core::color::accent(&p.rgba());
                     st.cover = Some((Arc::new(p.clone()), Bitmap::new(p.w, p.h, p.bgra), tint));
                 }
                 st
@@ -141,6 +141,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.update = new_version(true);
             What::Home
         }
+        "agents" => What::Agents,
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
         "carried" => What::Carried(61),
@@ -297,7 +298,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
             let mut sprites = vec![];
             for (i, s) in out.sprites.iter().enumerate() {
                 let (w, h) = ((s.r.w * scale * 1.5).ceil() as u32, (s.r.h * scale * 1.5).ceil() as u32);
-                let bgra = gfx.offscreen(w, h, scale * 1.5, |p| draw_sprite(p, &st.pal, &s.draw, p.area()))?;
+                let bgra = gfx.offscreen(w, h, scale * 1.5, |p| draw_sprite(p, &st.pal, st.mark.as_deref(), &s.draw, p.area()))?;
                 let name = file(&format!("-{i}"));
                 os::image::save_png(&dir.join(&name), &Pixels { w, h, bgra })?;
                 sprites.push(serde_json::json!({ "key": s.key, "at": four(s.r), "file": name }));
@@ -324,7 +325,7 @@ fn new_version(newer: bool) -> Update {
     let item = |t: &str| Note::Item(t.into());
     let notes = vec![
         Note::Head("New".into()),
-        item("Smooth updates itself: the pill tells when there is a new version, one click brings it."),
+        item("Windows Soul updates itself: the pill tells when there is a new version, one click brings it."),
         item("Windows can be moved to another screen by dragging their preview."),
         Note::Head("Better".into()),
         item("Alt+Tab lays windows out wider than tall."),
@@ -359,7 +360,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
             p.stroke(r, q, 2.0, st.pal.accent);
         }
         for s in &out.sprites {
-            draw_sprite(p, &st.pal, &s.draw, s.r);
+            draw_sprite(p, &st.pal, st.mark.as_deref(), &s.draw, s.r);
         }
         if let Some((r, c)) = out.wave {
             for i in 0..5 {
@@ -457,7 +458,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
                 st.cfg.bar.order.retain(|i| *i != Island::Wallpaper);
             }
             None => {
-                st.accent = smooth_core::color::accent(&p.rgba()).unwrap_or(st.accent);
+                st.accent = soul_core::color::accent(&p.rgba()).unwrap_or(st.accent);
                 p.blur(9);
             }
         }
@@ -496,7 +497,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
                 62 => "Recipes",
                 _ => "Ideas for the garden",
             };
-            st.wins.push(os::wins::Win { hwnd: *w, title: title.into(), aumid: t.id.clone(), exe: String::new(), pid: 1, minimized: w % 4 == 3, monitor: 1 });
+            st.wins.push(os::wins::Win { hwnd: *w, title: title.into(), aumid: t.id.clone(), exe: String::new(), pid: 1, minimized: w % 4 == 3, topmost: *w == 41, monitor: 1 });
         }
     }
     st.active = 21;
@@ -511,7 +512,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         }
     }
     let cover = Arc::new(Pixels { w: 96, h: 96, bgra: cover });
-    let tint = smooth_core::color::accent(&cover.rgba());
+    let tint = soul_core::color::accent(&cover.rgba());
     st.cover = Some((cover.clone(), Bitmap::new(96, 96, cover.bgra.clone()), tint));
     st.track = Some(os::media::Track {
         app: "MSEdge".into(),
@@ -535,14 +536,20 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         device: "a".into(),
         devices: vec![dev("a", "Headphones", true), dev("b", "Desk speakers", false)],
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
+        mic_volume: 0.78,
+        mic_muted: false,
+        mic_device: "m1".into(),
+        mic_devices: vec![dev("m1", "Studio USB Mic", false)],
     };
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
-    let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery };
+    let bt = |n: &str, connected, battery| os::net::Bluetooth { id: n.to_lowercase(), name: n.into(), connected, battery };
     st.net = os::net::Net {
         online: true,
         name: "Lighthouse".into(),
         wireless: true,
         bars: 3,
+        local_ip: "192.168.1.42".into(),
+        link_mbps: 2500,
         wifi: Some(true),
         bluetooth: Some(true),
         networks: vec![wifi("Lighthouse", 90, true, true, true), wifi("Harbour Guest", 70, false, false, false), wifi("Library", 40, true, false, false)],
@@ -557,8 +564,58 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.plans = vec![os::power::Plan { id: 1, name: "Balanced".into(), active: true }, os::power::Plan { id: 2, name: "High performance".into(), active: false }];
     const GB: u64 = 1 << 30;
     let disk = |letter, label: &str, free, total| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB };
-    st.stats = os::stats::Stats { cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953), disk('D', "Games", 120, 1862)], down: 1.4e6, up: 9.2e4 };
+    st.stats = os::stats::Stats {
+        cpu: 0.41,
+        gpu: 0.36,
+        vram_used: 5 * GB,
+        vram_total: 16 * GB,
+        gpu_name: "AMD Radeon RX 9070 XT".into(),
+        mem_used: 27 * GB,
+        mem_total: 32 * GB,
+        disks: vec![disk('C', "", 296, 953), disk('D', "Games", 120, 1862)],
+        down: 1.4e6,
+        up: 9.2e4,
+    };
     st.cpu = (0..60).map(|i| 0.25 + 0.2 * (i as f32 * 0.35).sin().abs() + if i % 13 == 0 { 0.25 } else { 0.0 }).collect();
+    st.gpu = (0..60).map(|i| 0.22 + 0.24 * (i as f32 * 0.25).cos().abs()).collect();
+    st.hearth = Some(soul_core::feeds::Hearth {
+        household: "Hilltop Hearth".into(),
+        url: "https://hilltop.hearth.local".into(),
+        dinner: "Honey Garlic Steak Bowls".into(),
+        dinner_notes: "PULL| Gage plain rice & steak before broccoli".into(),
+        chores: vec![
+            soul_core::feeds::HearthChore { id: "1".into(), name: "Unload dishwasher".into(), assignee: "Gage".into(), done: true },
+            soul_core::feeds::HearthChore { id: "2".into(), name: "Feed dogs & cats".into(), assignee: "Gage".into(), done: false },
+            soul_core::feeds::HearthChore { id: "3".into(), name: "Swap cat litter pad".into(), assignee: "Lex".into(), done: false },
+        ],
+        events: vec![soul_core::feeds::HearthEvent { title: "Lilah Gymnastics".into(), time: "17:00".into() }],
+        groceries_left: 9,
+        messages: vec![soul_core::feeds::HearthMsg { id: "m1".into(), author: "Lex".into(), body: "Heading home after shift, grab block Colby Jack!".into() }],
+    });
+    st.games = vec![soul_core::feeds::SportsGame {
+        league: "NFL".into(),
+        team: "DAL".into(),
+        matchup: "PHI 17 – DAL 24".into(),
+        away: "PHI".into(),
+        home: "DAL".into(),
+        away_score: "17".into(),
+        home_score: "24".into(),
+        away_record: "10-5".into(),
+        home_record: "11-4".into(),
+        status: "Q3 6:42".into(),
+        situation: "2nd & 4 at PHI 28".into(),
+        venue: "AT&T Stadium".into(),
+        broadcast: "FOX".into(),
+        url: "https://www.espn.com/nfl/scoreboard".into(),
+        live: true,
+        final_game: false,
+        today: true,
+    }];
+    st.game = st.games.first().cloned();
+    st.agents = Some(vec![
+        Agent { id: "agy:demo-1".into(), title: "Windows Soul v0.5.0".into(), project: "Antigravity".into(), run: "4".into(), phase: Phase::Working },
+        Agent { id: "t3:demo-2".into(), title: "Refactor audio mixer".into(), project: "Hearth".into(), run: "2".into(), phase: Phase::Question },
+    ]);
     st.traffic = (0..60).map(|i| (6e5 + 5e5 * (i as f32 * 0.3).sin(), 1e5 + 8e4 * (i as f32 * 0.5).cos())).collect();
     st.top = [("explorer", 0.12, 900), ("notepad", 0.06, 420), ("regedit", 0.02, 300), ("write", 0.01, 210), ("hh", 0.01, 120), ("splwow64", 0.0, 80)]
         .iter()

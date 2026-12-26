@@ -1,6 +1,6 @@
 //! Windows and their messages. A window procedure only writes down what happened; the program
 //! reads it later, so nothing is ever called back in the middle of something else.
-use smooth_platform::util::{hwnd, id};
+use soul_platform::util::{hwnd, id};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use windows::core::*;
@@ -110,6 +110,9 @@ pub fn text_cursor(on: bool) {
 }
 
 fn call_message() -> u32 {
+    unsafe { RegisterWindowMessageW(w!("WindowsSoulCall")) }
+}
+fn legacy_call_message() -> u32 {
     unsafe { RegisterWindowMessageW(w!("SmoothShellCall")) }
 }
 
@@ -197,7 +200,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 push(Ev::Ending);
                 return LRESULT(1);
             }
-            WM_ENDSESSION if w.0 != 0 => smooth_platform::taskbar::give_back(std::time::Duration::from_secs(2)),
+            WM_ENDSESSION if w.0 != 0 => soul_platform::taskbar::give_back(std::time::Duration::from_secs(2)),
             WM_GETOBJECT => {
                 if let Some(r) = crate::uia::answer(h, w, l) {
                     return r;
@@ -215,8 +218,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     }
 }
 
-pub const CLASS: PCWSTR = w!("SmoothShell");
-const HOST: PCWSTR = w!("SmoothShellHost");
+pub const CLASS: PCWSTR = w!("WindowsSoul");
+const HOST: PCWSTR = w!("WindowsSoulHost");
+const LEGACY_HOST: PCWSTR = w!("SmoothShellHost");
 
 pub fn register() -> Result<()> {
     unsafe {
@@ -234,7 +238,7 @@ pub fn register() -> Result<()> {
 
 /// Instances with different data are different programs.
 fn home() -> HSTRING {
-    smooth_platform::util::data_dir().as_os_str().into()
+    soul_platform::util::data_dir().as_os_str().into()
 }
 /// The window that hears about the system. Never shown.
 pub fn host() -> Result<isize> {
@@ -246,7 +250,7 @@ pub fn host() -> Result<isize> {
         let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);
         // Another instance may run without our rights, or with more.
         let _ = ChangeWindowMessageFilterEx(h, call_message(), MSGFLT_ALLOW, None);
-        smooth_platform::clipboard::watch(id(h));
+        soul_platform::clipboard::watch(id(h));
         Ok(id(h))
     }
 }
@@ -259,7 +263,7 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
         let common = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
         let show = CreateWindowExW(common | WS_EX_TRANSPARENT | WS_EX_LAYERED, CLASS, w!(""), WS_POPUP, x, y, w, h, None, None, Some(hi.into()), None)?;
         let _ = SetLayeredWindowAttributes(show, COLORREF(0), 255, LWA_ALPHA);
-        let input = CreateWindowExW(common, CLASS, &HSTRING::from(smooth_core::APP), WS_POPUP, x, y, w, h, None, None, Some(hi.into()), None).inspect_err(|_| destroy(id(show)))?;
+        let input = CreateWindowExW(common, CLASS, &HSTRING::from(soul_core::APP), WS_POPUP, x, y, w, h, None, None, Some(hi.into()), None).inspect_err(|_| destroy(id(show)))?;
         SetWindowRgn(input, Some(CreateRectRgn(0, 0, 0, 0)), false);
         for h in [show, input] {
             let on = BOOL(1);
@@ -323,7 +327,7 @@ pub fn capture(h: Option<isize>) {
 /// Take the keyboard.
 pub fn focus(h: isize) {
     unsafe {
-        smooth_platform::util::earn_foreground();
+        soul_platform::util::earn_foreground();
         let _ = SetForegroundWindow(hwnd(h));
         let _ = SetFocus(Some(hwnd(h)));
     }
@@ -349,13 +353,16 @@ pub fn caret(h: isize, x: i32, y: i32, height: i32) {
 pub fn there() -> bool {
     unsafe { FindWindowW(HOST, &home()).is_ok() }
 }
-/// Send a request to the instance that is already running.
+/// Send a request to the instance that is already running (also speaks to pre-0.5 legacy instances during upgrade).
 pub fn call(c: Call) -> Option<u32> {
     unsafe {
-        let h = FindWindowW(HOST, &home()).ok()?;
+        let (h, msg) = match FindWindowW(HOST, &home()) {
+            Ok(h) => (h, call_message()),
+            Err(_) => (FindWindowW(LEGACY_HOST, &home()).ok()?, legacy_call_message()),
+        };
         let _ = AllowSetForegroundWindow(ASFW_ANY);
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
-        PostMessageW(Some(h), call_message(), WPARAM(c as usize), LPARAM(0)).ok().map(|_| pid)
+        PostMessageW(Some(h), msg, WPARAM(c as usize), LPARAM(0)).ok().map(|_| pid)
     }
 }

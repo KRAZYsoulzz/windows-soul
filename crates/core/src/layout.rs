@@ -91,6 +91,126 @@ pub fn land(size: (f32, f32), at: (f32, f32), work: Rect) -> Rect {
     rect(within(at.0 - w / 2.0, work.x, work.right() - w), within(at.1 - h / 2.0, work.y, work.bottom() - h), w, h)
 }
 
+/// Magnetic snap zones when hauling a window preview or using tiling hotkeys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapZone {
+    LeftHalf,
+    RightHalf,
+    TopHalf,
+    BottomHalf,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    Maximize,
+    CenterFocus,
+}
+
+impl SnapZone {
+    pub fn label(self) -> &'static str {
+        match self {
+            SnapZone::LeftHalf => "Left half",
+            SnapZone::RightHalf => "Right half",
+            SnapZone::TopHalf => "Top half",
+            SnapZone::BottomHalf => "Bottom half",
+            SnapZone::TopLeft => "Top left",
+            SnapZone::TopRight => "Top right",
+            SnapZone::BottomLeft => "Bottom left",
+            SnapZone::BottomRight => "Bottom right",
+            SnapZone::Maximize => "Maximize",
+            SnapZone::CenterFocus => "Center focus",
+        }
+    }
+}
+
+/// Exact work-area rectangle for a given snap zone.
+pub fn snap_rect(zone: SnapZone, work: Rect) -> Rect {
+    let (hw, hh) = ((work.w / 2.0).round(), (work.h / 2.0).round());
+    match zone {
+        SnapZone::LeftHalf => rect(work.x, work.y, hw, work.h),
+        SnapZone::RightHalf => rect(work.x + hw, work.y, work.w - hw, work.h),
+        SnapZone::TopHalf => rect(work.x, work.y, work.w, hh),
+        SnapZone::BottomHalf => rect(work.x, work.y + hh, work.w, work.h - hh),
+        SnapZone::TopLeft => rect(work.x, work.y, hw, hh),
+        SnapZone::TopRight => rect(work.x + hw, work.y, work.w - hw, hh),
+        SnapZone::BottomLeft => rect(work.x, work.y + hh, hw, work.h - hh),
+        SnapZone::BottomRight => rect(work.x + hw, work.y + hh, work.w - hw, work.h - hh),
+        SnapZone::Maximize => work,
+        SnapZone::CenterFocus => {
+            let cw = (work.w * 0.68).round().max(640.0).min(work.w);
+            let ch = (work.h * 0.84).round().max(480.0).min(work.h);
+            work.center(cw, ch)
+        }
+    }
+}
+
+/// Detect whether pointer `at` is inside a magnetic edge/corner snap band of `work`.
+pub fn snap_zone(at: (f32, f32), work: Rect) -> Option<(SnapZone, Rect)> {
+    let edge = (work.w.min(work.h) * 0.045).clamp(32.0, 56.0);
+    let corner = (work.w.min(work.h) * 0.14).clamp(96.0, 160.0);
+    let dl = at.0 - work.x;
+    let dr = work.right() - at.0;
+    let dt = at.1 - work.y;
+    let db = work.bottom() - at.1;
+    if dl < -edge || dr < -edge || dt < -edge || db < -edge {
+        return None;
+    }
+    let zone = if dt <= edge && dl <= corner || dl <= edge && dt <= corner {
+        SnapZone::TopLeft
+    } else if dt <= edge && dr <= corner || dr <= edge && dt <= corner {
+        SnapZone::TopRight
+    } else if db <= edge && dl <= corner || dl <= edge && db <= corner {
+        SnapZone::BottomLeft
+    } else if db <= edge && dr <= corner || dr <= edge && db <= corner {
+        SnapZone::BottomRight
+    } else if dt <= edge {
+        SnapZone::Maximize
+    } else if dl <= edge {
+        SnapZone::LeftHalf
+    } else if dr <= edge {
+        SnapZone::RightHalf
+    } else if db <= edge && (at.0 - work.cx()).abs() < work.w * 0.18 {
+        SnapZone::CenterFocus
+    } else {
+        return None;
+    };
+    Some((zone, snap_rect(zone, work)))
+}
+
+/// Whether `now` lies inside the safe diagonal hover corridor from `from` toward `target`.
+/// Prevents briefly crossing a neighbouring bar island from snapping the popover shut.
+pub fn in_corridor(from: (f32, f32), now: (f32, f32), target: Rect) -> bool {
+    let corners = [(target.x, target.y), (target.right(), target.y), (target.x, target.bottom()), (target.right(), target.bottom())];
+    // Pick the two corners of `target` with widest angular spread from `from`.
+    let (mut best_a, mut best_b, mut best_span) = (corners[0], corners[1], -1.0f32);
+    for i in 0..corners.len() {
+        for j in (i + 1)..corners.len() {
+            let (ax, ay) = (corners[i].0 - from.0, corners[i].1 - from.1);
+            let (bx, by) = (corners[j].0 - from.0, corners[j].1 - from.1);
+            let denom = ax.hypot(ay) * bx.hypot(by);
+            if denom < 1.0 {
+                continue;
+            }
+            let cos = ((ax * bx + ay * by) / denom).clamp(-1.0, 1.0);
+            let span = cos.acos();
+            if span > best_span {
+                (best_a, best_b, best_span) = (corners[i], corners[j], span);
+            }
+        }
+    }
+    point_in_triangle(now, from, best_a, best_b)
+}
+
+fn point_in_triangle(p: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> bool {
+    let cross = |u: (f32, f32), v: (f32, f32), w: (f32, f32)| (u.0 - w.0) * (v.1 - w.1) - (v.0 - w.0) * (u.1 - w.1);
+    let d1 = cross(p, a, b);
+    let d2 = cross(p, b, c);
+    let d3 = cross(p, c, a);
+    let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    !(neg && pos)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,5 +271,19 @@ mod tests {
         let mut v = vec![1, 2, 3, 4];
         move_item(&mut v, 0, 2);
         assert_eq!(v, [2, 3, 1, 4]);
+    }
+    #[test]
+    fn magnetic_snap_zones_and_corridor() {
+        let work = rect(0.0, 0.0, 1920.0, 1040.0);
+        assert_eq!(snap_zone((10.0, 520.0), work).unwrap().0, SnapZone::LeftHalf);
+        assert_eq!(snap_zone((1910.0, 520.0), work).unwrap().0, SnapZone::RightHalf);
+        assert_eq!(snap_zone((960.0, 8.0), work).unwrap().0, SnapZone::Maximize);
+        assert_eq!(snap_zone((10.0, 10.0), work).unwrap().0, SnapZone::TopLeft);
+        assert_eq!(snap_zone((1910.0, 1030.0), work).unwrap().0, SnapZone::BottomRight);
+        assert_eq!(snap_zone((960.0, 1032.0), work).unwrap().0, SnapZone::CenterFocus);
+        assert!(snap_zone((960.0, 520.0), work).is_none());
+        // Corridor check: point between bar anchor (500, 1000) and popup (400..700, 700..950)
+        assert!(in_corridor((500.0, 1000.0), (540.0, 960.0), rect(400.0, 700.0, 300.0, 250.0)));
+        assert!(!in_corridor((500.0, 1000.0), (100.0, 1000.0), rect(400.0, 700.0, 300.0, 250.0)));
     }
 }

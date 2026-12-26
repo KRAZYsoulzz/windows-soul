@@ -1,5 +1,5 @@
 //! Settings. One TOML file; anything missing or wrong falls back to its default.
-use crate::color::Color;
+use crate::color::{Color, Material};
 use crate::feeds::Town;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -48,7 +48,18 @@ choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Lang { Auto, En, Pl });
 choice!(Size { Normal, Small, Large, Larger });
-choice!(Engine { Google, DuckDuckGo, Bing, Brave });
+choice!(
+    /// Visual style of the live audio visualizer in the media pill.
+    WaveStyle { Bars, Wave, Pulse, Minimal }
+);
+choice!(
+    /// Active profile preset for quick environment switching.
+    Profile { Default, Work, Gaming, Chill }
+);
+choice!(
+    /// Size tier for a pinned card on the Win+W Glass Widgets Board.
+    WidgetSize { Compact, Wide, Large }
+);
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -81,6 +92,8 @@ impl Engine {
     }
 }
 
+choice!(Engine { Google, DuckDuckGo, Bing, Brave });
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Island {
@@ -89,18 +102,36 @@ pub enum Island {
     Apps,
     Memory,
     Cpu,
+    Gpu,
     Disk,
     Network,
     Ai,
     Hearth,
+    Sports,
     Github,
     ScreenTime,
     Wallpaper,
+    Board,
 }
 
 impl Island {
-    pub const ALL: &'static [Island] =
-        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Hearth, Island::Github, Island::ScreenTime, Island::Wallpaper];
+    pub const ALL: &'static [Island] = &[
+        Island::Status,
+        Island::Pill,
+        Island::Apps,
+        Island::Memory,
+        Island::Cpu,
+        Island::Gpu,
+        Island::Disk,
+        Island::Network,
+        Island::Ai,
+        Island::Hearth,
+        Island::Sports,
+        Island::Github,
+        Island::ScreenTime,
+        Island::Wallpaper,
+        Island::Board,
+    ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
@@ -120,6 +151,41 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub board: BoardCfg,
+    pub quick: QuickCfg,
+}
+
+/// Pinned card on the Win+W Glass Widgets Board.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PinnedWidget {
+    pub id: String,
+    pub size: WidgetSize,
+}
+impl Default for PinnedWidget {
+    fn default() -> Self {
+        Self { id: String::new(), size: WidgetSize::Compact }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoardCfg {
+    pub widgets: Vec<PinnedWidget>,
+    pub win_w: bool,
+    pub win_n: bool,
+    pub win_x: bool,
+    pub snap_keys: bool,
+    pub mic_key: bool,
+    pub picker_key: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QuickCfg {
+    /// Ordered tile keys shown in Quick Settings (8 tiles).
+    pub tiles: Vec<String>,
+    pub profile: Profile,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -146,6 +212,8 @@ pub struct General {
 pub struct Look {
     pub theme: Theme,
     pub glass: Glass,
+    /// Hand-curated material preset tuning tint, saturation, micro-grain, and specular rim.
+    pub material: Material,
     /// 0.3 (clear) – 0.95 (nearly solid).
     pub tint: f32,
     /// `#rrggbb`; empty follows the wallpaper.
@@ -155,6 +223,10 @@ pub struct Look {
     pub speed: MotionSpeed,
     pub marquee: bool,
     pub album_colour: bool,
+    /// Audio visualizer style in the media pill.
+    pub wave_style: WaveStyle,
+    /// Subtle progress underline along the pill for timers, media, and downloads.
+    pub pill_progress: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -208,6 +280,8 @@ pub struct SearchCfg {
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
+    /// User-defined web search bangs: keyword -> URL template (with `{}` or query appended).
+    pub bangs: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -218,9 +292,13 @@ pub struct Alerts {
     pub codes: bool,
     pub seconds: u32,
     pub agents: Agents,
+    /// Watch local Antigravity agent sessions.
+    pub antigravity: bool,
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
     pub shots: bool,
     pub muted: Vec<String>,
+    /// Executable stems that automatically silence non-urgent toasts while focused (e.g. zoom, obs64).
+    pub auto_quiet: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -236,8 +314,10 @@ pub struct Feeds {
     pub github: String,
     pub calendars: Vec<String>,
     pub clipboard: bool,
-    /// Optional NFL team abbreviation (e.g. "DAL", "KC") for game-day pill/bar badge.
+    /// Optional NFL team abbreviation (legacy single-team field; migrated into `sports_teams`).
     pub nfl_team: String,
+    /// Comma-separated teams across NFL/NBA/MLB/NHL, e.g. `"nfl:DAL, nba:DAL, mlb:TEX"`.
+    pub sports_teams: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -281,6 +361,7 @@ impl Default for Look {
         Self {
             theme: Theme::Auto,
             glass: Glass::Live,
+            material: Material::Adaptive,
             tint: 0.62,
             accent: String::new(),
             font: String::new(),
@@ -288,6 +369,8 @@ impl Default for Look {
             speed: MotionSpeed::Normal,
             marquee: true,
             album_colour: true,
+            wave_style: WaveStyle::Bars,
+            pill_progress: true,
         }
     }
 }
@@ -297,7 +380,7 @@ impl Default for Bar {
         Self {
             edge: Edge::Bottom,
             scale: 1.0,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai, Hearth],
+            order: vec![Disk, Memory, Cpu, Gpu, Status, Pill, Apps, Ai, Hearth, Board],
             all_screens: true,
             hide: Hide::Never,
             reserve_space: true,
@@ -323,12 +406,22 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true }
+        Self { engine: Engine::Google, files: true, recent: true, all_apps: true, bangs: BTreeMap::new() }
     }
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self {
+            do_not_disturb: false,
+            in_pill: true,
+            codes: true,
+            seconds: 6,
+            agents: Agents::Off,
+            antigravity: true,
+            shots: true,
+            muted: vec![],
+            auto_quiet: vec!["zoom".into(), "ms-teams".into(), "obs64".into()],
+        }
     }
 }
 impl Default for Games {
@@ -338,7 +431,42 @@ impl Default for Games {
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), calendars: vec![], clipboard: true, nfl_team: String::new() }
+        Self { github: String::new(), calendars: vec![], clipboard: true, nfl_team: String::new(), sports_teams: String::new() }
+    }
+}
+impl Default for BoardCfg {
+    fn default() -> Self {
+        let p = |id: &str, size: WidgetSize| PinnedWidget { id: id.into(), size };
+        Self {
+            widgets: vec![
+                p("clock", WidgetSize::Compact),
+                p("weather", WidgetSize::Wide),
+                p("hearth", WidgetSize::Large),
+                p("media", WidgetSize::Wide),
+                p("cpu", WidgetSize::Compact),
+                p("gpu", WidgetSize::Compact),
+                p("memory", WidgetSize::Compact),
+                p("quick-toggles", WidgetSize::Wide),
+                p("ai-limits", WidgetSize::Wide),
+                p("todo", WidgetSize::Wide),
+                p("scratchpad", WidgetSize::Wide),
+                p("dev-ports", WidgetSize::Compact),
+            ],
+            win_w: true,
+            win_n: true,
+            win_x: true,
+            snap_keys: true,
+            mic_key: true,
+            picker_key: true,
+        }
+    }
+}
+impl Default for QuickCfg {
+    fn default() -> Self {
+        Self {
+            tiles: ["quiet", "focus", "theme", "mic", "caffeine", "night", "picker", "shot"].into_iter().map(String::from).collect(),
+            profile: Profile::Default,
+        }
     }
 }
 
@@ -387,6 +515,8 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            board: section(&t, "board"),
+            quick: section(&t, "quick"),
         };
         c.repair();
         c
@@ -399,12 +529,28 @@ impl Config {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
             }
         }
+        // Unify legacy `general.size` into `bar.scale` cleanly once, preventing double scaling.
+        if !self.bar.scale.is_finite() {
+            self.bar.scale = 1.0;
+        }
+        if (self.bar.scale - 1.0).abs() < 0.001 && self.general.size != Size::Normal {
+            self.bar.scale = self.general.size.factor();
+        }
+        self.general.size = Size::Normal;
+        self.bar.scale = self.bar.scale.clamp(0.70, 1.35);
+        // Migrate legacy single NFL team into `sports_teams`.
+        if self.feeds.sports_teams.trim().is_empty() && !self.feeds.nfl_team.trim().is_empty() {
+            self.feeds.sports_teams = format!("nfl:{}", self.feeds.nfl_team.trim().to_ascii_uppercase());
+        }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         if !self.look.accent.is_empty() && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
+        if self.quick.tiles.is_empty() {
+            self.quick.tiles = QuickCfg::default().tiles;
+        }
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
@@ -447,7 +593,7 @@ mod tests {
     }
     #[test]
     fn a_broken_file_is_kept() {
-        let p = std::env::temp_dir().join(format!("smooth-{}.toml", std::process::id()));
+        let p = std::env::temp_dir().join(format!("soul-{}.toml", std::process::id()));
         std::fs::write(&p, "[look\ntint = 0.5").unwrap();
         assert_eq!(Config::load(&p), Config::default());
         let copy = p.with_extension("broken.toml");

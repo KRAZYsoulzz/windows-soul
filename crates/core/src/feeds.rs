@@ -161,17 +161,62 @@ pub fn hearth(json: &str) -> Option<Hearth> {
     serde_json::from_str::<Hearth>(json).ok()
 }
 
-/// NFL game-day status for any team abbreviation (e.g. "DAL", "KC") parsed from ESPN's public scoreboard.
+/// Multi-league game-day status parsed from ESPN's public scoreboard (NFL, NBA, MLB, NHL).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SportsGame {
+    pub league: String,
     pub team: String,
     pub matchup: String,
+    pub away: String,
+    pub home: String,
+    pub away_score: String,
+    pub home_score: String,
+    pub away_record: String,
+    pub home_record: String,
     pub status: String,
+    pub situation: String,
+    pub venue: String,
+    pub broadcast: String,
+    pub url: String,
     pub live: bool,
+    pub final_game: bool,
     pub today: bool,
 }
 
+/// Supported ESPN public scoreboard leagues.
+pub fn espn_scoreboard_url(league: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match league.trim().to_ascii_lowercase().as_str() {
+        "nfl" => Some(("NFL", "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard", "https://www.espn.com/nfl/scoreboard")),
+        "nba" => Some(("NBA", "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard", "https://www.espn.com/nba/scoreboard")),
+        "mlb" => Some(("MLB", "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/scoreboard", "https://www.espn.com/mlb/scoreboard")),
+        "nhl" => Some(("NHL", "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard", "https://www.espn.com/nhl/scoreboard")),
+        _ => None,
+    }
+}
+
+/// Parse a team spec list like `"DAL, nba:DAL, mlb:TEX"` into `(league, team)` pairs.
+pub fn parse_sports_teams(spec: &str) -> Vec<(String, String)> {
+    spec.split([',', ';'])
+        .filter_map(|raw| {
+            let s = raw.trim();
+            if s.is_empty() {
+                return None;
+            }
+            let (league, team) = match s.split_once(':') {
+                Some((l, t)) => (l.trim().to_ascii_lowercase(), t.trim().to_ascii_uppercase()),
+                None => ("nfl".to_string(), s.to_ascii_uppercase()),
+            };
+            (espn_scoreboard_url(&league).is_some() && !team.is_empty()).then_some((league, team))
+        })
+        .collect()
+}
+
 pub fn nfl_game_from_espn(json: &str, team_abbr: &str, today_iso: &str) -> Option<SportsGame> {
+    game_from_espn(json, "NFL", team_abbr, today_iso, "https://www.espn.com/nfl/scoreboard")
+}
+
+pub fn game_from_espn(json: &str, league: &str, team_abbr: &str, today_iso: &str, default_url: &str) -> Option<SportsGame> {
     let team = team_abbr.trim().to_ascii_uppercase();
     if team.is_empty() {
         return None;
@@ -187,24 +232,73 @@ pub fn nfl_game_from_espn(json: &str, team_abbr: &str, today_iso: &str) -> Optio
         let st = ev.pointer("/status/type")?;
         let state = st.get("state").and_then(Value::as_str).unwrap_or_default();
         let live = state == "in";
+        let final_game = state == "post";
         let detail = st.get("shortDetail").and_then(Value::as_str).unwrap_or_default().to_string();
+        let comp = ev.pointer("/competitions/0");
+        let venue = comp.and_then(|c| c.pointer("/venue/fullName")).and_then(Value::as_str).unwrap_or_default().to_string();
+        let broadcast = comp
+            .and_then(|c| c.pointer("/broadcasts/0/names/0"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let situation = comp
+            .and_then(|c| c.pointer("/situation/shortDownDistanceText").or_else(|| c.pointer("/situation/lastPlay/text")))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let url = ev
+            .pointer("/links/0/href")
+            .and_then(Value::as_str)
+            .filter(|u| u.starts_with("https://"))
+            .unwrap_or(default_url)
+            .to_string();
+
+        let mut away = String::new();
+        let mut home = String::new();
+        let mut away_score = String::new();
+        let mut home_score = String::new();
+        let mut away_record = String::new();
+        let mut home_record = String::new();
         let mut matchup = short.to_string();
-        if live || state == "post" {
-            if let Some(comps) = ev.pointer("/competitions/0/competitors").and_then(Value::as_array) {
-                let parts: Vec<String> = comps
-                    .iter()
-                    .filter_map(|c| {
-                        let abbr = c.pointer("/team/abbreviation")?.as_str()?;
-                        let score = c.get("score").and_then(Value::as_str).unwrap_or("0");
-                        Some(format!("{abbr} {score}"))
-                    })
-                    .collect();
-                if parts.len() == 2 {
-                    matchup = format!("{} - {}", parts[0], parts[1]);
+        if let Some(comps) = comp.and_then(|c| c.get("competitors")).and_then(Value::as_array) {
+            for c in comps {
+                let side = c.get("homeAway").and_then(Value::as_str).unwrap_or_default();
+                let abbr = c.pointer("/team/abbreviation").and_then(Value::as_str).unwrap_or_default().to_string();
+                let score = c.get("score").and_then(Value::as_str).unwrap_or("0").to_string();
+                let rec = c.pointer("/records/0/summary").and_then(Value::as_str).unwrap_or_default().to_string();
+                if side == "home" {
+                    (home, home_score, home_record) = (abbr, score, rec);
+                } else {
+                    (away, away_score, away_record) = (abbr, score, rec);
+                }
+            }
+            if !away.is_empty() && !home.is_empty() {
+                if live || final_game {
+                    matchup = format!("{away} {away_score} – {home} {home_score}");
+                } else {
+                    matchup = format!("{away} @ {home}");
                 }
             }
         }
-        return Some(SportsGame { team, matchup, status: detail, live, today });
+        return Some(SportsGame {
+            league: league.to_ascii_uppercase(),
+            team,
+            matchup,
+            away,
+            home,
+            away_score,
+            home_score,
+            away_record,
+            home_record,
+            status: detail,
+            situation,
+            venue,
+            broadcast,
+            url,
+            live,
+            final_game,
+            today,
+        });
     }
     None
 }
@@ -261,6 +355,7 @@ mod tests {
         assert!(g.today);
         assert!(!g.live);
         assert!(nfl_game_from_espn(j, "KC", "2026-12-27").is_none());
+        assert_eq!(parse_sports_teams("DAL, nba:DAL, mlb:TEX, bad:XX"), vec![("nfl".into(), "DAL".into()), ("nba".into(), "DAL".into()), ("mlb".into(), "TEX".into())]);
     }
     #[test]
     fn reads_contributions() {

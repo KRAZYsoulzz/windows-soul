@@ -2,11 +2,11 @@
 use crate::search;
 use crate::state::*;
 use crate::ui::*;
-use smooth_compose::painter::Shared;
-use smooth_core::i18n::tr;
-use smooth_core::rect;
-use smooth_core::removal::{self, Remove};
-use smooth_core::stash::StashKind;
+use soul_compose::painter::Shared;
+use soul_core::i18n::tr;
+use soul_core::rect;
+use soul_core::removal::{self, Remove};
+use soul_core::stash::StashKind;
 
 struct Item {
     glyph: char,
@@ -54,11 +54,22 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             v.push(if st.cfg.bar.icons.contains_key(id) { i(g::RESTART, tr("Original icon"), Act::ResetIcon(id.clone())) } else { i(g::PICTURE, tr("Change icon…"), Act::ChooseIcon(id.clone())) });
             v.push(i(g::HIDE, tr("Hide from the bar"), Act::HideApp(id.clone())));
             if open {
+                if let Some(&first_hwnd) = t.and_then(|t| t.windows.first()) {
+                    let pinned_top = st.wins.iter().any(|w| w.hwnd == first_hwnd && w.topmost);
+                    v.push(None);
+                    v.push(i(if pinned_top { g::UNPIN } else { g::PIN }, if pinned_top { tr("Unpin from top") } else { tr("Always on top") }, Act::ToggleTopmost(first_hwnd)));
+                    v.push(i(g::SNAP_LEFT, tr("Snap left"), Act::SnapWindow(first_hwnd, soul_core::layout::SnapZone::LeftHalf)));
+                    v.push(i(g::SNAP_RIGHT, tr("Snap right"), Act::SnapWindow(first_hwnd, soul_core::layout::SnapZone::RightHalf)));
+                    v.push(i(g::WINDOW, tr("Center focus"), Act::SnapWindow(first_hwnd, soul_core::layout::SnapZone::CenterFocus)));
+                    if st.wins.iter().any(|w| w.hwnd == first_hwnd && !w.minimized) {
+                        v.push(i(g::HIDE, tr("Minimize"), Act::MinimizeWindow(first_hwnd)));
+                    }
+                }
                 v.push(None);
                 let many = t.is_some_and(|t| t.windows.len() > 1);
                 v.push(i(g::CLOSE, if many { tr("Close all windows") } else { tr("Close") }, Act::CloseApp(id.clone())));
                 // Explorer is also the desktop.
-                if !id.eq_ignore_ascii_case(smooth_core::tasks::EXPLORER) {
+                if !id.eq_ignore_ascii_case(soul_core::tasks::EXPLORER) {
                     v.push(bad(g::STOP, tr("End task"), Act::EndTask(id.clone())));
                 }
             }
@@ -87,7 +98,7 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
         Menu::Bar => {
             let mut v = vec![];
             if st.update.newer().is_some() {
-                v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
+                v = vec![i(g::DOWNLOAD, tr("Update Windows Soul"), Act::Open(What::Update)), None];
             }
             v.extend([
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
@@ -109,6 +120,21 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
         ],
         Menu::Tray(pid) => vec![bad(g::STOP, tr("End task"), Act::EndProcess(*pid))],
+        Menu::Process(exe) => {
+            let mut v = vec![];
+            if let Some(w) = st.wins.iter().find(|w| w.exe.eq_ignore_ascii_case(exe)) {
+                v.push(i(g::WINDOW, tr("Focus window"), Act::Window(w.hwnd)));
+            }
+            v.push(i(g::FOLDER, tr("Open file location"), Act::Reveal(exe.clone())));
+            v.push(i(g::COPY, tr("Copy the path"), Act::Copy(exe.clone())));
+            if let Some(pid) = st.wins.iter().find(|w| w.exe.eq_ignore_ascii_case(exe)).map(|w| w.pid) {
+                if !soul_platform::wins::is_shell(pid) {
+                    v.push(None);
+                    v.push(bad(g::STOP, tr("End task"), Act::EndProcess(pid)));
+                }
+            }
+            v
+        }
         Menu::Stash(id) => {
             let Some(x) = st.stash.items.iter().find(|i| i.id == *id) else { return vec![] };
             let mut v = vec![

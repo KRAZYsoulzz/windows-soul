@@ -1,10 +1,12 @@
-//! Processor, memory, disks, network traffic. Read only while something shows them.
+//! Processor, GPU/VRAM, memory, disks, network traffic. Read only while something shows them.
 use std::time::Instant;
 use windows::core::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::NetworkManagement::IpHelper::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
+use windows::Win32::System::Performance::*;
 use windows::Win32::System::ProcessStatus::*;
 use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::*;
@@ -20,6 +22,11 @@ pub struct Disk {
 pub struct Stats {
     /// 0–1.
     pub cpu: f32,
+    /// GPU 3D/Compute engine utilization 0–1.
+    pub gpu: f32,
+    pub vram_used: u64,
+    pub vram_total: u64,
+    pub gpu_name: String,
     pub mem_used: u64,
     pub mem_total: u64,
     pub disks: Vec<Disk>,
@@ -34,10 +41,107 @@ pub struct Process {
     pub memory: u64,
 }
 
+struct GpuMeter {
+    query: PDH_HQUERY,
+    counter: PDH_HCOUNTER,
+    primed: bool,
+}
+impl GpuMeter {
+    fn open() -> Option<Self> {
+        unsafe {
+            let mut query = PDH_HQUERY::default();
+            if PdhOpenQueryW(None, 0, &mut query) != 0 {
+                return None;
+            }
+            let mut counter = PDH_HCOUNTER::default();
+            let path = w!(r"\GPU Engine(*engtype_3D)\Utilization Percentage");
+            if PdhAddEnglishCounterW(query, path, 0, &mut counter) != 0 {
+                let _ = PdhCloseQuery(query);
+                return None;
+            }
+            let _ = PdhCollectQueryData(query);
+            Some(Self { query, counter, primed: false })
+        }
+    }
+    fn sample(&mut self) -> f32 {
+        unsafe {
+            if PdhCollectQueryData(self.query) != 0 {
+                return 0.0;
+            }
+            if !self.primed {
+                self.primed = true;
+                return 0.0;
+            }
+            let (mut bytes, mut count) = (0u32, 0u32);
+            let _ = PdhGetFormattedCounterArrayW(self.counter, PDH_FMT_DOUBLE, &mut bytes, &mut count, None);
+            if bytes == 0 || count == 0 {
+                return 0.0;
+            }
+            let mut buf = vec![0u8; bytes as usize];
+            if PdhGetFormattedCounterArrayW(self.counter, PDH_FMT_DOUBLE, &mut bytes, &mut count, Some(buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W)) != 0 {
+                return 0.0;
+            }
+            let items = std::slice::from_raw_parts(buf.as_ptr() as *const PDH_FMT_COUNTERVALUE_ITEM_W, count as usize);
+            let sum: f64 = items
+                .iter()
+                .filter(|i| i.FmtValue.CStatus == 0)
+                .map(|i| i.FmtValue.Anonymous.doubleValue.max(0.0))
+                .sum();
+            (sum as f32 / 100.0).clamp(0.0, 1.0)
+        }
+    }
+}
+impl Drop for GpuMeter {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = PdhCloseQuery(self.query);
+        }
+    }
+}
+
+/// Read dedicated VRAM usage, total budget, and adapter name via DXGI (zero driver dependency).
+fn dxgi_vram() -> (String, u64, u64) {
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory4>() else { return Default::default() };
+        let mut best: Option<(String, u64, u64)> = None;
+        for i in 0..8u32 {
+            let Ok(adapter) = factory.EnumAdapters1(i) else { break };
+            let Ok(desc) = adapter.GetDesc1() else { continue };
+            if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+                continue;
+            }
+            let name = crate::util::text(&desc.Description);
+            let total = desc.DedicatedVideoMemory as u64;
+            let mut used = 0u64;
+            if let Ok(a3) = adapter.cast::<IDXGIAdapter3>() {
+                let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+                if a3.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info).is_ok() {
+                    used = info.CurrentUsage;
+                }
+            }
+            if best.as_ref().is_none_or(|b| total > b.2) {
+                best = Some((name, used, total));
+            }
+        }
+        best.unwrap_or_default()
+    }
+}
+
+pub fn uptime_secs() -> u64 {
+    unsafe { GetTickCount64() / 1000 }
+}
+pub fn cpu_cores() -> u32 {
+    let mut info = SYSTEM_INFO::default();
+    unsafe { GetSystemInfo(&mut info) };
+    info.dwNumberOfProcessors
+}
+
 #[derive(Default)]
 pub struct Sampler {
     cpu: (u64, u64),
     net: Option<(u64, u64, Instant)>,
+    gpu: Option<GpuMeter>,
+    gpu_tried: bool,
     per_process: std::collections::HashMap<u32, u64>,
     process_total: u64,
 }
@@ -72,7 +176,24 @@ impl Sampler {
             (down, up) = (rx.saturating_sub(r0) as f64 / s, tx.saturating_sub(t0) as f64 / s);
         }
         self.net = Some((rx, tx, now));
-        Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks: disks(), down, up }
+        if !self.gpu_tried {
+            self.gpu_tried = true;
+            self.gpu = GpuMeter::open();
+        }
+        let gpu = self.gpu.as_mut().map_or(0.0, GpuMeter::sample);
+        let (gpu_name, vram_used, vram_total) = dxgi_vram();
+        Stats {
+            cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 },
+            gpu,
+            vram_used,
+            vram_total,
+            gpu_name,
+            mem_used: m.ullTotalPhys - m.ullAvailPhys,
+            mem_total: m.ullTotalPhys,
+            disks: disks(),
+            down,
+            up,
+        }
     }
 
     /// The hungriest programs, processes of one program added together.

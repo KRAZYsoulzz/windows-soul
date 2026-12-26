@@ -34,6 +34,11 @@ pub struct Sound {
     pub device: String,
     pub devices: Vec<Device>,
     pub sessions: Vec<Session>,
+    /// Default microphone state and capture endpoints.
+    pub mic_volume: f32,
+    pub mic_muted: bool,
+    pub mic_device: String,
+    pub mic_devices: Vec<Device>,
 }
 #[derive(Clone, Debug)]
 pub enum Cmd {
@@ -43,6 +48,9 @@ pub enum Cmd {
     Step(i32),
     ToggleMute,
     Device(String),
+    MicVolume(f32),
+    MicToggleMute,
+    MicDevice(String),
     Session(String, f32),
     SessionMute(String, bool),
     /// Keep the per-app list fresh; only while someone is looking at it.
@@ -96,9 +104,9 @@ impl IMMNotificationClient_Impl for Listener_Impl {
 fn enumerator() -> Result<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
 }
-fn devices(e: &IMMDeviceEnumerator) -> Result<Vec<Device>> {
+fn devices(e: &IMMDeviceEnumerator, flow: EDataFlow) -> Result<Vec<Device>> {
     unsafe {
-        let c = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        let c = e.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
         let mut out = vec![];
         for i in 0..c.GetCount()? {
             let d = c.Item(i)?;
@@ -157,6 +165,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         let on_device: IMMNotificationClient = Listener(own.clone()).into();
         let _ = e.RegisterEndpointNotificationCallback(&on_device);
         let mut open: Option<(IMMDevice, IAudioEndpointVolume, String)> = None;
+        let mut mic_open: Option<(IMMDevice, IAudioEndpointVolume, String)> = None;
         let mut last = Sound::default();
         let mut watch = false;
         let mut next = Cmd::Refresh;
@@ -173,6 +182,19 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     if let Ok(v) = d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
                         let _ = v.RegisterControlChangeNotify(&on_volume);
                         open = Some((d, v, id.clone()));
+                    }
+                }
+            }
+            let current_mic = e.GetDefaultAudioEndpoint(eCapture, eCommunications).or_else(|_| e.GetDefaultAudioEndpoint(eCapture, eMultimedia)).ok();
+            let mic_id = current_mic.as_ref().and_then(|d| d.GetId().ok()).map(take).unwrap_or_default();
+            if mic_open.as_ref().map_or("", |o| o.2.as_str()) != mic_id {
+                if let Some(o) = mic_open.take() {
+                    let _ = o.1.UnregisterControlChangeNotify(&on_volume);
+                }
+                if let Some(d) = current_mic {
+                    if let Ok(v) = d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+                        let _ = v.RegisterControlChangeNotify(&on_volume);
+                        mic_open = Some((d, v, mic_id.clone()));
                     }
                 }
             }
@@ -206,8 +228,21 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     _ => {}
                 }
             }
+            if let Some((_, mv, _)) = &mic_open {
+                match &next {
+                    Cmd::MicVolume(x) => {
+                        let _ = mv.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null());
+                        let _ = mv.SetMute(*x <= 0.001, std::ptr::null());
+                    }
+                    Cmd::MicToggleMute => {
+                        let m = mv.GetMute().is_ok_and(|m| m.as_bool());
+                        let _ = mv.SetMute(!m, std::ptr::null());
+                    }
+                    _ => {}
+                }
+            }
             match &next {
-                Cmd::Device(id) => {
+                Cmd::Device(id) | Cmd::MicDevice(id) => {
                     if let Ok(p) = CoCreateInstance::<_, IPolicyConfig>(&POLICY, None, CLSCTX_ALL) {
                         let id = HSTRING::from(id);
                         for role in [eConsole, eMultimedia, eCommunications] {
@@ -218,13 +253,23 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 Cmd::Watch(w) => watch = *w,
                 _ => {}
             }
-            let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), ..Default::default() };
+            let mut now = Sound {
+                device: id,
+                devices: devices(&e, eRender).unwrap_or_default(),
+                mic_device: mic_id,
+                mic_devices: devices(&e, eCapture).unwrap_or_default(),
+                ..Default::default()
+            };
             if let Some((d, v, _)) = &open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
                 if watch {
                     now.sessions = sessions(d);
                 }
+            }
+            if let Some((_, mv, _)) = &mic_open {
+                now.mic_volume = mv.GetMasterVolumeLevelScalar().unwrap_or(0.0);
+                now.mic_muted = mv.GetMute().is_ok_and(|m| m.as_bool());
             }
             if now != last {
                 last = now.clone();
@@ -242,7 +287,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
             while let Ok(c) = rx.try_recv() {
                 match (&next, &c) {
                     (_, Cmd::Refresh) => {}
-                    (Cmd::Refresh, _) | (Cmd::Volume(_), Cmd::Volume(_)) => next = c,
+                    (Cmd::Refresh, _) | (Cmd::Volume(_), Cmd::Volume(_)) | (Cmd::MicVolume(_), Cmd::MicVolume(_)) => next = c,
                     (Cmd::Session(a, _), Cmd::Session(b, _)) if a == b => next = c,
                     (Cmd::Step(a), Cmd::Step(b)) => next = Cmd::Step(a + b),
                     _ => {
@@ -251,6 +296,9 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     }
                 }
             }
+        }
+        if let Some(o) = mic_open.take() {
+            let _ = o.1.UnregisterControlChangeNotify(&on_volume);
         }
         let _ = e.UnregisterEndpointNotificationCallback(&on_device);
     });

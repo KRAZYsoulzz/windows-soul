@@ -23,6 +23,7 @@ pub struct Wifi {
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Bluetooth {
+    pub id: String,
     pub name: String,
     pub connected: bool,
     pub battery: Option<u8>,
@@ -35,6 +36,10 @@ pub struct Net {
     pub wireless: bool,
     /// 0–4.
     pub bars: u8,
+    /// Local IPv4 address of the active adapter.
+    pub local_ip: String,
+    /// Adapter link speed in Mbps.
+    pub link_mbps: u64,
     /// `None`: this computer has no such radio.
     pub wifi: Option<bool>,
     pub bluetooth: Option<bool>,
@@ -52,6 +57,8 @@ pub enum Cmd {
     Scan,
     WifiPower(bool),
     BluetoothPower(bool),
+    /// Toggle connection of a paired Bluetooth device by name / WinRT device id.
+    BluetoothToggle(String, String, bool),
     Connect(String, Option<String>),
     /// See whether joining this network has worked; so many looks are left.
     Check(String, u8),
@@ -69,12 +76,144 @@ fn power(kind: RadioKind, on: bool) {
 }
 
 fn status(n: &mut Net) {
-    (n.online, n.name, n.wireless, n.bars) = (false, String::new(), false, 0);
+    (n.online, n.name, n.wireless, n.bars, n.local_ip, n.link_mbps) = (false, String::new(), false, 0, String::new(), 0);
     let Ok(p) = NetworkInformation::GetInternetConnectionProfile() else { return };
     n.online = p.GetNetworkConnectivityLevel().is_ok_and(|l| l == NetworkConnectivityLevel::InternetAccess);
     n.wireless = p.IsWlanConnectionProfile().unwrap_or(false);
     n.name = p.ProfileName().map(|s| s.to_string()).unwrap_or_default();
     n.bars = p.GetSignalBars().and_then(|b| b.Value()).unwrap_or(4).min(4);
+    let (ip, mbps) = adapter_details();
+    (n.local_ip, n.link_mbps) = (ip, mbps);
+}
+
+fn adapter_details() -> (String, u64) {
+    use windows::Win32::NetworkManagement::IpHelper::*;
+    unsafe {
+        let mut idx = 0u32;
+        if GetBestInterface(u32::from_le_bytes([1, 1, 1, 1]), &mut idx) != 0 {
+            return (String::new(), 0);
+        }
+        let mut row = MIB_IF_ROW2 { InterfaceIndex: idx, ..Default::default() };
+        let mbps = if GetIfEntry2(&mut row).is_ok() { row.TransmitLinkSpeed / 1_000_000 } else { 0 };
+        let mut size = 0u32;
+        let _ = GetIpAddrTable(None, &mut size, false);
+        let mut ip = String::new();
+        if size > 0 {
+            let mut buf = vec![0u8; size as usize];
+            if GetIpAddrTable(Some(buf.as_mut_ptr() as *mut MIB_IPADDRTABLE), &mut size, false) == 0 {
+                let tbl = &*(buf.as_ptr() as *const MIB_IPADDRTABLE);
+                let rows = std::slice::from_raw_parts(tbl.table.as_ptr(), tbl.dwNumEntries as usize);
+                if let Some(r) = rows.iter().find(|r| r.dwIndex == idx) {
+                    let b = r.dwAddr.to_le_bytes();
+                    ip = format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]);
+                }
+            }
+        }
+        (ip, mbps)
+    }
+}
+
+/// Measure round-trip latency in milliseconds via native TCP connect to Cloudflare 1.1.1.1:443 (only while Network panel is open).
+pub fn ping_ms() -> Option<u32> {
+    use std::net::{SocketAddr, TcpStream};
+    let addr: SocketAddr = "1.1.1.1:443".parse().ok()?;
+    let t0 = std::time::Instant::now();
+    TcpStream::connect_timeout(&addr, Duration::from_millis(1200)).ok()?;
+    Some(t0.elapsed().as_millis().max(1) as u32)
+}
+
+/// Toggle paired Bluetooth device services (Audio Sink / Hands-Free) via BluetoothApis.dll, falling back to WinRT device wake or Bluetooth settings.
+fn toggle_bluetooth_device(id: &str, name: &str, connect: bool) {
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    #[repr(C)]
+    struct BtSearch {
+        size: u32,
+        f_return_authenticated: BOOL,
+        f_return_remembered: BOOL,
+        f_return_unknown: BOOL,
+        f_return_connected: BOOL,
+        f_issue_inquiry: BOOL,
+        c_timeout_multiplier: u8,
+        h_radio: HANDLE,
+    }
+    #[repr(C)]
+    struct BtDevInfo {
+        size: u32,
+        address: u64,
+        class_of_device: u32,
+        f_connected: BOOL,
+        f_remembered: BOOL,
+        f_authenticated: BOOL,
+        st_last_seen: windows::Win32::Foundation::SYSTEMTIME,
+        st_last_used: windows::Win32::Foundation::SYSTEMTIME,
+        sz_name: [u16; 248],
+    }
+    type FindFirst = unsafe extern "system" fn(*const BtSearch, *mut BtDevInfo) -> HANDLE;
+    type FindNext = unsafe extern "system" fn(HANDLE, *mut BtDevInfo) -> BOOL;
+    type FindClose = unsafe extern "system" fn(HANDLE) -> BOOL;
+    type SetSvc = unsafe extern "system" fn(HANDLE, *const BtDevInfo, *const GUID, u32) -> u32;
+
+    let mut acted = false;
+    unsafe {
+        if let Ok(dll) = LoadLibraryW(w!("BluetoothApis.dll")) {
+            let f1 = GetProcAddress(dll, s!("BluetoothFindFirstDevice"));
+            let f2 = GetProcAddress(dll, s!("BluetoothFindNextDevice"));
+            let f3 = GetProcAddress(dll, s!("BluetoothFindDeviceClose"));
+            let f4 = GetProcAddress(dll, s!("BluetoothSetServiceState"));
+            if let (Some(f1), Some(f2), Some(f3), Some(f4)) = (f1, f2, f3, f4) {
+                let find_first: FindFirst = std::mem::transmute(f1);
+                let find_next: FindNext = std::mem::transmute(f2);
+                let find_close: FindClose = std::mem::transmute(f3);
+                let set_svc: SetSvc = std::mem::transmute(f4);
+                let params = BtSearch {
+                    size: size_of::<BtSearch>() as u32,
+                    f_return_authenticated: true.into(),
+                    f_return_remembered: true.into(),
+                    f_return_unknown: false.into(),
+                    f_return_connected: true.into(),
+                    f_issue_inquiry: false.into(),
+                    c_timeout_multiplier: 0,
+                    h_radio: HANDLE::default(),
+                };
+                let mut info: BtDevInfo = std::mem::zeroed();
+                info.size = size_of::<BtDevInfo>() as u32;
+                let h = find_first(&params, &mut info);
+                if !h.is_invalid() {
+                    // AudioSink (A2DP) and HandsFree (HFP) standard Bluetooth service UUIDs.
+                    let audio_sink = GUID::from_u128(0x0000110b_0000_1000_8000_00805f9b34fb);
+                    let hands_free = GUID::from_u128(0x0000111e_0000_1000_8000_00805f9b34fb);
+                    loop {
+                        let dname = crate::util::text(&info.sz_name);
+                        if dname.eq_ignore_ascii_case(name) {
+                            let flag = if connect { 1u32 } else { 0u32 };
+                            for svc in [&audio_sink, &hands_free] {
+                                if set_svc(HANDLE::default(), &info, svc, flag) == 0 {
+                                    acted = true;
+                                }
+                            }
+                            break;
+                        }
+                        if !find_next(h, &mut info).as_bool() {
+                            break;
+                        }
+                    }
+                    let _ = find_close(h);
+                }
+            }
+        }
+    }
+    if !acted && connect && !id.is_empty() {
+        let hid = HSTRING::from(id);
+        if let Ok(op) = BluetoothDevice::FromIdAsync(&hid) {
+            if let Ok(dev) = op.join() {
+                let _ = dev.ConnectionStatus();
+                acted = true;
+            }
+        }
+    }
+    if !acted {
+        crate::util::open("ms-settings:bluetooth");
+    }
 }
 
 struct Wlan {
@@ -204,7 +343,7 @@ fn paired() -> Vec<Bluetooth> {
             .into_iter()
             .filter_map(|d| {
                 let on = d.Properties().ok()?.Lookup(CONNECTED).ok().and_then(|v| v.cast::<windows::Foundation::IReference<bool>>().ok()?.Value().ok()).unwrap_or(false);
-                Some(Bluetooth { name: d.Name().ok()?.to_string(), connected: on, battery: None })
+                Some(Bluetooth { id: d.Id().ok()?.to_string(), name: d.Name().ok()?.to_string(), connected: on, battery: None })
             })
             .collect())
     };
@@ -267,6 +406,10 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
             match cmd {
                 Cmd::WifiPower(on) => power(RadioKind::WiFi, on),
                 Cmd::BluetoothPower(on) => power(RadioKind::Bluetooth, on),
+                Cmd::BluetoothToggle(id, name, on) => {
+                    toggle_bluetooth_device(&id, &name, on);
+                    later(&own, 1800, Cmd::Scan);
+                }
                 Cmd::Connect(ssid, pw) => {
                     net.failed = None;
                     if Wlan::open().is_some_and(|w| w.connect(&ssid, pw.as_deref())) {

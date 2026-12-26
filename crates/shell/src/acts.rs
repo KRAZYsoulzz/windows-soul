@@ -5,13 +5,13 @@ use crate::overlay::{grows_from, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
-use smooth_core::edit::TextBox;
-use smooth_core::i18n::tr;
-use smooth_core::removal::Remove;
-use smooth_core::stash::StashKind;
-use smooth_core::store::{OwnEvent, Todo};
-use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
+use soul_core::edit::TextBox;
+use soul_core::i18n::tr;
+use soul_core::removal::Remove;
+use soul_core::stash::StashKind;
+use soul_core::store::{OwnEvent, Todo};
+use soul_core::{quickadd, Rect};
+use soul_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 
 /// Where an action was started.
@@ -49,7 +49,7 @@ impl App {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = matches!(w, What::Widget(smooth_core::config::Island::Apps)).then_some(at.from);
+                    let from = matches!(w, What::Widget(soul_core::config::Island::Apps)).then_some(at.from);
                     self.open(w, Some(at.monitor), from)
                 }
             }
@@ -125,20 +125,116 @@ impl App {
                 wins::close(h);
                 self.after(Tick::Windows, 200);
             }
+            Act::MinimizeWindow(h) => {
+                wins::minimize(h);
+                self.after(Tick::Windows, 120);
+            }
+            Act::ToggleTopmost(h) => {
+                let on = !wins::is_topmost(h);
+                if wins::set_topmost(h, on) {
+                    if let Some(w) = self.st.wins.iter_mut().find(|w| w.hwnd == h) {
+                        w.topmost = on;
+                    }
+                    self.say(if on { tr("Pinned on top") } else { tr("Unpinned from top") }, &wins::title(h));
+                    self.dirty |= topic::APPS | topic::VIEW;
+                } else {
+                    self.say(tr("Windows did not allow it"), &wins::title(h));
+                }
+            }
+            Act::SnapWindow(h, zone) => {
+                self.close(false);
+                if wins::snap_window(h, zone) {
+                    wins::front(h);
+                    self.after(Tick::Windows, 150);
+                } else {
+                    self.say(tr("This window stays where it is"), tr("It runs as administrator, so Windows does not let others move it."));
+                }
+            }
             Act::HearthToggleChore(idx) => {
                 if let Some(h) = &mut self.st.hearth {
                     if let Some(ch) = h.chores.get_mut(idx) {
                         ch.done = !ch.done;
                         let (id, done) = (ch.id.clone(), ch.done);
                         if let Ok(json) = serde_json::to_string_pretty(h) {
-                            let _ = smooth_core::store::write_atomic(&smooth_platform::util::data_dir().join("hearth.json"), json.as_bytes());
+                            let _ = soul_core::store::write_atomic(&soul_platform::util::data_dir().join("hearth.json"), json.as_bytes());
                         }
                         if !id.is_empty() {
-                            jobs::hearth_patch_chore(id, done);
+                            jobs::hearth_patch_chore(&self.link, idx, id, done);
                         }
                         self.dirty |= topic::AGENDA | topic::VIEW;
                     }
                 }
+            }
+            Act::HearthAddGrocery(item) => {
+                let item = item.trim().to_string();
+                if !item.is_empty() {
+                    if let Some(h) = &mut self.st.hearth {
+                        h.groceries_left = h.groceries_left.saturating_add(1);
+                    }
+                    jobs::hearth_add_grocery(&self.link, item.clone());
+                    self.say("Hearth", &format!("{}: {item}", tr("Added to groceries")));
+                    self.dirty |= topic::AGENDA | topic::VIEW;
+                }
+            }
+            Act::HearthSendMsg(body) => {
+                let body = body.trim().to_string();
+                if !body.is_empty() {
+                    let author = if self.st.cfg.general.name.is_empty() {
+                        self.st.user.split(' ').next().unwrap_or("Me").to_string()
+                    } else {
+                        self.st.cfg.general.name.clone()
+                    };
+                    if let Some(h) = &mut self.st.hearth {
+                        h.messages.insert(0, soul_core::feeds::HearthMsg { id: String::new(), author: author.clone(), body: body.clone() });
+                        h.messages.truncate(5);
+                    }
+                    jobs::hearth_send_msg(&self.link, author, body);
+                    self.dirty |= topic::AGENDA | topic::VIEW;
+                }
+            }
+            Act::HearthSaveSync => {
+                let sync = jobs::HearthSync {
+                    url: self.st.draft(Field::HearthUrl).trim().to_string(),
+                    key: self.st.draft(Field::HearthKey).trim().to_string(),
+                    household_id: self.st.draft(Field::HearthHousehold).trim().to_string(),
+                    app_url: self.st.draft(Field::HearthAppUrl).trim().to_string(),
+                };
+                match jobs::save_hearth_sync(&sync) {
+                    Ok(()) => {
+                        self.st.hearth_sync_ready = !sync.url.is_empty() && !sync.key.is_empty() && !sync.household_id.is_empty();
+                        self.say("Hearth", tr("Saved — syncing now"));
+                        self.later(Tick::Hearth, 0);
+                    }
+                    Err(e) => self.say(tr("That did not work"), &e.to_string()),
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::FocusMediaApp => {
+                if let Some(t) = self.st.track.clone() {
+                    let app = self.st.apps.iter().find(|a| a.id.eq_ignore_ascii_case(&t.app) || a.name.eq_ignore_ascii_case(&t.app)).map(|a| a.id.clone());
+                    if let Some(id) = app {
+                        self.app(&id);
+                    } else if let Some(hwnd) = self.st.wins.iter().find(|w| w.aumid.eq_ignore_ascii_case(&t.app) || w.exe.to_ascii_lowercase().contains(&t.app.to_ascii_lowercase())).map(|w| w.hwnd) {
+                        self.close(false);
+                        wins::activate(hwnd);
+                    }
+                }
+            }
+            Act::MicMute => {
+                self.st.sound.mic_muted ^= true;
+                let _ = self.to.audio.send(audio::Cmd::MicToggleMute);
+                self.say(tr("Microphone"), if self.st.sound.mic_muted { tr("Muted") } else { tr("Active") });
+                self.dirty |= topic::SOUND | topic::PRIVACY;
+            }
+            Act::MicDevice(id) => {
+                self.st.sound.mic_device.clone_from(&id);
+                let _ = self.to.audio.send(audio::Cmd::MicDevice(id));
+                self.dirty |= topic::SOUND;
+            }
+            Act::BluetoothToggle(id, name, on) => {
+                let _ = self.to.net.send(net::Cmd::BluetoothToggle(id, name.clone(), on));
+                self.say("Bluetooth", &format!("{name}: {}", if on { tr("Connecting…") } else { tr("Disconnecting…") }));
+                self.dirty |= topic::NET;
             }
 
             Act::Media(c) => {
@@ -216,7 +312,7 @@ impl App {
                     } else if let Some(app_id) = self.st.apps.iter().find(|a| a.name.to_ascii_lowercase().contains("antigravity") || a.target.to_ascii_lowercase().contains("antigravity")).map(|a| a.id.clone()) {
                         self.act(Act::Launch(app_id), at);
                     }
-                } else if let Some(link) = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::link(&r, &id)) {
+                } else if let Some(link) = soul_platform::agents::root().and_then(|r| soul_platform::agents::link(&r, &id)) {
                     self.act(Act::Url(link), at);
                 }
             }
@@ -262,6 +358,11 @@ impl App {
             Act::Submit(f) => self.submit(f),
             Act::Result(i) => {
                 if let Some(h) = self.st.results.get(i).cloned() {
+                    if !h.frecency_key.is_empty() {
+                        self.st.frecency.record(&h.frecency_key, util::now());
+                        self.unsaved.frecency = true;
+                        self.after(Tick::Save, 800);
+                    }
                     self.act(h.act, at);
                 }
             }
@@ -584,7 +685,36 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github | Field::NflTeam => self.set_field(None),
+            Field::HearthGrocery => {
+                if !text.is_empty() {
+                    clear(self);
+                    self.act(Act::HearthAddGrocery(text), self.keyboard());
+                }
+            }
+            Field::HearthMsg => {
+                if !text.is_empty() {
+                    clear(self);
+                    self.act(Act::HearthSendMsg(text), self.keyboard());
+                }
+            }
+            Field::CustomBang => {
+                if let Some((k, u)) = text.split_once(' ') {
+                    let (k, u) = (k.trim().to_ascii_lowercase(), u.trim().to_string());
+                    if !k.is_empty() && u.starts_with("https://") {
+                        clear(self);
+                        self.set_field(None);
+                        self.set(|c| {
+                            c.search.bangs.insert(k, u);
+                        });
+                    } else {
+                        self.say(tr("Only addresses that start with https:// work"), "");
+                    }
+                }
+            }
+            Field::HearthUrl | Field::HearthKey | Field::HearthHousehold | Field::HearthAppUrl => {
+                self.set_field(None);
+            }
+            Field::Name | Field::Font | Field::Github | Field::NflTeam | Field::SportsTeams => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -603,12 +733,15 @@ impl App {
                 let team = t.trim().to_ascii_uppercase();
                 self.set(|c| c.feeds.nfl_team = team)
             }
+            Field::SportsTeams => {
+                self.set(|c| c.feeds.sports_teams = t)
+            }
             _ => {}
         }
     }
 
     /// The colour under the pointer, and the click that takes it.
-    pub fn picked(&mut self, p: Option<(smooth_core::color::Color, i32, i32, bool)>) {
+    pub fn picked(&mut self, p: Option<(soul_core::color::Color, i32, i32, bool)>) {
         self.shown.picker = None;
         self.dirty |= topic::VIEW;
         let Some((c, x, y, taken)) = p else { return };

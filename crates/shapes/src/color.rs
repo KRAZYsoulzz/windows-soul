@@ -115,6 +115,30 @@ pub fn vivid(c: Color) -> Color {
     out
 }
 
+/// Hand-curated glass material profiles: each tunes tint depth, backdrop saturation,
+/// optical grain, and specular rim sheen as a cohesive physical surface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Material {
+    /// Follows wallpaper tone with balanced glass body.
+    #[default]
+    Adaptive,
+    /// Deep smoked obsidian glass with crisp silver rim and high contrast.
+    Obsidian,
+    /// Frosted mineral quartz with higher tactile grain and luminous edge.
+    Quartz,
+    /// Ultra-clear refractive glass with vibrant saturation and glossy rim.
+    Liquid,
+    /// Cozy amber-espresso warmth with golden rim sheen.
+    WarmHearth,
+    /// Deep sapphire-indigo slate with cool steel highlights.
+    Midnight,
+}
+
+impl Material {
+    pub const ALL: &'static [Material] = &[Material::Adaptive, Material::Obsidian, Material::Quartz, Material::Liquid, Material::WarmHearth, Material::Midnight];
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub dark: bool,
@@ -131,12 +155,20 @@ pub struct Palette {
     pub glow: Color,
     pub line: Color,
     pub accent: Color,
+    /// Secondary harmonic accent derived from the primary accent.
+    pub accent2: Color,
     pub on_accent: Color,
     /// Glass tint, top and bottom.
     pub tint: (Color, Color),
     /// The opaque fallback when Windows' transparency effects are off.
     pub solid: Color,
     pub rim: Color,
+    /// Soft top-edge inner specular sheen.
+    pub sheen: Color,
+    /// Live backdrop saturation boost (1.0 = neutral).
+    pub sat: f32,
+    /// Subtle optical micro-grain opacity (0.0 = none).
+    pub grain: f32,
     pub good: Color,
     pub warn: Color,
     pub bad: Color,
@@ -144,56 +176,92 @@ pub struct Palette {
 
 impl Palette {
     pub fn new(dark: bool, accent: Color, strength: f32) -> Self {
-        let (h, _, _) = accent.hsl();
+        Self::with_material(dark, accent, strength, Material::Adaptive)
+    }
+
+    pub fn with_material(dark: bool, accent: Color, strength: f32, material: Material) -> Self {
+        let (h, s, l) = accent.hsl();
         let strength = strength.clamp(0.3, 0.95);
+        let accent2 = vivid(Color::from_hsl((h + 34.0) % 360.0, (s * 0.95).clamp(0.45, 0.85), l.clamp(0.54, 0.66)));
         let on_accent = if accent.contrast(rgb(0x101014)) >= accent.contrast(Color::WHITE) { rgb(0x101014) } else { Color::WHITE };
         if dark {
-            let base = Color::from_hsl(h, 0.16, 0.075);
-            let deep = Color::from_hsl(h, 0.20, 0.055);
+            let (base_h, base_s, base_l, deep_l, s_mul, sat, grain, rim_a, sheen_a, rim_tint) = match material {
+                Material::Adaptive => (h, 0.16, 0.075, 0.055, 1.0, 1.55, 0.022, 0.17, 0.065, Color::WHITE),
+                Material::Obsidian => (h, 0.08, 0.042, 0.026, 1.12, 1.72, 0.018, 0.23, 0.085, rgb(0xe8eefc)),
+                Material::Quartz => (h, 0.12, 0.115, 0.085, 0.96, 1.28, 0.036, 0.26, 0.105, Color::WHITE),
+                Material::Liquid => (h, 0.18, 0.065, 0.048, 0.72, 1.88, 0.012, 0.34, 0.13, rgb(0xf0f6ff)),
+                Material::WarmHearth => (28.0, 0.24, 0.078, 0.052, 1.04, 1.48, 0.026, 0.22, 0.08, rgb(0xffecd2)),
+                Material::Midnight => (226.0, 0.28, 0.072, 0.044, 1.06, 1.62, 0.022, 0.22, 0.085, rgb(0xdbe8ff)),
+            };
+            let base = Color::from_hsl(base_h, base_s, base_l);
+            let deep = Color::from_hsl(base_h, (base_s + 0.04).min(0.45), deep_l);
+            let top_a = (strength * s_mul).clamp(0.26, 0.95);
+            let bot_a = (top_a + 0.08).min(0.97);
             Self {
                 dark,
                 text: rgb(0xf6f6f8),
-                dim: Color::WHITE.alpha(0.66),
-                faint: Color::WHITE.alpha(0.42),
-                card: Color::WHITE.alpha(0.065),
-                track: Color::WHITE.alpha(0.12),
-                well: Color::WHITE.alpha(0.065),
-                raised: Color::WHITE.alpha(0.17),
-                glow: Color::WHITE.alpha(0.065),
-                line: Color::WHITE.alpha(0.09),
+                dim: Color::WHITE.alpha(0.68),
+                faint: Color::WHITE.alpha(0.44),
+                card: rim_tint.alpha(if material == Material::Obsidian { 0.058 } else { 0.068 }),
+                track: rim_tint.alpha(0.125),
+                well: rim_tint.alpha(0.065),
+                raised: rim_tint.alpha(0.18),
+                glow: rim_tint.alpha(0.072),
+                line: rim_tint.alpha(0.095),
                 accent,
+                accent2,
                 on_accent,
-                tint: (base.alpha(strength), deep.alpha((strength + 0.08).min(0.97))),
-                solid: Color::from_hsl(h, 0.10, 0.09),
-                rim: Color::WHITE.alpha(0.16),
+                tint: (base.alpha(top_a), deep.alpha(bot_a)),
+                solid: Color::from_hsl(base_h, (base_s * 0.7).min(0.24), (base_l + 0.015).max(0.06)),
+                rim: rim_tint.alpha(rim_a),
+                sheen: rim_tint.alpha(sheen_a),
+                sat,
+                grain,
                 good: rgb(0x4ade80),
                 warn: rgb(0xfbbf24),
                 bad: rgb(0xf87171),
             }
         } else {
+            let (base_h, base_s, s_mul, sat, grain, rim_a, sheen_a) = match material {
+                Material::Adaptive => (h, 0.28, 1.0, 1.35, 0.016, 0.72, 0.24),
+                Material::Obsidian => (h, 0.14, 1.06, 1.45, 0.014, 0.78, 0.26),
+                Material::Quartz => (h, 0.18, 1.04, 1.20, 0.028, 0.85, 0.30),
+                Material::Liquid => (h, 0.24, 0.78, 1.65, 0.010, 0.92, 0.36),
+                Material::WarmHearth => (32.0, 0.34, 1.02, 1.32, 0.020, 0.76, 0.26),
+                Material::Midnight => (224.0, 0.34, 1.02, 1.42, 0.018, 0.78, 0.26),
+            };
             // White glass needs more body than black, or a dark wallpaper makes it look dirty.
-            let strength = 1.0 - (1.0 - strength) * 0.62;
-            let base = Color::from_hsl(h, 0.30, 0.97);
+            let strength = (1.0 - (1.0 - strength) * 0.62) * s_mul;
+            let strength = strength.clamp(0.42, 0.95);
+            let base = Color::from_hsl(base_h, base_s, 0.97);
             let mut accent = accent;
             while accent.contrast(Color::WHITE) < 4.5 {
                 accent = accent.mix(Color::BLACK, 0.06);
+            }
+            let mut accent2 = accent2;
+            while accent2.contrast(Color::WHITE) < 4.0 {
+                accent2 = accent2.mix(Color::BLACK, 0.06);
             }
             Self {
                 dark,
                 text: rgb(0x16161a),
                 dim: Color::BLACK.alpha(0.62),
                 faint: Color::BLACK.alpha(0.44),
-                card: Color::WHITE.alpha(0.46),
-                track: Color::BLACK.alpha(0.08),
-                well: Color::BLACK.alpha(0.055),
-                raised: Color::WHITE.alpha(0.88),
-                glow: Color::BLACK.alpha(0.045),
-                line: Color::BLACK.alpha(0.08),
+                card: Color::WHITE.alpha(0.48),
+                track: Color::BLACK.alpha(0.085),
+                well: Color::BLACK.alpha(0.058),
+                raised: Color::WHITE.alpha(0.90),
+                glow: Color::BLACK.alpha(0.05),
+                line: Color::BLACK.alpha(0.085),
                 accent,
+                accent2,
                 on_accent: Color::WHITE,
-                tint: (base.alpha(strength), base.mix(Color::from_hsl(h, 0.35, 0.9), 0.6).alpha((strength + 0.06).min(0.97))),
-                solid: Color::from_hsl(h, 0.16, 0.95),
-                rim: Color::WHITE.alpha(0.7),
+                tint: (base.alpha(strength), base.mix(Color::from_hsl(base_h, (base_s + 0.06).min(0.45), 0.90), 0.6).alpha((strength + 0.06).min(0.97))),
+                solid: Color::from_hsl(base_h, 0.16, 0.95),
+                rim: Color::WHITE.alpha(rim_a),
+                sheen: Color::WHITE.alpha(sheen_a),
+                sat,
+                grain,
                 good: rgb(0x16a34a),
                 warn: rgb(0xb45309),
                 bad: rgb(0xdc2626),
@@ -225,11 +293,13 @@ mod tests {
     }
     #[test]
     fn text_is_readable_on_every_accent() {
-        for h in (0..360).step_by(15) {
-            for dark in [true, false] {
-                let p = Palette::new(dark, vivid(Color::from_hsl(h as f32, 0.9, 0.4)), 0.7);
-                assert!(p.text.contrast(p.solid) > 7.0);
-                assert!(p.on_accent.contrast(p.accent) > 3.0, "hue {h} dark {dark}: {}", p.on_accent.contrast(p.accent));
+        for mat in Material::ALL {
+            for h in (0..360).step_by(30) {
+                for dark in [true, false] {
+                    let p = Palette::with_material(dark, vivid(Color::from_hsl(h as f32, 0.9, 0.4)), 0.7, *mat);
+                    assert!(p.text.contrast(p.solid) > 7.0, "{mat:?} hue {h} dark {dark}");
+                    assert!(p.on_accent.contrast(p.accent) > 3.0, "{mat:?} hue {h} dark {dark}: {}", p.on_accent.contrast(p.accent));
+                }
             }
         }
     }

@@ -1,15 +1,15 @@
 //! The bar: the islands and the pill at rest.
 use crate::state::*;
 use crate::ui::*;
-use smooth_compose::painter::Shared;
-use smooth_compose::Align;
-use smooth_core::agents::Phase;
-use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, Island};
-use smooth_core::date::{countdown, minutes, span, Date};
-use smooth_core::feeds::Sky;
-use smooth_core::i18n::{plural, tr, weekday_short};
-use smooth_core::{rect, Rect};
+use soul_compose::painter::Shared;
+use soul_compose::Align;
+use soul_core::agents::Phase;
+use soul_core::color::{Color, Palette};
+use soul_core::config::{Ai, Count, Detail, Island};
+use soul_core::date::{countdown, minutes, span, Date};
+use soul_core::feeds::Sky;
+use soul_core::i18n::{plural, tr, weekday_short};
+use soul_core::{rect, Rect};
 
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
@@ -88,8 +88,17 @@ fn detail(st: &State, i: Island) -> String {
     match i {
         Island::Memory if s.mem_total > 0 => format!("{}, {}", percent(s.mem_used as f32 / s.mem_total as f32), bytes(s.mem_used)),
         Island::Cpu => percent(s.cpu),
+        Island::Gpu => {
+            if s.vram_total > 0 {
+                format!("{}, {} / {}", percent(s.gpu), bytes(s.vram_used), bytes(s.vram_total))
+            } else {
+                percent(s.gpu)
+            }
+        }
         Island::Disk => s.disks.first().map_or(String::new(), |d| format!("{}: {} {}", d.letter, bytes(d.free), tr("free"))),
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
+        Island::Sports => st.game.as_ref().map_or_else(String::new, |g| format!("{} · {}", g.matchup, g.status)),
+        Island::Hearth => st.hearth.as_ref().map_or_else(String::new, |h| h.dinner.clone()),
         Island::Ai => {
             let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
             let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
@@ -116,11 +125,13 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                     },
                 )
             }
-            Pill::Agents => match st.busy_agents()[..] {
-                [a] => (format!("{}: {}", a.title, doing(a.phase)), Act::Agent(a.id.clone())),
-                [first, ..] if first.id.starts_with("agy:") => ("Antigravity".into(), Act::Agent(first.id.clone())),
-                _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone()))),
-            },
+            Pill::Agents => {
+                let busy = st.busy_agents();
+                match busy[..] {
+                    [a] => (format!("{}: {}", a.title, doing(a.phase)), Act::Open(What::Agents)),
+                    _ => (tr("AI Agents").into(), Act::Open(What::Agents)),
+                }
+            }
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
@@ -128,21 +139,24 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         }),
         Island::Memory => w("Memory"),
         Island::Cpu => w("Processor"),
+        Island::Gpu => w("Graphics"),
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
         Island::Ai => w("AI limits"),
         Island::Hearth => w("Hearth"),
+        Island::Sports => w("Game day"),
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
+        Island::Board => Some((tr("Widgets").to_string(), Act::Toggle(What::Widget(Island::Board)))),
         Island::Status | Island::Apps => None,
     }
 }
 
 /// The AI accounts on the bar, each with the limit that stands for it.
-fn on_bar(st: &State) -> impl Iterator<Item = (&smooth_core::usage::Plan, smooth_core::usage::Window)> {
-    let seats = smooth_core::usage::seats(&st.cfg.ai, &st.accounts);
-    st.accounts.iter().zip(seats).filter(|x| x.1 == smooth_core::config::Seat::Bar).filter_map(|(p, _)| Some((p, p.main(st.cfg.ai.number, utc(st))?)))
+fn on_bar(st: &State) -> impl Iterator<Item = (&soul_core::usage::Plan, soul_core::usage::Window)> {
+    let seats = soul_core::usage::seats(&st.cfg.ai, &st.accounts);
+    st.accounts.iter().zip(seats).filter(|x| x.1 == soul_core::config::Seat::Bar).filter_map(|(p, _)| Some((p, p.main(st.cfg.ai.number, utc(st))?)))
 }
 
 pub fn percent(v: f32) -> String {
@@ -198,11 +212,11 @@ pub fn sky_glyph(s: Sky, day: bool) -> &'static str {
     }
 }
 pub fn degrees(st: &State, t: f32) -> String {
-    let t = if st.cfg.weather.units == smooth_core::config::Units::Fahrenheit { t * 1.8 + 32.0 } else { t };
+    let t = if st.cfg.weather.units == soul_core::config::Units::Fahrenheit { t * 1.8 + 32.0 } else { t };
     format!("{}°", t.round() as i32)
 }
 pub fn wind_speed(st: &State, kmh: f32) -> String {
-    if st.cfg.weather.units == smooth_core::config::Units::Fahrenheit {
+    if st.cfg.weather.units == soul_core::config::Units::Fahrenheit {
         format!("{:.0} mph", kmh * 0.621_371)
     } else {
         format!("{:.0} km/h", kmh)
@@ -228,7 +242,7 @@ pub fn volume_glyph(st: &State) -> char {
         _ => g::VOLUME[3],
     }
 }
-pub fn battery_glyph(b: &smooth_platform::power::Battery) -> char {
+pub fn battery_glyph(b: &soul_platform::power::Battery) -> char {
     let i = (b.percent as usize + 5) / 10;
     if b.plugged {
         g::CHARGING[i.min(10)]
@@ -269,15 +283,12 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     }
                 });
             }
-            if let Some(g) = st.game.as_ref().filter(|g| g.today || g.live) {
-                let label = if g.live { format!("🏈 {} · {}", g.matchup, g.status) } else { format!("🏈 {} · {}", g.matchup, g.status) };
-                chunk(f, &g.matchup, g.status.clone(), Act::Url("https://www.espn.com/nfl/scoreboard".into()), &mut |f| {
-                    f.text(&label, 12.0, 600, if g.live { c.accent } else { c.text });
-                });
-            }
             let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
             chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
-                if !st.in_use.microphone.is_empty() {
+                if st.sound.mic_muted {
+                    f.icon(g::MIC_OFF, 13.0, c.bad);
+                    f.gap(7.0);
+                } else if !st.in_use.microphone.is_empty() {
                     f.icon(g::MIC, 13.0, c.warn);
                     f.gap(7.0);
                 }
@@ -295,7 +306,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.sized(&format!("{}%", b.percent), "88%", 12.5, 400, c.dim);
                 }
             });
-            let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
+            let now = soul_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
             chunk(f, tr("Home"), now, Act::Toggle(What::Home), &mut |f| {
                 f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
                 f.gap(7.0);
@@ -330,6 +341,45 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
                 ui.p.chart(rect(r.x, 11.0, r.w, r.h - 22.0), &h[h.len() - 30..], 1.6, load_color(&c, v), true);
             });
+        }
+        Island::Gpu => {
+            let s = &st.stats;
+            let v = s.gpu;
+            let vram = if s.vram_total > 0 { s.vram_used as f32 / s.vram_total as f32 } else { v };
+            gauge(f, vram, g::GPU);
+            f.gap(7.0);
+            f.sized(&percent(v), "88%", 13.0, 600, c.text);
+            if s.vram_total > 0 {
+                f.gap(6.0);
+                f.sized(&bytes(s.vram_used), "16.0 GB", 12.0, 400, c.dim);
+            }
+        }
+        Island::Sports => {
+            if let Some(g) = st.game.as_ref() {
+                if g.live {
+                    f.add(10.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.6, c.good));
+                    f.gap(5.0);
+                } else {
+                    f.icon(g::TROPHY, 13.5, if g.today { c.accent } else { c.dim });
+                    f.gap(6.0);
+                }
+                f.text(&g.matchup, 12.5, 600, if g.live { c.text } else { c.dim });
+                if !g.status.is_empty() {
+                    f.gap(6.0);
+                    let short: String = g.status.chars().take(16).collect();
+                    f.text(&short, 11.5, 400, if g.live { c.accent } else { c.faint });
+                }
+            } else {
+                f.icon(g::TROPHY, 14.0, c.dim);
+                f.gap(6.0);
+                f.text(tr("Game day"), 12.5, 400, c.dim);
+            }
+        }
+        Island::Board => {
+            f.x = 4.0;
+            f.add(32.0, |ui, r| ui.p.icon(g::BOARD, r, 15.0, c.text));
+            f.gap(4.0);
+            return;
         }
         Island::Disk => {
             let d = st.stats.disks.first().cloned().unwrap_or_default();
@@ -444,7 +494,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
 
 /// Seconds since 1970 in UTC; the state keeps local time.
 pub fn utc(_: &State) -> i64 {
-    smooth_platform::util::now()
+    soul_platform::util::now()
 }
 pub fn level_color(c: &Palette, level: u8) -> Color {
     match level {
@@ -498,6 +548,9 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                     c.faint
                 };
                 ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4), draw: Drawn::Dot(col), magnify: false });
+                if st.has_topmost(t) {
+                    ui.out.sprites.push(Sprite { key: format!("pin:{}", t.id), r: rect(r.right() - 10.0, r.y + 4.0, 5.0, 5.0), draw: Drawn::Dot(c.accent2), magnify: false });
+                }
             }
         });
     }
@@ -561,10 +614,20 @@ fn pill(f: &mut Flow, st: &State) {
             let list = st.busy_agents();
             let Some(a) = list.first() else { return };
             let waits = a.phase.waits();
+            let is_agy = a.id.starts_with("agy:");
             f.gap(11.0);
-            f.add(26.0, |ui, r| match st.t3() {
-                Some(a) => ui.picture(&IconRef::App(a.id.clone()), r.center(26.0, 26.0)),
-                None => ui.p.icon(g::CODE, r, 16.0, c.dim),
+            f.add(26.0, |ui, r| {
+                if is_agy {
+                    if let Some(app) = st.antigravity() {
+                        ui.picture(&IconRef::App(app.id.clone()), r.center(26.0, 26.0));
+                    } else {
+                        super::welcome::mark(ui, r.center(24.0, 24.0));
+                    }
+                } else if let Some(app) = st.t3() {
+                    ui.picture(&IconRef::App(app.id.clone()), r.center(26.0, 26.0));
+                } else {
+                    ui.p.icon(g::BOLT, r, 16.0, if waits { c.warn } else { c.accent });
+                }
             });
             f.gap(10.0);
             let n = list.len() as u64;
@@ -592,6 +655,7 @@ fn pill(f: &mut Flow, st: &State) {
                     Some(k) => ui.p.image(&k.1, r, 9.0, 1.0),
                     None => ui.picture(&IconRef::App(t.app.clone()), r),
                 }
+                ui.spot(r, &t.title, 9.0, Act::FocusMediaApp).glow = None;
             });
             f.gap(10.0);
             let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
@@ -609,9 +673,27 @@ fn pill(f: &mut Flow, st: &State) {
                     ui.text(&t.artist, a, 11.5, 400, c.dim);
                 }
             });
-            f.gap(14.0);
+            f.gap(10.0);
+            f.add(24.0, |ui, r| {
+                let b = r.center(24.0, 24.0);
+                ui.icon_button(b, if t.playing { g::PAUSE } else { g::PLAY }, if t.playing { tr("Pause") } else { tr("Play") }, Act::Media(soul_platform::media::Cmd::Toggle));
+            });
+            f.gap(6.0);
             f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
-            f.gap(16.0);
+            f.gap(14.0);
+            // Subtle bottom progress hairline when duration is known.
+            if st.cfg.look.pill_progress && t.duration > 0.0 {
+                let progress = (t.now() / t.duration).clamp(0.0, 1.0) as f32;
+                let total_w = f.x;
+                if let Some(ui) = &mut f.ui {
+                    let bar_w = (total_w - 36.0).max(0.0);
+                    if bar_w > 12.0 {
+                        let line = rect(18.0, PILL_H - 2.5, bar_w, 2.0);
+                        ui.p.fill(line, 1.0, c.track.alpha(0.35));
+                        ui.p.fill(rect(line.x, line.y, bar_w * progress, line.h), 1.0, music_color(st).alpha(0.85));
+                    }
+                }
+            }
         }
         Pill::Timer => {
             let Some(t) = &st.timer else { return };
@@ -647,10 +729,10 @@ fn pill(f: &mut Flow, st: &State) {
         Pill::Toast => {
             let Some(Toast { note: n, .. }) = &st.toast else { return };
             f.gap(16.0);
-            f.add(32.0, |ui, r| match smooth_core::color::Color::parse(&n.body) {
+            f.add(32.0, |ui, r| match soul_core::color::Color::parse(&n.body) {
                 _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(34.0, 34.0)),
                 Some(picked) => ui.p.fill(r.center(30.0, 30.0), 9.0, picked),
-                None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center(26.0, 26.0)),
+                None if n.app == soul_core::APP => super::welcome::mark(ui, r.center(26.0, 26.0)),
                 None => ui.p.icon(g::BELL, r, 20.0, c.dim),
             });
             f.gap(13.0);

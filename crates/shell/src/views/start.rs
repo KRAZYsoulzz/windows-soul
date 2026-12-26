@@ -1,8 +1,8 @@
 //! Start and search are one panel: typing turns the first into the second.
 use crate::state::*;
 use crate::ui::*;
-use smooth_core::i18n::tr;
-use smooth_core::{rect, Rect};
+use soul_core::i18n::tr;
+use soul_core::{rect, Rect};
 
 const PAD: f32 = 18.0;
 const COLS: usize = 6;
@@ -21,7 +21,7 @@ pub fn pinned(st: &State) -> Vec<String> {
     }
 }
 /// The apps listed below the pins.
-fn listed(st: &State) -> &[smooth_platform::apps::App] {
+fn listed(st: &State) -> &[soul_platform::apps::App] {
     if st.cfg.search.all_apps {
         &st.apps
     } else {
@@ -185,10 +185,16 @@ fn results(ui: &mut Ui, mut a: Rect) {
     ui.card(side);
     side = side.inset(14.0, 16.0);
     let file = matches!(h.icon, IconRef::File(_));
-    let pic = side.cut_top(if file { 76.0 } else { 62.0 });
-    match &h.icon {
-        IconRef::File(p) => ui.picture(&IconRef::File(format!("preview:{p}")), pic.center(110.0, 72.0)),
-        i => ui.picture(i, pic.center(58.0, 58.0)),
+    let pic = side.cut_top(if file || h.swatch.is_some() { 76.0 } else { 62.0 });
+    if let Some(col) = h.swatch {
+        let sw = pic.center(116.0, 68.0);
+        ui.p.fill(sw, 14.0, col);
+        ui.p.stroke(sw, 14.0, 1.0, c.line);
+    } else {
+        match &h.icon {
+            IconRef::File(p) => ui.picture(&IconRef::File(format!("preview:{p}")), pic.center(110.0, 72.0)),
+            i => ui.picture(i, pic.center(58.0, 58.0)),
+        }
     }
     side.cut_top(10.0);
     ui.center(&h.title, side.cut_top(24.0), 16.0, 600, c.text);

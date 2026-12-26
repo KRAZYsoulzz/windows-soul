@@ -8,20 +8,20 @@ use crate::surface::{Place, Poke, LEAP};
 use crate::update::Answer;
 use crate::views::topic;
 use crate::win::{self, Call, Ev};
-use smooth_compose::{Bitmap, Gfx};
-use smooth_core::agents::{Agent, Phase};
-use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, Edge, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, Seat, Theme};
-use smooth_core::edit::TextBox;
-use smooth_core::i18n::tr;
-use smooth_core::release::{Memory, News, Version};
-use smooth_core::stash::StashKind;
-use smooth_core::store::{self, KeptTimer};
-use smooth_core::usage::{self, Turn};
-use smooth_core::{rect, Rect};
-use smooth_motion::{Motion, Speed, Style};
-use smooth_platform as os;
-use smooth_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, wins};
+use soul_compose::{Bitmap, Gfx};
+use soul_core::agents::{Agent, Phase};
+use soul_core::color::{Color, Palette};
+use soul_core::config::{Agents, Config, Edge, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, Seat, Theme};
+use soul_core::edit::TextBox;
+use soul_core::i18n::tr;
+use soul_core::release::{Memory, News, Version};
+use soul_core::stash::StashKind;
+use soul_core::store::{self, KeptTimer};
+use soul_core::usage::{self, Turn};
+use soul_core::{rect, Rect};
+use soul_motion::{Motion, Speed, Style};
+use soul_platform as os;
+use soul_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, wins};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -99,6 +99,8 @@ pub struct Unsaved {
     pub own: bool,
     pub stash: bool,
     pub screen: bool,
+    pub frecency: bool,
+    pub vault: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -169,6 +171,8 @@ pub struct App {
     pub focus_name: String,
     /// The panel was opened by pointing, so it leaves with the pointer and never takes the keyboard.
     pub soft: bool,
+    /// Where the pointer was when `open_soft` triggered (anchor for the diagonal hover corridor).
+    pub soft_anchor: Option<(f32, f32)>,
     /// Whose keyboard it was before a panel took it.
     before: isize,
     active: bool,
@@ -194,7 +198,7 @@ pub struct App {
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
     pub flight: Option<crate::clips::Flight>,
-    pub shots: smooth_core::stash::ShotOffers,
+    pub shots: soul_core::stash::ShotOffers,
     /// The last version of a screenshot that is being drawn on.
     pub sketch: Option<u64>,
     /// What is being dragged into another program.
@@ -231,6 +235,10 @@ impl App {
         st.own = store::load(&file("events.json"));
         st.stash = store::load(&file("stash.json"));
         st.screen = store::load(&file("screen.json"));
+        st.frecency = store::load(&file("frecency.json"));
+        st.vault = store::load(&file("vault.json"));
+        let hsync = jobs::load_hearth_sync();
+        st.hearth_sync_ready = !hsync.url.is_empty() && !hsync.key.is_empty() && !hsync.household_id.is_empty();
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
@@ -271,6 +279,7 @@ impl App {
             focus: None,
             focus_name: String::new(),
             soft: false,
+            soft_anchor: None,
             before: 0,
             passing: None,
             active: false,
@@ -448,7 +457,7 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
-        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
+        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network);
         let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
@@ -513,7 +522,7 @@ impl App {
             }
             Tick::Stats => {
                 let top = match self.shown.panel.as_ref().map(|p| &p.what) {
-                    Some(What::Widget(Island::Memory)) => Some(true),
+                    Some(What::Widget(Island::Memory | Island::Gpu)) => Some(true),
                     Some(What::Widget(Island::Cpu)) => Some(false),
                     _ => None,
                 };
@@ -607,15 +616,28 @@ impl App {
                 }
             }
             Tick::Hearth => {
-                jobs::hearth(&self.link);
-                self.after(Tick::Hearth, 3 * 60_000);
+                let active = self.st.cfg.bar.order.contains(&Island::Hearth) || self.panel() == Some(&What::Widget(Island::Hearth));
+                if active {
+                    jobs::hearth(&self.link);
+                    self.after(Tick::Hearth, 3 * 60_000);
+                }
             }
             Tick::Game => {
-                if !self.st.cfg.feeds.nfl_team.is_empty() {
-                    jobs::nfl_game(&self.link, self.st.cfg.feeds.nfl_team.clone());
-                    self.after(Tick::Game, 5 * 60_000);
-                } else {
+                let spec = self.st.cfg.feeds.sports_teams.trim().to_string();
+                let active = !spec.is_empty() && (self.st.cfg.bar.order.contains(&Island::Sports) || self.panel() == Some(&What::Widget(Island::Sports)));
+                if active {
+                    jobs::sports_games(&self.link, spec);
+                    let ms = if self.st.games.iter().any(|g| g.live) {
+                        45_000
+                    } else if self.st.games.iter().any(|g| g.today) {
+                        15 * 60_000
+                    } else {
+                        6 * 60 * 60_000
+                    };
+                    self.after(Tick::Game, ms);
+                } else if spec.is_empty() {
                     self.st.game = None;
+                    self.st.games.clear();
                 }
             }
             Tick::Github => {
@@ -629,7 +651,7 @@ impl App {
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
-                jobs::agents(&self.link);
+                jobs::agents(&self.link, self.st.cfg.alerts.antigravity);
                 self.after(Tick::Agents, 3000);
             }
             Tick::Agents => {
@@ -834,7 +856,7 @@ impl App {
                 match new {
                     Some(p) => {
                         if !st.cover.as_ref().is_some_and(|c| std::sync::Arc::ptr_eq(&c.0, &p)) {
-                            let tint = smooth_core::color::accent(&p.rgba());
+                            let tint = soul_core::color::accent(&p.rgba());
                             st.cover = Some((p.clone(), Bitmap::new(p.w, p.h, p.bgra.clone()), tint));
                         }
                     }
@@ -851,10 +873,10 @@ impl App {
             }
             Msg::Sound(s) => {
                 // While a slider is being dragged it knows better.
-                let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume | Slide::App(_), ..));
+                let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume | Slide::MicVolume | Slide::App(_), ..));
                 if !mine && st.sound != s {
                     st.sound = s;
-                    self.dirty |= topic::SOUND;
+                    self.dirty |= topic::SOUND | topic::PRIVACY;
                 }
             }
             Msg::Net(n) => {
@@ -885,9 +907,13 @@ impl App {
             }
             Msg::Stats(s, top) => {
                 st.cpu.push_back(s.cpu);
+                st.gpu.push_back(s.gpu);
                 st.traffic.push_back((s.down as f32, s.up as f32));
                 while st.cpu.len() > 60 {
                     st.cpu.pop_front();
+                }
+                while st.gpu.len() > 60 {
+                    st.gpu.pop_front();
                 }
                 while st.traffic.len() > 60 {
                     st.traffic.pop_front();
@@ -1009,9 +1035,20 @@ impl App {
                     self.dirty |= topic::AGENDA | topic::VIEW;
                 }
             }
-            Msg::Game(g) => {
-                if st.game != g {
-                    st.game = g;
+            Msg::HearthChoreRollback(idx, prev) => {
+                if let Some(h) = &mut self.st.hearth {
+                    if let Some(ch) = h.chores.get_mut(idx) {
+                        ch.done = prev;
+                    }
+                }
+                self.say("Hearth", tr("Could not reach Hearth — change reverted"));
+                self.dirty |= topic::AGENDA | topic::VIEW;
+            }
+            Msg::Games(list) => {
+                let first = list.first().cloned();
+                if st.games != list || st.game != first {
+                    st.games = list;
+                    st.game = first;
                     self.dirty |= topic::WEATHER | topic::VIEW;
                 }
             }
@@ -1054,7 +1091,7 @@ impl App {
             Msg::Wallpaper(small, accent, blurred) => {
                 st.wallpaper = Some(Bitmap::new(small.w, small.h, small.bgra));
                 self.walls = blurred.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
-                let accent = accent.unwrap_or(smooth_core::color::rgb(0x7aa2f7));
+                let accent = accent.unwrap_or(soul_core::color::rgb(0x7aa2f7));
                 let glass = !self.walls.is_empty();
                 if accent != st.accent || glass {
                     st.accent = accent;
@@ -1079,7 +1116,7 @@ impl App {
     /// Everything about how it looks: language, colours, motion.
     pub fn look(&mut self) {
         let (cfg, sys) = (&self.st.cfg, self.st.look);
-        smooth_core::i18n::set_polish(match cfg.general.language {
+        soul_core::i18n::set_polish(match cfg.general.language {
             Lang::Auto => sys.polish,
             Lang::En => false,
             Lang::Pl => true,
@@ -1099,7 +1136,7 @@ impl App {
             },
             reduced: !sys.animations,
         };
-        self.st.pal = Palette::new(dark, accent, cfg.look.tint);
+        self.st.pal = Palette::with_material(dark, accent, cfg.look.tint, cfg.look.material);
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {
@@ -1249,7 +1286,7 @@ impl App {
     fn mend_pins(&mut self) {
         let st = &mut self.st;
         let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
-        let mend = |v: &[String]| smooth_core::tasks::mend(v, &st.shortcuts, &apps);
+        let mend = |v: &[String]| soul_core::tasks::mend(v, &st.shortcuts, &apps);
         let (bar, start) = (st.cfg.bar.pins.as_deref().map(mend), st.cfg.bar.start_pins.as_deref().map(mend));
         st.taskbar_pins = mend(&st.taskbar_pins);
         self.set(|c| (c.bar.pins, c.bar.start_pins) = (bar, start));
@@ -1262,8 +1299,8 @@ impl App {
         let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
         let mut owner = HashMap::new();
         for w in &list {
-            let own = smooth_core::tasks::own_shortcut(&w.aumid, &st.shortcuts, &apps).map(str::to_string);
-            let app = || smooth_core::tasks::match_app(&w.aumid, &w.exe, &apps).map(|i| st.apps[i].id.clone());
+            let own = soul_core::tasks::own_shortcut(&w.aumid, &st.shortcuts, &apps).map(str::to_string);
+            let app = || soul_core::tasks::match_app(&w.aumid, &w.exe, &apps).map(|i| st.apps[i].id.clone());
             let id = own.or_else(app).unwrap_or_else(|| {
                 // A pinned program that is not in the app list goes by its path.
                 if !w.exe.is_empty() {
@@ -1279,10 +1316,10 @@ impl App {
         if st.cfg.bar.pins.is_none() && self.pins_were != pins {
             // The taskbar's pins arrive after the first look at the windows, and again with better ids. An arrangement
             // of one's own is in the settings.
-            smooth_core::tasks::pins_first(&mut st.order, &pins);
+            soul_core::tasks::pins_first(&mut st.order, &pins);
             self.pins_were.clone_from(&pins);
         }
-        let tasks = smooth_core::tasks::arrange(&mut st.order, &pins, &pairs, &st.cfg.bar.hidden_apps);
+        let tasks = soul_core::tasks::arrange(&mut st.order, &pins, &pairs, &st.cfg.bar.hidden_apps);
         for id in owner.values() {
             if id.contains(":\\") && !st.apps.iter().any(|a| a.id == *id) && !st.names.contains_key(id) {
                 st.names.insert(id.clone(), util::file_stem(id));
@@ -1514,6 +1551,7 @@ impl App {
         self.shown.panel = Some(Panel { what, monitor, from });
         self.shown.tip = None;
         self.soft = true;
+        self.soft_anchor = self.pointer.map(|(_, x, y)| (x, y)).or(Some((from.cx(), from.cy())));
         self.dirty |= topic::VIEW;
     }
     /// Have ready what a panel is going to show.
@@ -1557,15 +1595,36 @@ impl App {
                 self.st.screen_day = 0;
                 self.screen_time();
             }
-            What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network) => {
+            What::Widget(Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network) => {
                 self.st.top.clear();
                 self.later(Tick::Stats, 0);
             }
+            What::Widget(Island::Hearth) => {
+                self.after(Tick::Hearth, 0);
+            }
+            What::Widget(Island::Sports) => {
+                self.after(Tick::Game, 0);
+            }
+            What::Agents => {
+                self.after(Tick::Agents, 0);
+            }
             What::Settings(_) => {
                 let c = &self.st.cfg;
-                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github), (Field::NflTeam, &c.feeds.nfl_team)] {
+                let hs = jobs::load_hearth_sync();
+                for (f, t) in [
+                    (Field::Name, &c.general.name),
+                    (Field::Font, &c.look.font),
+                    (Field::Github, &c.feeds.github),
+                    (Field::NflTeam, &c.feeds.nfl_team),
+                    (Field::SportsTeams, &c.feeds.sports_teams),
+                    (Field::HearthUrl, &hs.url),
+                    (Field::HearthKey, &hs.key),
+                    (Field::HearthHousehold, &hs.household_id),
+                    (Field::HearthAppUrl, &hs.app_url),
+                ] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
+                self.st.hearth_sync_ready = !hs.url.is_empty() && !hs.key.is_empty() && !hs.household_id.is_empty();
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();
             }
@@ -1591,6 +1650,7 @@ impl App {
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
         self.focus = None;
         self.soft = false;
+        self.soft_anchor = None;
         self.dirty |= topic::VIEW;
         self.later(Tick::Trim, 5000);
         let mine = wins::foreground();
@@ -1667,7 +1727,7 @@ impl App {
         }
         let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
         if self.st.cfg.alerts.codes {
-            if let Some(d) = smooth_core::codes::find(&format!("{}\n{}", n.title, n.body)) {
+            if let Some(d) = soul_core::codes::find(&format!("{}\n{}", n.title, n.body)) {
                 let from = if n.title.is_empty() { n.app.clone() } else { n.title.clone() };
                 self.keep(StashKind::Code { code: d.clone(), from: from.clone() });
                 self.st.code = Some(Code { digits: d, from, copied: false, until: Instant::now() + CODE });
@@ -1682,7 +1742,7 @@ impl App {
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
-        let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None };
+        let n = notify::Note { id: 0, app: soul_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None };
         self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender });
         crate::uia::announce(self, &format!("{title} {body}"));
         self.dirty |= topic::NOTES;
@@ -1730,7 +1790,7 @@ impl App {
                 let limit = |used| crate::views::bar::limit(&self.st.cfg.ai, used);
                 match t {
                     Turn::NearlyOut if w.resets_at > now => {
-                        self.say(&format!("{name}: {}", tr("limit nearly used up")), &format!("{what}: {}, {} {}", limit(w.used), tr("resets in"), smooth_core::date::span(w.resets_at - now)))
+                        self.say(&format!("{name}: {}", tr("limit nearly used up")), &format!("{what}: {}, {} {}", limit(w.used), tr("resets in"), soul_core::date::span(w.resets_at - now)))
                     }
                     Turn::NearlyOut => self.say(&format!("{name}: {}", tr("limit nearly used up")), &format!("{what}: {}", limit(w.used))),
                     Turn::Fresh => self.say(&format!("{name}: {}", tr("limit is back")), &what),
@@ -1738,23 +1798,32 @@ impl App {
             }
         }
     }
-    /// Agents have moved on. What matters most is told, unless the user is looking at T3 Code anyway.
+    /// Agents have moved on. What matters most is told, unless the user is already looking at it.
     fn agents(&mut self, now: Option<Vec<Agent>>) {
         let was = std::mem::replace(&mut self.st.agents, now);
         self.dirty |= topic::APPS | topic::PILL;
         let (Some(was), Some(now)) = (was, &self.st.agents) else { return };
-        let mut news = smooth_core::agents::news(&was, now);
+        let mut news = soul_core::agents::news(&was, now);
         news.retain(|a| a.phase.wanted(self.st.cfg.alerts.agents));
         let Some(a) = news.into_iter().max_by_key(|a| (a.phase.waits(), a.phase == Phase::Failed)).cloned() else { return };
-        let app = self.st.t3().map_or(String::new(), |a| a.id.clone());
-        let looking = !app.is_empty() && self.st.owner.get(&self.st.active) == Some(&app);
+        let is_agy = a.id.starts_with("agy:");
+        let app = if is_agy {
+            self.st.antigravity().map_or(String::new(), |a| a.id.clone())
+        } else {
+            self.st.t3().map_or(String::new(), |a| a.id.clone())
+        };
+        let looking = if is_agy {
+            self.st.antigravity_active()
+        } else {
+            !app.is_empty() && self.st.owner.get(&self.st.active) == Some(&app)
+        };
         if looking || self.quiet() {
             return;
         }
         let body = [crate::views::bar::doing(a.phase), a.project.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
         self.say(&a.title, &body);
         if let Some(t) = &mut self.st.toast {
-            (t.note.app, t.note.aumid, t.to) = ("T3 Code".into(), app, To::Thread(a.id));
+            (t.note.app, t.note.aumid, t.to) = (if is_agy { "Antigravity" } else { "T3 Code" }.into(), app, To::Thread(a.id));
         }
     }
     // New versions.
@@ -1783,8 +1852,8 @@ impl App {
         self.after(Tick::Clean, 40_000);
         let own = own.to_string();
         match news {
-            Some(News::Updated) => self.say_update(&tr("Smooth is now {}").replace("{}", &own), tr("Click to see what is new")),
-            Some(News::Failed(v)) => self.say_update(&tr("Smooth {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own)),
+            Some(News::Updated) => self.say_update(&tr("Windows Soul is now {}").replace("{}", &own), tr("Click to see what is new")),
+            Some(News::Failed(v)) => self.say_update(&tr("Windows Soul {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own)),
             None => {}
         }
     }
@@ -1829,7 +1898,7 @@ impl App {
             if looking {
                 return;
             }
-            self.say_update(&tr("Smooth {} is here").replace("{}", &v.to_string()), tr("Click to see what is new"));
+            self.say_update(&tr("Windows Soul {} is here").replace("{}", &v.to_string()), tr("Click to see what is new"));
         }
     }
     /// A timer goes on in the next copy.
@@ -1845,7 +1914,7 @@ impl App {
         unsafe {
             let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
         }
-        let len = smooth_core::date::exact(t.total);
+        let len = soul_core::date::exact(t.total);
         self.say(if t.focus { tr("Focus is over") } else { tr("Time is up") }, &len);
         self.dirty |= topic::TIMER;
     }
@@ -1873,7 +1942,10 @@ impl App {
             }
             self.after(Tick::Restyle, 25);
         }
-        if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
+        if (was.bar.scale - now.bar.scale).abs() > 0.001 && !matches!(self.grab, crate::input::Grab::Slide(Slide::BarScale, ..))
+            || was.bar.edge != now.bar.edge
+            || was.bar.all_screens != now.bar.all_screens
+        {
             let open = self.shown.panel.clone();
             self.start_over();
             // Stay in the settings while trying things out.
@@ -1901,8 +1973,16 @@ impl App {
             self.st.events.clear();
             self.later(Tick::Calendars, 0);
         }
-        if was.alerts.agents != now.alerts.agents {
+        if was.alerts.agents != now.alerts.agents || was.alerts.antigravity != now.alerts.antigravity {
             self.after(Tick::Agents, 0);
+        }
+        if was.bar.order != now.bar.order {
+            if now.bar.order.contains(&Island::Hearth) {
+                self.after(Tick::Hearth, 0);
+            }
+            if now.bar.order.contains(&Island::Sports) {
+                self.after(Tick::Game, 0);
+            }
         }
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
@@ -1914,8 +1994,9 @@ impl App {
             self.st.github.clear();
             self.later(Tick::Github, 0);
         }
-        if was.feeds.nfl_team != now.feeds.nfl_team {
+        if was.feeds.sports_teams != now.feeds.sports_teams || was.feeds.nfl_team != now.feeds.nfl_team {
             self.st.game = None;
+            self.st.games.clear();
             self.later(Tick::Game, 0);
         }
         if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps {
@@ -1948,6 +2029,12 @@ impl App {
         }
         if u.screen {
             ok &= store::save(&file("screen.json"), &st.screen).is_ok();
+        }
+        if u.frecency {
+            ok &= store::save(&file("frecency.json"), &st.frecency).is_ok();
+        }
+        if u.vault {
+            ok &= store::save(&file("vault.json"), &st.vault).is_ok();
         }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.

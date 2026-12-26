@@ -1,19 +1,20 @@
 //! Everything the interface can show, and everything it can ask for.
-use smooth_compose::Bitmap;
-use smooth_core::agents::{Agent, Phase};
-use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, Island};
-use smooth_core::date::Date;
-use smooth_core::edit::TextBox;
-use smooth_core::feeds::{Town, Weather};
-use smooth_core::ics::Event;
-use smooth_core::release::{Release, Version};
-use smooth_core::stash::{Sort, Stash};
-use smooth_core::store::{OwnEvent, ScreenTime, Todo};
-use smooth_core::tasks::Task;
-use smooth_core::usage::Plan;
-use smooth_platform as os;
-use smooth_platform::image::Pixels;
+use soul_compose::Bitmap;
+use soul_core::agents::{Agent, Phase};
+use soul_core::color::{Color, Palette};
+use soul_core::config::{Agents, Config, Island};
+use soul_core::date::Date;
+use soul_core::edit::TextBox;
+use soul_core::feeds::{SportsGame, Town, Weather};
+use soul_core::ics::Event;
+use soul_core::layout::SnapZone;
+use soul_core::release::{Release, Version};
+use soul_core::stash::{Sort, Stash};
+use soul_core::store::{Frecency, OwnEvent, ScreenTime, Todo, Vault};
+use soul_core::tasks::Task;
+use soul_core::usage::Plan;
+use soul_platform as os;
+use soul_platform::image::Pixels;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -33,6 +34,8 @@ pub enum What {
     Shot,
     /// A new version, and what is new in it.
     Update,
+    /// Multi-agent mission control (Antigravity & T3 Code).
+    Agents,
     Switcher,
     Quick(Quick),
     Widget(Island),
@@ -68,6 +71,8 @@ pub enum Menu {
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(u32),
+    /// A running process from the CPU / Memory / GPU top list.
+    Process(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +111,14 @@ pub enum Field {
     Town,
     Github,
     NflTeam,
+    SportsTeams,
+    HearthGrocery,
+    HearthMsg,
+    HearthUrl,
+    HearthKey,
+    HearthHousehold,
+    HearthAppUrl,
+    CustomBang,
     Calendar,
     /// A file or address with limits.
     Limits,
@@ -119,6 +132,7 @@ pub enum Field {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Slide {
     Volume,
+    MicVolume,
     Brightness(isize),
     App(String),
     Seek,
@@ -162,7 +176,17 @@ pub enum Act {
     EndProcess(u32),
     Window(isize),
     CloseWindow(isize),
+    MinimizeWindow(isize),
+    ToggleTopmost(isize),
+    SnapWindow(isize, SnapZone),
     HearthToggleChore(usize),
+    HearthAddGrocery(String),
+    HearthSendMsg(String),
+    HearthSaveSync,
+    FocusMediaApp,
+    MicMute,
+    MicDevice(String),
+    BluetoothToggle(String, String, bool),
     Media(os::media::Cmd),
     Timer(i64),
     Focus,
@@ -236,6 +260,10 @@ pub struct Hit {
     pub icon: IconRef,
     pub act: Act,
     pub kind: &'static str,
+    /// Optional colour swatch for hex/rgb colour queries.
+    pub swatch: Option<Color>,
+    /// Key for frecency boosting when launched.
+    pub frecency_key: String,
     /// Further things to do: glyph, name, action.
     pub more: Vec<(char, &'static str, Act)>,
     pub score: i32,
@@ -353,9 +381,11 @@ pub struct State {
     pub order: Vec<String>,
     pub taskbar_pins: Vec<String>,
     /// The same pins as Windows keeps them.
-    pub shortcuts: Vec<smooth_core::tasks::Shortcut>,
+    pub shortcuts: Vec<soul_core::tasks::Shortcut>,
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
     pub wanted: RefCell<HashSet<String>>,
+    /// Decoded Windows Soul emblem (owned by State so it drops before Direct2D shuts down).
+    pub mark: Option<Rc<Bitmap>>,
 
     pub track: Option<os::media::Track>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
@@ -370,6 +400,7 @@ pub struct State {
 
     pub stats: os::stats::Stats,
     pub cpu: VecDeque<f32>,
+    pub gpu: VecDeque<f32>,
     pub traffic: VecDeque<(f32, f32)>,
     pub top: Vec<os::stats::Process>,
 
@@ -392,9 +423,13 @@ pub struct State {
     pub screen: ScreenTime,
     pub accounts: Vec<Plan>,
     pub found: crate::jobs::Found,
-    pub hearth: Option<smooth_core::feeds::Hearth>,
+    pub hearth: Option<soul_core::feeds::Hearth>,
+    pub hearth_sync_ready: bool,
     pub last_hearth_msg: Option<String>,
-    pub game: Option<smooth_core::feeds::SportsGame>,
+    pub game: Option<SportsGame>,
+    pub games: Vec<SportsGame>,
+    pub frecency: Frecency,
+    pub vault: Vault,
     pub github: Vec<(Date, u8, u32)>,
     pub update: Update,
     pub wallpaper: Option<Rc<Bitmap>>,
@@ -417,6 +452,8 @@ pub struct State {
     pub screen_day: i64,
     pub wifi_ask: Option<String>,
     pub switch: Vec<isize>,
+    /// When set in Alt+Tab (`~`), filters windows to this single app id.
+    pub switch_app: Option<String>,
     pub monitor: isize,
     pub claude_ready: bool,
     pub autostart: bool,
@@ -424,7 +461,7 @@ pub struct State {
 
 impl State {
     pub fn new(cfg: Config, look: os::util::SystemLook) -> State {
-        let accent = smooth_core::color::rgb(0x7aa2f7);
+        let accent = soul_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
         State {
             pal: Palette::new(true, accent, cfg.look.tint),
@@ -446,6 +483,7 @@ impl State {
             shortcuts: vec![],
             icons: Default::default(),
             wanted: Default::default(),
+            mark: crate::ui::decode_mark(),
             track: None,
             cover: None,
             levels: Default::default(),
@@ -458,6 +496,7 @@ impl State {
             in_use: Default::default(),
             stats: Default::default(),
             cpu: Default::default(),
+            gpu: Default::default(),
             traffic: Default::default(),
             top: vec![],
             notes: vec![],
@@ -477,8 +516,12 @@ impl State {
             accounts: vec![],
             found: Default::default(),
             hearth: None,
+            hearth_sync_ready: false,
             last_hearth_msg: None,
             game: None,
+            games: vec![],
+            frecency: Default::default(),
+            vault: Default::default(),
             github: vec![],
             update: Update::default(),
             wallpaper: None,
@@ -497,6 +540,7 @@ impl State {
             screen_day: 0,
             wifi_ask: None,
             switch: vec![],
+            switch_app: None,
             monitor: 0,
             claude_ready: false,
             autostart: false,
@@ -506,7 +550,7 @@ impl State {
         Date::of(self.now)
     }
     pub fn h24(&self) -> bool {
-        use smooth_core::config::Clock;
+        use soul_core::config::Clock;
         match self.cfg.general.clock {
             Clock::Auto => self.look.h24,
             Clock::H24 => true,
@@ -514,7 +558,7 @@ impl State {
         }
     }
     pub fn clock(&self, minutes: i64) -> String {
-        smooth_core::date::clock(minutes, self.h24())
+        soul_core::date::clock(minutes, self.h24())
     }
     pub fn draft(&self, f: Field) -> &str {
         self.drafts.get(&f).map_or("", |t| t.text.as_str())
@@ -585,6 +629,21 @@ impl State {
     /// T3 Code, if it is installed.
     pub fn t3(&self) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.name.starts_with("T3 Code"))
+    }
+    /// Antigravity, if it is installed.
+    pub fn antigravity(&self) -> Option<&os::apps::App> {
+        self.apps.iter().find(|a| a.name.to_ascii_lowercase().contains("antigravity") || a.target.to_ascii_lowercase().contains("antigravity"))
+    }
+    /// Whether an Antigravity window is currently focused.
+    pub fn antigravity_active(&self) -> bool {
+        self.wins
+            .iter()
+            .find(|w| w.hwnd == self.active)
+            .is_some_and(|w| w.exe.to_ascii_lowercase().contains("antigravity") || w.title.to_ascii_lowercase().contains("antigravity"))
+    }
+    /// Whether any window of `t` is pinned Always-on-Top.
+    pub fn has_topmost(&self, t: &Task) -> bool {
+        t.windows.iter().any(|h| self.wins.iter().any(|w| w.hwnd == *h && w.topmost))
     }
     /// The agents that wait for the user, or else those at work, if that is of interest.
     pub fn busy_agents(&self) -> Vec<&Agent> {
