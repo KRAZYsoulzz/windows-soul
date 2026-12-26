@@ -7,7 +7,7 @@ use windows::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectDat
 
 const ENTROPY: &[u8] = b"WindowsSoul.TotpVault.v1";
 
-fn protect(plain: &[u8]) -> Option<Vec<u8>> {
+pub fn protect_bytes(plain: &[u8]) -> Option<Vec<u8>> {
     unsafe {
         let mut inp = CRYPT_INTEGER_BLOB { cbData: u32::try_from(plain.len()).ok()?, pbData: plain.as_ptr() as *mut u8 };
         let mut ent = CRYPT_INTEGER_BLOB { cbData: ENTROPY.len() as u32, pbData: ENTROPY.as_ptr() as *mut u8 };
@@ -20,7 +20,7 @@ fn protect(plain: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-fn unprotect(cipher: &[u8]) -> Option<Vec<u8>> {
+pub fn unprotect_bytes(cipher: &[u8]) -> Option<Vec<u8>> {
     unsafe {
         let mut inp = CRYPT_INTEGER_BLOB { cbData: u32::try_from(cipher.len()).ok()?, pbData: cipher.as_ptr() as *mut u8 };
         let mut ent = CRYPT_INTEGER_BLOB { cbData: ENTROPY.len() as u32, pbData: ENTROPY.as_ptr() as *mut u8 };
@@ -35,13 +35,13 @@ fn unprotect(cipher: &[u8]) -> Option<Vec<u8>> {
 
 pub fn load(path: &Path) -> Vec<TotpAccount> {
     let Ok(raw) = std::fs::read(path) else { return vec![] };
-    let Some(plain) = unprotect(&raw) else { return vec![] };
+    let Some(plain) = unprotect_bytes(&raw) else { return vec![] };
     serde_json::from_slice(&plain).unwrap_or_default()
 }
 
 pub fn save(path: &Path, accounts: &[TotpAccount]) -> std::io::Result<()> {
     let json = serde_json::to_vec(accounts).map_err(std::io::Error::other)?;
-    let cipher = protect(&json).ok_or_else(|| std::io::Error::other("DPAPI encryption failed"))?;
+    let cipher = protect_bytes(&json).ok_or_else(|| std::io::Error::other("DPAPI encryption failed"))?;
     soul_core::store::write_atomic(path, &cipher)
 }
 

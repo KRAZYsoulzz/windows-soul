@@ -53,6 +53,10 @@ pub enum Msg {
     Towns(Vec<Town>),
     Events(Vec<Event>),
     Hearth(Option<feeds::Hearth>),
+    /// Live Hearth passcode sign-in result (`Ok(household_name)` or `Err(reason)`).
+    HearthConnected(Result<String, String>),
+    /// Live Hearth sync status message (empty when healthy, or last error).
+    HearthStatus(String),
     /// Rollback a failed optimistic chore toggle if offline/error.
     HearthChoreRollback(usize, bool),
     Games(Vec<feeds::SportsGame>),
@@ -387,46 +391,250 @@ fn t3_files() -> Option<Vec<PathBuf>> {
     v.sort();
     Some(v)
 }
-/// Read saved Hearth Supabase sync configuration (if configured in Settings or `hearth-sync.json`).
+/// Default public Hearth Supabase endpoint + publishable key (same public client config as the Hearth app).
+pub const DEFAULT_HEARTH_URL: &str = "https://esptevwgjgfvwdxwesgs.supabase.co";
+pub const DEFAULT_HEARTH_KEY: &str = "sb_publishable_j7d7CLZxW9KOezSpcoIbKg_kczS6szT";
+pub const DEFAULT_HEARTH_APP_URL: &str = "https://hilltophearth.netlify.app";
+
+/// Read saved Hearth Supabase sync configuration (stored locally in `hearth-sync.json`, refresh token DPAPI-encrypted).
 #[derive(Clone, Debug, Default)]
 pub struct HearthSync {
     pub url: String,
     pub key: String,
     pub household_id: String,
     pub app_url: String,
+    /// Decrypted Supabase refresh token (persisted encrypted via Windows DPAPI, never stored in plaintext).
+    pub refresh_token: String,
+    /// Optional Hearth Display Token (read + mark chore done + post to Pip).
+    pub display_token: String,
+    /// Cached `people.id` for posting family messages under Hearth's `enforce_message` trigger.
+    pub person_id: String,
+}
+
+impl HearthSync {
+    pub fn effective_url(&self) -> &str {
+        if self.url.trim().is_empty() {
+            DEFAULT_HEARTH_URL
+        } else {
+            self.url.trim().trim_end_matches('/')
+        }
+    }
+    pub fn effective_key(&self) -> &str {
+        if self.key.trim().is_empty() {
+            DEFAULT_HEARTH_KEY
+        } else {
+            self.key.trim()
+        }
+    }
+    pub fn effective_app_url(&self) -> &str {
+        if self.app_url.trim().is_empty() {
+            DEFAULT_HEARTH_APP_URL
+        } else {
+            self.app_url.trim()
+        }
+    }
+    pub fn is_connected(&self) -> bool {
+        (!self.refresh_token.is_empty() && !self.household_id.is_empty()) || !self.display_token.is_empty() || (!self.url.is_empty() && !self.key.is_empty() && !self.household_id.is_empty())
+    }
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
+fn hex_decode(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
+}
+
+fn protect_str(plain: &str) -> String {
+    if plain.is_empty() {
+        return String::new();
+    }
+    os::vault::protect_bytes(plain.as_bytes()).map(|b| hex_encode(&b)).unwrap_or_default()
+}
+
+fn unprotect_str(enc: &str) -> String {
+    if enc.is_empty() {
+        return String::new();
+    }
+    hex_decode(enc).and_then(|b| os::vault::unprotect_bytes(&b)).and_then(|p| String::from_utf8(p).ok()).unwrap_or_default()
+}
+
+/// Process-wide cache for the live Hearth JWT + mutex serializing refresh token rotation.
+static HEARTH_AUTH: std::sync::OnceLock<std::sync::Mutex<(String, std::time::Instant)>> = std::sync::OnceLock::new();
+
+fn hearth_auth_lock() -> &'static std::sync::Mutex<(String, std::time::Instant)> {
+    HEARTH_AUTH.get_or_init(|| std::sync::Mutex::new((String::new(), std::time::Instant::now())))
 }
 
 pub fn load_hearth_sync() -> HearthSync {
     let Ok(raw) = std::fs::read_to_string(data_dir().join("hearth-sync.json")) else { return HearthSync::default() };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else { return HearthSync::default() };
     let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
-    HearthSync { url: get("url"), key: get("key"), household_id: get("household_id"), app_url: get("app_url") }
+    HearthSync {
+        url: get("url"),
+        key: get("key"),
+        household_id: get("household_id"),
+        app_url: get("app_url"),
+        refresh_token: unprotect_str(&get("refresh_token_dpapi")),
+        display_token: unprotect_str(&get("display_token_dpapi")),
+        person_id: get("person_id"),
+    }
 }
+
 pub fn save_hearth_sync(cfg: &HearthSync) -> std::io::Result<()> {
     let val = serde_json::json!({
         "url": cfg.url,
         "key": cfg.key,
         "household_id": cfg.household_id,
         "app_url": cfg.app_url,
+        "refresh_token_dpapi": protect_str(&cfg.refresh_token),
+        "display_token_dpapi": protect_str(&cfg.display_token),
+        "person_id": cfg.person_id,
     });
     let json = serde_json::to_string_pretty(&val).map_err(std::io::Error::other)?;
     soul_core::store::write_atomic(&data_dir().join("hearth-sync.json"), json.as_bytes())
 }
 
-pub fn hearth(link: &Link) {
+/// Connect to Hearth live using the household passcode (anonymous sign-in + `join_household` RPC,
+/// identical to the Hearth web/mobile app).
+pub fn hearth_connect_passcode(link: &Link, url: String, key: String, app_url: String, passcode: String, preferred_name: String) {
+    let link = link.clone();
+    thread("hearth-connect", move || {
+        let code = passcode.trim().to_string();
+        if code.len() < 8 {
+            link.send(Msg::HearthConnected(Err("Passcode must be at least 8 characters".into())));
+            return;
+        }
+        let base_url = if url.trim().is_empty() { DEFAULT_HEARTH_URL.to_string() } else { url.trim().trim_end_matches('/').to_string() };
+        let api_key = if key.trim().is_empty() { DEFAULT_HEARTH_KEY.to_string() } else { key.trim().to_string() };
+        let web_url = if app_url.trim().is_empty() { DEFAULT_HEARTH_APP_URL.to_string() } else { app_url.trim().to_string() };
+
+        // 1. Anonymous Supabase sign-in.
+        let hdrs = [("apikey", api_key.as_str()), ("Content-Type", "application/json")];
+        let auth_raw = match os::web::request("POST", &format!("{base_url}/auth/v1/signup"), &hdrs, Some(b"{}")) {
+            Ok(b) => b,
+            Err(e) => {
+                link.send(Msg::HearthConnected(Err(format!("Sign-in failed: {}", e.message()))));
+                return;
+            }
+        };
+        let auth_val: serde_json::Value = match serde_json::from_str(&auth_raw) {
+            Ok(v) => v,
+            Err(_) => {
+                link.send(Msg::HearthConnected(Err("Invalid response from Hearth auth".into())));
+                return;
+            }
+        };
+        let access_token = auth_val.get("access_token").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+        let refresh_token = auth_val.get("refresh_token").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+        let expires_in = auth_val.get("expires_in").and_then(|x| x.as_u64()).unwrap_or(3000);
+        if access_token.is_empty() || refresh_token.is_empty() {
+            link.send(Msg::HearthConnected(Err("Supabase did not return session credentials".into())));
+            return;
+        }
+
+        // 2. Join the household with the passcode via Hearth's `join_household` RPC.
+        let bearer = format!("Bearer {access_token}");
+        let jhdrs = [("apikey", api_key.as_str()), ("Authorization", bearer.as_str()), ("Content-Type", "application/json")];
+        let payload = serde_json::json!({ "p_passcode": code }).to_string();
+        let join_raw = match os::web::request("POST", &format!("{base_url}/rest/v1/rpc/join_household"), &jhdrs, Some(payload.as_bytes())) {
+            Ok(b) => b,
+            Err(e) => {
+                link.send(Msg::HearthConnected(Err(format!("Passcode rejected: {}", e.message()))));
+                return;
+            }
+        };
+        let joined = serde_json::from_str::<serde_json::Value>(&join_raw).ok().and_then(|v| v.as_array()?.first().cloned());
+        let Some(hh) = joined else {
+            link.send(Msg::HearthConnected(Err("Incorrect passcode — no matching Hearth found".into())));
+            return;
+        };
+        let hid = hh.get("id").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+        let hname = hh.get("name").and_then(|x| x.as_str()).unwrap_or("Hearth").to_string();
+        if hid.is_empty() {
+            link.send(Msg::HearthConnected(Err("Incorrect passcode — no matching Hearth found".into())));
+            return;
+        }
+
+        // Cache JWT and persist DPAPI-encrypted refresh token locally.
+        if let Ok(mut g) = hearth_auth_lock().lock() {
+            *g = (access_token, std::time::Instant::now() + std::time::Duration::from_secs(expires_in.saturating_sub(60)));
+        }
+        let sync = HearthSync { url: base_url, key: api_key, household_id: hid, app_url: web_url, refresh_token, display_token: String::new(), person_id: String::new() };
+        if let Err(e) = save_hearth_sync(&sync) {
+            link.send(Msg::HearthConnected(Err(format!("Failed to save credentials: {e}"))));
+            return;
+        }
+        link.send(Msg::HearthConnected(Ok(hname)));
+        hearth(&link, preferred_name);
+    });
+}
+
+/// Obtain a live `Authorization: Bearer ...` token, auto-refreshing and persisting rotated Supabase refresh tokens.
+fn hearth_bearer(sync: &mut HearthSync) -> Result<String, String> {
+    if sync.refresh_token.is_empty() {
+        // Fallback: legacy service-role JWT or direct key.
+        return Ok(sync.effective_key().to_string());
+    }
+    let mut guard = hearth_auth_lock().lock().map_err(|_| "Auth lock poisoned".to_string())?;
+    let now = std::time::Instant::now();
+    if !guard.0.is_empty() && guard.1 > now {
+        return Ok(guard.0.clone());
+    }
+    // Reload latest refresh token from disk in case another thread rotated it just before us.
+    let latest = load_hearth_sync();
+    if !latest.refresh_token.is_empty() {
+        sync.refresh_token = latest.refresh_token;
+    }
+    let url = sync.effective_url().to_string();
+    let api_key = sync.effective_key().to_string();
+    let hdrs = [("apikey", api_key.as_str()), ("Content-Type", "application/json")];
+    let body = serde_json::json!({ "refresh_token": sync.refresh_token }).to_string();
+    let resp = os::web::request("POST", &format!("{url}/auth/v1/token?grant_type=refresh_token"), &hdrs, Some(body.as_bytes()))
+        .map_err(|e| format!("Session expired — re-enter Hearth passcode ({})", e.message()))?;
+    let v: serde_json::Value = serde_json::from_str(&resp).map_err(|_| "Bad auth refresh response".to_string())?;
+    let access = v.get("access_token").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+    let new_refresh = v.get("refresh_token").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+    let expires_in = v.get("expires_in").and_then(|x| x.as_u64()).unwrap_or(3000);
+    if access.is_empty() {
+        return Err("Session refresh returned no token".into());
+    }
+    if !new_refresh.is_empty() && new_refresh != sync.refresh_token {
+        sync.refresh_token = new_refresh;
+        let _ = save_hearth_sync(sync);
+    }
+    *guard = (access.clone(), now + std::time::Duration::from_secs(expires_in.saturating_sub(60)));
+    Ok(access)
+}
+
+pub fn hearth(link: &Link, preferred_name: String) {
     let link = link.clone();
     thread("hearth", move || {
         let dir = data_dir();
         let cache = dir.join("hearth.json");
-        let sync = load_hearth_sync();
-        let url = sync.url.trim_end_matches('/');
-        if !url.is_empty() && !sync.key.is_empty() && !sync.household_id.is_empty() {
-            if let Some(live) = fetch_hearth_supabase(url, &sync.key, &sync.household_id, &sync.app_url) {
-                if let Ok(json) = serde_json::to_string_pretty(&live) {
-                    let _ = soul_core::store::write_atomic(&cache, json.as_bytes());
+        let mut sync = load_hearth_sync();
+        if sync.is_connected() {
+            match fetch_hearth_live(&mut sync, &preferred_name) {
+                Ok(live) => {
+                    if let Ok(json) = serde_json::to_string_pretty(&live) {
+                        let _ = soul_core::store::write_atomic(&cache, json.as_bytes());
+                    }
+                    link.send(Msg::HearthStatus(String::new()));
+                    link.send(Msg::Hearth(Some(live)));
+                    return;
                 }
-                link.send(Msg::Hearth(Some(live)));
-                return;
+                Err(err) => {
+                    link.send(Msg::HearthStatus(err));
+                }
             }
         }
         let h = std::fs::read_to_string(&cache).ok().and_then(|t| feeds::hearth(&t));
@@ -434,22 +642,59 @@ pub fn hearth(link: &Link) {
     });
 }
 
-fn fetch_hearth_supabase(url: &str, key: &str, hid: &str, app_url: &str) -> Option<feeds::Hearth> {
-    let auth = format!("Bearer {key}");
-    let hdrs = [("apikey", key), ("Authorization", auth.as_str()), ("Accept", "application/json")];
+fn fetch_hearth_live(sync: &mut HearthSync, preferred_name: &str) -> Result<feeds::Hearth, String> {
+    let url = sync.effective_url().to_string();
+    let api_key = sync.effective_key().to_string();
+    let app_url = sync.effective_app_url().to_string();
+    if !sync.display_token.is_empty() {
+        return fetch_hearth_display(&url, &api_key, &sync.display_token, &app_url);
+    }
+    let hid = sync.household_id.trim().to_string();
+    if hid.is_empty() {
+        return Err("No household connected yet".into());
+    }
+    let bearer = hearth_bearer(sync)?;
+    let auth = format!("Bearer {bearer}");
+    let hdrs = [("apikey", api_key.as_str()), ("Authorization", auth.as_str()), ("Accept", "application/json")];
+    let json_hdrs = [("apikey", api_key.as_str()), ("Authorization", auth.as_str()), ("Content-Type", "application/json")];
     let today = Date::of(os::util::local_now());
     let today_iso = format!("{:04}-{:02}-{:02}", today.y, today.m, today.d);
     // Hearth stores `days_of_week` in JS convention (0 = Sunday .. 6 = Saturday).
     let js_dow = ((today.weekday() + 1) % 7) as i64;
-    let get = |path: &str| -> Option<serde_json::Value> {
-        let body = os::web::request("GET", &format!("{url}/rest/v1/{path}"), &hdrs, None).ok()?;
-        serde_json::from_str(&body).ok()
+
+    // Best-effort: make sure today's recurring chore instances exist even if nobody opened the app yet today.
+    let ensure_body = serde_json::json!({ "p_household": hid, "p_date": today_iso }).to_string();
+    let _ = os::web::request("POST", &format!("{url}/rest/v1/rpc/ensure_daily_chore_instances"), &json_hdrs, Some(ensure_body.as_bytes()));
+
+    let get = |path: &str| -> Result<serde_json::Value, String> {
+        let body = os::web::request("GET", &format!("{url}/rest/v1/{path}"), &hdrs, None).map_err(|e| e.message())?;
+        serde_json::from_str(&body).map_err(|_| "Invalid JSON from Hearth".to_string())
     };
-    let household = get(&format!("households?id=eq.{hid}&select=name")).and_then(|v| v.as_array()?.first()?.get("name")?.as_str().map(String::from)).unwrap_or_else(|| "Hearth".into());
-    let meal = get(&format!("meals?household_id=eq.{hid}&meal_date=eq.{today_iso}&select=title,notes&limit=1")).and_then(|v| v.as_array()?.first().cloned());
+
+    let hh_arr = get(&format!("households?id=eq.{hid}&select=name"))?;
+    let household =
+        hh_arr.as_array().and_then(|a| a.first()).and_then(|x| x.get("name")).and_then(|x| x.as_str()).ok_or_else(|| "Access denied — enter your Hearth passcode to connect".to_string())?.to_string();
+
+    // Cache the user's `person_id` from `people` so Family board posts satisfy Hearth's `enforce_message` trigger.
+    if sync.person_id.is_empty() {
+        if let Ok(pv) = get(&format!("people?household_id=eq.{hid}&select=id,name&order=sort_order")) {
+            if let Some(arr) = pv.as_array() {
+                let want = preferred_name.trim().to_ascii_lowercase();
+                let picked = arr.iter().find(|p| !want.is_empty() && p.get("name").and_then(|x| x.as_str()).is_some_and(|n| n.to_ascii_lowercase().contains(&want))).or_else(|| arr.first());
+                if let Some(pid) = picked.and_then(|p| p.get("id")).and_then(|x| x.as_str()) {
+                    sync.person_id = pid.to_string();
+                    let _ = save_hearth_sync(sync);
+                }
+            }
+        }
+    }
+
+    let meal = get(&format!("meals?household_id=eq.{hid}&meal_date=eq.{today_iso}&select=title,notes&limit=1")).ok().and_then(|v| v.as_array()?.first().cloned());
     let dinner = meal.as_ref().and_then(|m| m.get("title")?.as_str()).unwrap_or_default().to_string();
     let dinner_notes = meal.as_ref().and_then(|m| m.get("notes")?.as_str()).unwrap_or_default().to_string();
-    let chores: Vec<feeds::HearthChore> = get(&format!("chore_instances?household_id=eq.{hid}&scheduled_date=eq.{today_iso}&select=id,status,chores(name),people(name)"))
+
+    let chores: Vec<feeds::HearthChore> = get(&format!("chore_instances?household_id=eq.{hid}&scheduled_date=eq.{today_iso}&status=neq.skipped&select=id,status,chores(name),people(name)"))
+        .ok()
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default()
         .into_iter()
@@ -461,7 +706,9 @@ fn fetch_hearth_supabase(url: &str, key: &str, hid: &str, app_url: &str) -> Opti
             Some(feeds::HearthChore { id, name, assignee, done })
         })
         .collect();
-    let events: Vec<feeds::HearthEvent> = get(&format!("events?household_id=eq.{hid}&select=title,start_time,event_date,days_of_week"))
+
+    let events: Vec<feeds::HearthEvent> = get(&format!("events?household_id=eq.{hid}&select=title,start_time,event_date,end_date,days_of_week,exception_dates"))
+        .ok()
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default()
         .into_iter()
@@ -470,8 +717,12 @@ fn fetch_hearth_supabase(url: &str, key: &str, hid: &str, app_url: &str) -> Opti
             if title.to_ascii_uppercase().contains("UBC") {
                 return None;
             }
+            if e.get("exception_dates").and_then(|x| x.as_array()).is_some_and(|a| a.iter().any(|d| d.as_str() == Some(today_iso.as_str()))) {
+                return None;
+            }
             let on_date = e.get("event_date").and_then(|x| x.as_str()) == Some(today_iso.as_str());
-            let on_dow = e.get("days_of_week").and_then(|x| x.as_array()).is_some_and(|a| a.iter().any(|d| d.as_i64() == Some(js_dow)));
+            let end_ok = e.get("end_date").and_then(|x| x.as_str()).is_none_or(|ed| ed >= today_iso.as_str());
+            let on_dow = end_ok && e.get("days_of_week").and_then(|x| x.as_array()).is_some_and(|a| a.iter().any(|d| d.as_i64() == Some(js_dow)));
             if !on_date && !on_dow {
                 return None;
             }
@@ -479,8 +730,11 @@ fn fetch_hearth_supabase(url: &str, key: &str, hid: &str, app_url: &str) -> Opti
             Some(feeds::HearthEvent { title, time })
         })
         .collect();
-    let groceries_left = get(&format!("grocery_items?household_id=eq.{hid}&done=eq.false&select=id")).and_then(|v| v.as_array().map(|a| a.len() as u32)).unwrap_or(0);
+
+    let groceries_left = get(&format!("grocery_items?household_id=eq.{hid}&done=eq.false&select=id")).ok().and_then(|v| v.as_array().map(|a| a.len() as u32)).unwrap_or(0);
+
     let messages: Vec<feeds::HearthMsg> = get(&format!("messages?household_id=eq.{hid}&select=id,author_label,body,people(name)&order=created_at.desc&limit=5"))
+        .ok()
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default()
         .into_iter()
@@ -492,19 +746,107 @@ fn fetch_hearth_supabase(url: &str, key: &str, hid: &str, app_url: &str) -> Opti
             Some(feeds::HearthMsg { id, author, body })
         })
         .collect();
-    Some(feeds::Hearth { household, url: app_url.to_string(), dinner, dinner_notes, chores, events, groceries_left, messages })
+
+    Ok(feeds::Hearth { household, url: app_url, dinner, dinner_notes, chores, events, groceries_left, messages })
+}
+
+fn fetch_hearth_display(url: &str, api_key: &str, token: &str, app_url: &str) -> Result<feeds::Hearth, String> {
+    let hdrs = [("apikey", api_key), ("Authorization", &format!("Bearer {api_key}")), ("Content-Type", "application/json")];
+    let payload = serde_json::json!({ "p_token": token }).to_string();
+    let raw = os::web::request("POST", &format!("{url}/rest/v1/rpc/get_display_data"), &hdrs, Some(payload.as_bytes())).map_err(|e| e.message())?;
+    let v: serde_json::Value = serde_json::from_str(&raw).map_err(|_| "Invalid display response".to_string())?;
+    if v.is_null() {
+        return Err("Display token was revoked or invalid".into());
+    }
+    let today_iso = v.get("today").and_then(|x| x.as_str()).unwrap_or_default();
+    let household = v.pointer("/household/name").and_then(|x| x.as_str()).unwrap_or("Hearth").to_string();
+    let people: std::collections::HashMap<String, String> =
+        v.get("people").and_then(|x| x.as_array()).into_iter().flatten().filter_map(|p| Some((p.get("id")?.as_str()?.to_string(), p.get("name")?.as_str()?.to_string()))).collect();
+    let meal = v.get("meals").and_then(|x| x.as_array()).and_then(|a| a.iter().find(|m| m.get("meal_date").and_then(|d| d.as_str()) == Some(today_iso)));
+    let dinner = meal.and_then(|m| m.get("title")?.as_str()).unwrap_or_default().to_string();
+    let chores = v
+        .get("chores")
+        .and_then(|x| x.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let status = c.get("status").and_then(|x| x.as_str()).unwrap_or("todo");
+            if status == "skipped" {
+                return None;
+            }
+            let assignee = c.get("assignee_id").and_then(|x| x.as_str()).and_then(|id| people.get(id)).cloned().unwrap_or_default();
+            Some(feeds::HearthChore { id: c.get("id")?.as_str()?.to_string(), name: c.get("name")?.as_str()?.to_string(), assignee, done: status == "done" })
+        })
+        .collect();
+    let today = Date::of(os::util::local_now());
+    let js_dow = ((today.weekday() + 1) % 7) as i64;
+    let events = v
+        .get("events")
+        .and_then(|x| x.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let title = e.get("title")?.as_str()?.to_string();
+            if title.to_ascii_uppercase().contains("UBC") {
+                return None;
+            }
+            let on_date = e.get("event_date").and_then(|x| x.as_str()) == Some(today_iso);
+            let on_dow = e.get("days_of_week").and_then(|x| x.as_array()).is_some_and(|a| a.iter().any(|d| d.as_i64() == Some(js_dow)));
+            if !on_date && !on_dow {
+                return None;
+            }
+            let time = e.get("start_time").and_then(|x| x.as_str()).map(|s| s.get(..5).unwrap_or(s).to_string()).unwrap_or_default();
+            Some(feeds::HearthEvent { title, time })
+        })
+        .collect();
+    let msgs_raw = os::web::request("POST", &format!("{url}/rest/v1/rpc/display_recent_pip_messages"), &hdrs, Some(payload.as_bytes())).ok();
+    let messages = msgs_raw
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .rev()
+        .take(5)
+        .filter_map(|m| {
+            Some(feeds::HearthMsg {
+                id: m.get("id").and_then(|x| x.as_str()).unwrap_or_default().to_string(),
+                author: m.get("author_label").and_then(|x| x.as_str()).unwrap_or("Hearth").to_string(),
+                body: m.get("body")?.as_str()?.lines().next().unwrap_or_default().to_string(),
+            })
+        })
+        .collect();
+    Ok(feeds::Hearth { household, url: app_url.to_string(), dinner, dinner_notes: String::new(), chores, events, groceries_left: 0, messages })
 }
 
 pub fn hearth_patch_chore(link: &Link, idx: usize, id: String, done: bool) {
     let link = link.clone();
     thread("hearth-patch", move || {
-        let sync = load_hearth_sync();
-        let url = sync.url.trim_end_matches('/');
-        if url.is_empty() || sync.key.is_empty() {
+        let mut sync = load_hearth_sync();
+        if !sync.is_connected() || id.is_empty() {
+            link.send(Msg::HearthChoreRollback(idx, !done));
             return;
         }
-        let auth = format!("Bearer {}", sync.key);
-        let hdrs = [("apikey", sync.key.as_str()), ("Authorization", auth.as_str()), ("Content-Type", "application/json")];
+        let url = sync.effective_url().to_string();
+        let api_key = sync.effective_key().to_string();
+        if !sync.display_token.is_empty() {
+            if !done {
+                link.send(Msg::HearthChoreRollback(idx, !done));
+                return;
+            }
+            let auth = format!("Bearer {api_key}");
+            let hdrs = [("apikey", api_key.as_str()), ("Authorization", auth.as_str()), ("Content-Type", "application/json")];
+            let body = serde_json::json!({ "p_token": sync.display_token, "p_chore_instance_id": id }).to_string();
+            if os::web::request("POST", &format!("{url}/rest/v1/rpc/display_mark_chore_done"), &hdrs, Some(body.as_bytes())).is_err() {
+                link.send(Msg::HearthChoreRollback(idx, !done));
+            }
+            return;
+        }
+        let Ok(bearer) = hearth_bearer(&mut sync) else {
+            link.send(Msg::HearthChoreRollback(idx, !done));
+            return;
+        };
+        let auth = format!("Bearer {bearer}");
+        let hdrs = [("apikey", api_key.as_str()), ("Authorization", auth.as_str()), ("Content-Type", "application/json")];
         let body = format!(r#"{{"status":"{}"}}"#, if done { "done" } else { "todo" });
         if os::web::request("PATCH", &format!("{url}/rest/v1/chore_instances?id=eq.{id}"), &hdrs, Some(body.as_bytes())).is_err() {
             link.send(Msg::HearthChoreRollback(idx, !done));
@@ -512,36 +854,72 @@ pub fn hearth_patch_chore(link: &Link, idx: usize, id: String, done: bool) {
     });
 }
 
-pub fn hearth_add_grocery(link: &Link, item: String) {
+pub fn hearth_add_grocery(link: &Link, item: String, preferred_name: String) {
     let link = link.clone();
     thread("hearth-grocery", move || {
-        let sync = load_hearth_sync();
-        let url = sync.url.trim_end_matches('/');
-        if url.is_empty() || sync.key.is_empty() || sync.household_id.is_empty() {
+        let mut sync = load_hearth_sync();
+        if !sync.is_connected() || sync.household_id.is_empty() {
             return;
         }
-        let auth = format!("Bearer {}", sync.key);
-        let hdrs = [("apikey", sync.key.as_str()), ("Authorization", auth.as_str()), ("Content-Type", "application/json")];
-        let payload = serde_json::json!({ "household_id": sync.household_id, "name": item, "done": false }).to_string();
-        if os::web::request("POST", &format!("{url}/rest/v1/grocery_items"), &hdrs, Some(payload.as_bytes())).is_ok() {
-            hearth(&link);
+        let Ok(bearer) = hearth_bearer(&mut sync) else { return };
+        let url = sync.effective_url().to_string();
+        let api_key = sync.effective_key().to_string();
+        let auth = format!("Bearer {bearer}");
+        let hdrs = [("apikey", api_key.as_str()), ("Authorization", auth.as_str()), ("Content-Type", "application/json")];
+        let payload = serde_json::json!({ "p_household": sync.household_id, "p_name": item }).to_string();
+        if os::web::request("POST", &format!("{url}/rest/v1/rpc/add_grocery"), &hdrs, Some(payload.as_bytes())).is_ok() {
+            hearth(&link, preferred_name);
         }
     });
 }
 
-pub fn hearth_send_msg(link: &Link, author: String, body: String) {
+pub fn hearth_send_msg(link: &Link, author: String, body: String, preferred_name: String) {
     let link = link.clone();
     thread("hearth-msg", move || {
-        let sync = load_hearth_sync();
-        let url = sync.url.trim_end_matches('/');
-        if url.is_empty() || sync.key.is_empty() || sync.household_id.is_empty() {
+        let mut sync = load_hearth_sync();
+        if !sync.is_connected() {
             return;
         }
-        let auth = format!("Bearer {}", sync.key);
-        let hdrs = [("apikey", sync.key.as_str()), ("Authorization", auth.as_str()), ("Content-Type", "application/json")];
-        let payload = serde_json::json!({ "household_id": sync.household_id, "author_label": author, "body": body }).to_string();
+        let url = sync.effective_url().to_string();
+        let api_key = sync.effective_key().to_string();
+        if !sync.display_token.is_empty() {
+            let auth = format!("Bearer {api_key}");
+            let hdrs = [("apikey", api_key.as_str()), ("Authorization", auth.as_str()), ("Content-Type", "application/json")];
+            let payload = serde_json::json!({ "p_token": sync.display_token, "p_body": body }).to_string();
+            if os::web::request("POST", &format!("{url}/rest/v1/rpc/display_post_message"), &hdrs, Some(payload.as_bytes())).is_ok() {
+                hearth(&link, preferred_name);
+            }
+            return;
+        }
+        let Ok(bearer) = hearth_bearer(&mut sync) else { return };
+        let auth = format!("Bearer {bearer}");
+        let hdrs = [("apikey", api_key.as_str()), ("Authorization", auth.as_str()), ("Content-Type", "application/json")];
+        // Ensure we have a valid `person_id` for Hearth's `enforce_message` trigger.
+        if sync.person_id.is_empty() && !sync.household_id.is_empty() {
+            if let Ok(raw) = os::web::request("GET", &format!("{url}/rest/v1/people?household_id=eq.{}&select=id,name&order=sort_order", sync.household_id), &hdrs, None) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(arr) = v.as_array() {
+                        let want = author.to_ascii_lowercase();
+                        let picked = arr.iter().find(|p| p.get("name").and_then(|x| x.as_str()).is_some_and(|n| n.to_ascii_lowercase().contains(&want))).or_else(|| arr.first());
+                        if let Some(pid) = picked.and_then(|p| p.get("id")).and_then(|x| x.as_str()) {
+                            sync.person_id = pid.to_string();
+                            let _ = save_hearth_sync(&sync);
+                        }
+                    }
+                }
+            }
+        }
+        let payload = serde_json::json!({
+            "household_id": sync.household_id,
+            "author_kind": "person",
+            "person_id": if sync.person_id.is_empty() { serde_json::Value::Null } else { serde_json::Value::String(sync.person_id.clone()) },
+            "author_label": author,
+            "body": body,
+            "addressee": "all",
+        })
+        .to_string();
         if os::web::request("POST", &format!("{url}/rest/v1/messages"), &hdrs, Some(payload.as_bytes())).is_ok() {
-            hearth(&link);
+            hearth(&link, preferred_name);
         }
     });
 }
@@ -574,9 +952,52 @@ pub fn sports_games(link: &Link, spec: String) {
     });
 }
 
-/// Scans Antigravity's local brain directories for real conversation titles, active work, and waiting states.
+/// Reads live & recent top-level Antigravity conversations from `conversation_summaries.db`
+/// (with exact titles, real `CASCADE_RUN_STATUS_RUNNING` state, and workspace names),
+/// falling back to scanning `brain/` transcripts if the SQLite database isn't present.
 fn antigravity_agents() -> Vec<Agent> {
+    if let Some(rows) = os::agents::read_antigravity(24) {
+        let brain = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(r".gemini\antigravity\brain"));
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let waiting = brain.as_ref().is_some_and(|b| antigravity_waiting(&b.join(&row.id).join(r".system_generated\logs\transcript.jsonl")));
+            let phase = if waiting {
+                soul_core::agents::Phase::Question
+            } else if row.running {
+                soul_core::agents::Phase::Working
+            } else {
+                soul_core::agents::Phase::Done
+            };
+            let title = if row.title.trim().is_empty() { "Antigravity".into() } else { row.title };
+            let project = if row.workspace.is_empty() { "Antigravity".into() } else { row.workspace };
+            out.push(Agent { id: format!("agy:{}", row.id), title, project, run: row.step_count, phase });
+        }
+        out.sort_by_key(|a| (!a.phase.waits(), a.phase != soul_core::agents::Phase::Working));
+        return out;
+    }
+    antigravity_agents_fallback()
+}
+
+fn antigravity_waiting(log: &std::path::Path) -> bool {
     use std::io::{Read, Seek, SeekFrom};
+    let Ok(meta) = std::fs::metadata(log) else { return false };
+    let Ok(mod_time) = meta.modified() else { return false };
+    let secs = std::time::SystemTime::now().duration_since(mod_time).unwrap_or_default().as_secs();
+    if secs > 600 {
+        return false;
+    }
+    let Ok(mut f) = std::fs::File::open(log) else { return false };
+    let _ = f.seek(SeekFrom::Start(meta.len().saturating_sub(8 * 1024)));
+    let mut buf = vec![];
+    if f.read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    let tail = String::from_utf8_lossy(&buf);
+    let last_line = tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+    last_line.contains("ask_question") || last_line.contains("\"RequestFeedback\":true")
+}
+
+fn antigravity_agents_fallback() -> Vec<Agent> {
     let Some(home) = std::env::var_os("USERPROFILE") else { return vec![] };
     let brain = PathBuf::from(home).join(r".gemini\antigravity\brain");
     let Ok(entries) = std::fs::read_dir(&brain) else { return vec![] };
@@ -590,7 +1011,6 @@ fn antigravity_agents() -> Vec<Agent> {
         let log = path.join(r".system_generated\logs\transcript.jsonl");
         let Ok(meta) = std::fs::metadata(&log) else { continue };
         let Ok(mut mod_time) = meta.modified() else { continue };
-        // Also check active background task logs so long commands/builds stay marked as Working.
         if let Ok(tasks) = std::fs::read_dir(path.join(r".system_generated\tasks")) {
             for t in tasks.flatten() {
                 if let Ok(tm) = t.metadata().and_then(|m| m.modified()) {
@@ -600,27 +1020,14 @@ fn antigravity_agents() -> Vec<Agent> {
                 }
             }
         }
-        let Ok(age) = now.duration_since(mod_time) else { continue };
-        let secs = age.as_secs();
+        let secs = now.duration_since(mod_time).unwrap_or_default().as_secs();
         if secs > 900 {
             continue;
         }
         let conv = e.file_name().to_string_lossy().into_owned();
         let id = format!("agy:{conv}");
         let title = antigravity_title(&path, &log).unwrap_or_else(|| "Antigravity".into());
-        // Read tail of transcript (at most 12 KB) to distinguish waiting/question vs active work vs done.
-        let mut tail = String::new();
-        if let Ok(mut f) = std::fs::File::open(&log) {
-            let len = meta.len();
-            let _ = f.seek(SeekFrom::Start(len.saturating_sub(12 * 1024)));
-            let mut buf = vec![];
-            if f.read_to_end(&mut buf).is_ok() {
-                tail = String::from_utf8_lossy(&buf).into_owned();
-            }
-        }
-        let last_line = tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
-        let waiting_q = last_line.contains("ask_question") || last_line.contains("\"RequestFeedback\":true");
-        let phase = if waiting_q && secs < 600 {
+        let phase = if antigravity_waiting(&log) {
             soul_core::agents::Phase::Question
         } else if secs <= 35 {
             soul_core::agents::Phase::Working

@@ -256,7 +256,7 @@ impl App {
         st.snippets = soul_core::snippets::SnippetBook::load(&file("snippets.toml"));
         st.totp_accounts = os::vault::load(&file("vault.bin"));
         let hsync = jobs::load_hearth_sync();
-        st.hearth_sync_ready = !hsync.url.is_empty() && !hsync.key.is_empty() && !hsync.household_id.is_empty();
+        st.hearth_sync_ready = hsync.is_connected();
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
@@ -662,10 +662,11 @@ impl App {
                 }
             }
             Tick::Hearth => {
-                let active = self.st.cfg.bar.order.contains(&Island::Hearth) || self.panel() == Some(&What::Widget(Island::Hearth));
+                let active = self.st.cfg.bar.order.contains(&Island::Hearth) || self.panel() == Some(&What::Widget(Island::Hearth)) || self.st.cfg.board.widgets.iter().any(|w| w.id == "hearth");
                 if active {
-                    jobs::hearth(&self.link);
-                    self.after(Tick::Hearth, 3 * 60_000);
+                    let pref = if self.st.cfg.general.name.is_empty() { self.st.user.clone() } else { self.st.cfg.general.name.clone() };
+                    jobs::hearth(&self.link, pref);
+                    self.after(Tick::Hearth, 45_000);
                 }
             }
             Tick::Game => {
@@ -1106,6 +1107,27 @@ impl App {
                 if self.st.hearth != h {
                     self.st.hearth = h;
                     self.dirty |= topic::AGENDA | topic::VIEW;
+                }
+            }
+            Msg::HearthConnected(res) => match res {
+                Ok(name) => {
+                    self.st.hearth_sync_ready = true;
+                    self.st.hearth_status.clear();
+                    let hs = jobs::load_hearth_sync();
+                    self.st.drafts.insert(Field::HearthHousehold, TextBox::new(&hs.household_id));
+                    self.say(&name, tr("Connected — syncing live"));
+                    self.dirty |= topic::AGENDA | topic::VIEW;
+                }
+                Err(err) => {
+                    self.st.hearth_status = err.clone();
+                    self.say("Hearth", &err);
+                    self.dirty |= topic::VIEW;
+                }
+            },
+            Msg::HearthStatus(status) => {
+                if self.st.hearth_status != status {
+                    self.st.hearth_status = status;
+                    self.dirty |= topic::VIEW;
                 }
             }
             Msg::HearthChoreRollback(idx, prev) => {
@@ -1863,6 +1885,9 @@ impl App {
                 jobs::desktops(&self.link);
                 jobs::dev_ports(&self.link);
                 jobs::refresh_startup(&self.link);
+                if self.st.cfg.board.widgets.iter().any(|w| w.id == "hearth") {
+                    self.after(Tick::Hearth, 0);
+                }
                 if self.st.board_gallery {
                     self.set_field(Some(Field::BoardSearch));
                 }
@@ -1897,6 +1922,10 @@ impl App {
                 let c = &self.st.cfg;
                 let hs = jobs::load_hearth_sync();
                 let aq = c.alerts.auto_quiet.join(", ");
+                let h_url = if hs.url.is_empty() { jobs::DEFAULT_HEARTH_URL.to_string() } else { hs.url.clone() };
+                let h_key = if hs.key.is_empty() { jobs::DEFAULT_HEARTH_KEY.to_string() } else { hs.key.clone() };
+                let h_app = if hs.app_url.is_empty() { jobs::DEFAULT_HEARTH_APP_URL.to_string() } else { hs.app_url.clone() };
+                let empty = String::new();
                 for (f, t) in [
                     (Field::Name, &c.general.name),
                     (Field::Font, &c.look.font),
@@ -1905,14 +1934,15 @@ impl App {
                     (Field::NflTeam, &c.feeds.nfl_team),
                     (Field::SportsTeams, &c.feeds.sports_teams),
                     (Field::AutoQuiet, &aq),
-                    (Field::HearthUrl, &hs.url),
-                    (Field::HearthKey, &hs.key),
+                    (Field::HearthPasscode, &empty),
+                    (Field::HearthUrl, &h_url),
+                    (Field::HearthKey, &h_key),
                     (Field::HearthHousehold, &hs.household_id),
-                    (Field::HearthAppUrl, &hs.app_url),
+                    (Field::HearthAppUrl, &h_app),
                 ] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
-                self.st.hearth_sync_ready = !hs.url.is_empty() && !hs.key.is_empty() && !hs.household_id.is_empty();
+                self.st.hearth_sync_ready = hs.is_connected();
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();
                 if *page == Page::Diagnostics {
@@ -2147,7 +2177,7 @@ impl App {
         self.dirty |= topic::APPS | topic::PILL | topic::VIEW;
         let (Some(was), Some(now)) = (was, &self.st.agents) else { return };
         let mut news = soul_core::agents::news(&was, now);
-        news.retain(|a| a.phase.wanted(self.st.cfg.alerts.agents));
+        news.retain(|a| a.phase.wanted(self.st.cfg.alerts.agents) || (self.st.cfg.alerts.antigravity && a.id.starts_with("agy:") && a.phase.wanted(Agents::All)));
         let Some(a) = news.into_iter().max_by_key(|a| (a.phase.waits(), a.phase == Phase::Failed)).cloned() else { return };
         let is_agy = a.id.starts_with("agy:");
         let app = if is_agy { self.st.antigravity().map_or(String::new(), |a| a.id.clone()) } else { self.st.t3().map_or(String::new(), |a| a.id.clone()) };

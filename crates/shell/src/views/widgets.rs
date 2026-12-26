@@ -763,10 +763,18 @@ fn hearth(ui: &mut Ui, mut a: Rect) {
     let mut head = a.cut_top(30.0);
     a.cut_top(8.0);
     ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Feeds)));
-    if !h.url.is_empty() {
+    if !st.hearth_sync_ready {
+        head.cut_right(4.0);
+        let cw = ui.p.measure(tr("Connect"), 12.0, 600) + 22.0;
+        ui.button(head.cut_right(cw).center(cw, 26.0), None, tr("Connect"), Kind::Primary, Act::Open(What::Settings(Page::Feeds)));
+    } else if !h.url.is_empty() {
         head.cut_right(4.0);
         let bw = ui.p.measure(tr("Open"), 12.0, 600) + 22.0;
         ui.button(head.cut_right(bw).center(bw, 26.0), None, tr("Open"), Kind::Quiet, Act::Url(h.url.clone()));
+    }
+    if st.hearth_sync_ready && st.hearth_status.is_empty() {
+        let dot = head.cut_left(14.0);
+        ui.p.circle(dot.x + 5.0, dot.cy(), 3.6, c.good);
     }
     ui.text(heading, head, 15.0, 600, c.text);
     ui.out.body = Some((a, hearth_body_height(st)));

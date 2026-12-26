@@ -177,7 +177,8 @@ impl App {
                     if let Some(h) = &mut self.st.hearth {
                         h.groceries_left = h.groceries_left.saturating_add(1);
                     }
-                    jobs::hearth_add_grocery(&self.link, item.clone());
+                    let pref = if self.st.cfg.general.name.is_empty() { self.st.user.clone() } else { self.st.cfg.general.name.clone() };
+                    jobs::hearth_add_grocery(&self.link, item.clone(), pref);
                     self.say("Hearth", &format!("{}: {item}", tr("Added to groceries")));
                     self.dirty |= topic::AGENDA | topic::VIEW;
                 }
@@ -190,20 +191,32 @@ impl App {
                         h.messages.insert(0, soul_core::feeds::HearthMsg { id: String::new(), author: author.clone(), body: body.clone() });
                         h.messages.truncate(5);
                     }
-                    jobs::hearth_send_msg(&self.link, author, body);
+                    let pref = if self.st.cfg.general.name.is_empty() { self.st.user.clone() } else { self.st.cfg.general.name.clone() };
+                    jobs::hearth_send_msg(&self.link, author, body, pref);
                     self.dirty |= topic::AGENDA | topic::VIEW;
                 }
             }
+            Act::HearthConnect => {
+                let passcode = self.st.draft(Field::HearthPasscode).trim().to_string();
+                self.st.drafts.insert(Field::HearthPasscode, TextBox::default());
+                let url = self.st.draft(Field::HearthUrl).trim().to_string();
+                let key = self.st.draft(Field::HearthKey).trim().to_string();
+                let app_url = self.st.draft(Field::HearthAppUrl).trim().to_string();
+                let pref = if self.st.cfg.general.name.is_empty() { self.st.user.clone() } else { self.st.cfg.general.name.clone() };
+                self.st.hearth_status = tr("Connecting…").into();
+                jobs::hearth_connect_passcode(&self.link, url, key, app_url, passcode, pref);
+                self.dirty |= topic::VIEW;
+            }
             Act::HearthSaveSync => {
-                let sync = jobs::HearthSync {
-                    url: self.st.draft(Field::HearthUrl).trim().to_string(),
-                    key: self.st.draft(Field::HearthKey).trim().to_string(),
-                    household_id: self.st.draft(Field::HearthHousehold).trim().to_string(),
-                    app_url: self.st.draft(Field::HearthAppUrl).trim().to_string(),
-                };
+                let mut sync = jobs::load_hearth_sync();
+                sync.url = self.st.draft(Field::HearthUrl).trim().to_string();
+                sync.key = self.st.draft(Field::HearthKey).trim().to_string();
+                sync.household_id = self.st.draft(Field::HearthHousehold).trim().to_string();
+                sync.app_url = self.st.draft(Field::HearthAppUrl).trim().to_string();
                 match jobs::save_hearth_sync(&sync) {
                     Ok(()) => {
-                        self.st.hearth_sync_ready = !sync.url.is_empty() && !sync.key.is_empty() && !sync.household_id.is_empty();
+                        self.st.hearth_sync_ready = sync.is_connected();
+                        self.st.hearth_status.clear();
                         self.say("Hearth", tr("Saved — syncing now"));
                         self.later(Tick::Hearth, 0);
                     }
@@ -308,9 +321,33 @@ impl App {
                     self.dirty |= topic::NOTES;
                 }
                 if id.starts_with("agy:") {
-                    if let Some(hwnd) = self.st.wins.iter().find(|w| w.exe.to_ascii_lowercase().contains("antigravity") || w.title.to_ascii_lowercase().contains("antigravity")).map(|w| w.hwnd) {
+                    let conv_title = self.st.agents.iter().flatten().find(|a| a.id == id).map(|a| a.title.clone()).unwrap_or_default();
+                    let agy_wins: Vec<_> = self.st.wins.iter().filter(|w| w.exe.to_ascii_lowercase().contains("antigravity")).collect();
+                    let exact = agy_wins.iter().find(|w| soul_platform::agents::window_matches_conversation(&w.title, &conv_title)).map(|w| w.hwnd);
+                    let first = agy_wins.first().map(|w| w.hwnd);
+                    if let Some(hwnd) = exact {
                         self.close(false);
                         wins::activate(hwnd);
+                    } else if let Some(hwnd) = first {
+                        self.close(false);
+                        wins::activate(hwnd);
+                        if !conv_title.is_empty() && !conv_title.eq_ignore_ascii_case("Antigravity") {
+                            util::thread("agy-jump", move || {
+                                for _ in 0..20 {
+                                    std::thread::sleep(Duration::from_millis(25));
+                                    if wins::foreground() == hwnd && !soul_platform::keys::busy() {
+                                        break;
+                                    }
+                                }
+                                if wins::foreground() == hwnd {
+                                    soul_platform::keys::send_ctrl_k();
+                                    std::thread::sleep(Duration::from_millis(160));
+                                    soul_platform::keys::type_text(&conv_title);
+                                    std::thread::sleep(Duration::from_millis(260));
+                                    soul_platform::keys::send_enter();
+                                }
+                            });
+                        }
                     } else if let Some(app_id) =
                         self.st.apps.iter().find(|a| a.name.to_ascii_lowercase().contains("antigravity") || a.target.to_ascii_lowercase().contains("antigravity")).map(|a| a.id.clone())
                     {
@@ -1199,6 +1236,12 @@ impl App {
                     } else {
                         self.say(tr("Only addresses that start with https:// work"), "");
                     }
+                }
+            }
+            Field::HearthPasscode => {
+                if !text.is_empty() {
+                    self.set_field(None);
+                    self.act(Act::HearthConnect, self.keyboard());
                 }
             }
             Field::HearthUrl | Field::HearthKey | Field::HearthHousehold | Field::HearthAppUrl => {

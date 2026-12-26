@@ -335,6 +335,28 @@ pub(crate) fn send_combo(mods: &[VIRTUAL_KEY], key: VIRTUAL_KEY) {
 pub fn paste() {
     send_combo(&[VK_CONTROL], VK_V);
 }
+/// Press Ctrl+K (used by Antigravity's Conversations command palette).
+pub fn send_ctrl_k() {
+    send_combo(&[VK_CONTROL], VK_K);
+}
+/// Press Enter.
+pub fn send_enter() {
+    send_combo(&[], VK_RETURN);
+}
+/// Type Unicode text directly into the focused window without touching the clipboard.
+pub fn type_text(text: &str) {
+    let mut seq = Vec::with_capacity(text.len() * 2);
+    for code in text.encode_utf16() {
+        for flags in [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP] {
+            seq.push(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: code, dwFlags: flags, dwExtraInfo: OURS, ..Default::default() } } });
+        }
+    }
+    if !seq.is_empty() {
+        unsafe {
+            SendInput(&seq, size_of::<INPUT>() as i32);
+        }
+    }
+}
 /// Is something held down that would turn Ctrl+V into something else, or Enter, which would repeat?
 pub fn busy() -> bool {
     [VK_LWIN, VK_RWIN, VK_SHIFT, VK_CONTROL, VK_MENU, VK_RETURN, VK_V].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)

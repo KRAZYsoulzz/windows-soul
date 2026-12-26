@@ -59,20 +59,27 @@ pub fn request(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&
         WinHttpReceiveResponse(r.0, std::ptr::null_mut())?;
         let (mut code, mut n) = (0u32, 4u32);
         WinHttpQueryHeaders(r.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, None, Some(&mut code as *mut _ as _), &mut n, std::ptr::null_mut())?;
-        if !(200..300).contains(&code) {
-            return Err(Error::new(status(code), format!("HTTP {code}")));
-        }
         let mut out = vec![];
         let mut b = [0u8; 16384];
+        let max_len = if (200..300).contains(&code) { LIMIT } else { 4096 };
         loop {
             let mut n = 0;
             WinHttpReadData(r.0, b.as_mut_ptr() as _, b.len() as u32, &mut n)?;
-            if n == 0 || out.len() > LIMIT {
+            if n == 0 || out.len() > max_len {
                 break;
             }
             out.extend_from_slice(&b[..n as usize]);
         }
-        Ok(String::from_utf8_lossy(&out).into_owned())
+        let body_str = String::from_utf8_lossy(&out).into_owned();
+        if !(200..300).contains(&code) {
+            let detail = serde_json::from_str::<serde_json::Value>(&body_str)
+                .ok()
+                .and_then(|v| v.get("message").or_else(|| v.get("msg")).or_else(|| v.get("error_description")).and_then(|x| x.as_str()).map(String::from))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("HTTP {code}"));
+            return Err(Error::new(status(code), detail));
+        }
+        Ok(body_str)
     }
 }
 /// The server has answered that there is no such thing.

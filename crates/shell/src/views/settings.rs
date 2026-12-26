@@ -573,16 +573,20 @@ fn rows(l: &mut List, p: Page) {
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
             l.field(tr("Game day teams"), tr("Comma-separated: nfl:DAL, nba:DAL, mlb:TEX, nhl:DAL"), Field::SportsTeams, "nfl:DAL");
             l.section("Hearth");
+            l.field(tr("Household passcode"), tr("Enter your Hearth passcode and press Connect (encrypted locally with DPAPI)"), Field::HearthPasscode, tr("Enter Hearth passcode…"));
+            let h_status = if !st.hearth_status.is_empty() {
+                st.hearth_status.as_str()
+            } else if st.hearth_sync_ready {
+                tr("Connected — syncing live every 45s")
+            } else {
+                tr("Enter your passcode above to connect live")
+            };
+            l.button(tr("Hearth live sync"), h_status, tr("Connect"), Act::HearthConnect);
             l.field(tr("Hearth Supabase URL"), tr("Project REST URL for live household sync"), Field::HearthUrl, "https://….supabase.co");
-            l.field(tr("Hearth API key"), tr("Anon or household key (stored locally only)"), Field::HearthKey, "eyJ…");
-            l.field(tr("Household ID"), tr("Your Hearth household UUID"), Field::HearthHousehold, "xxxxxxxx-xxxx-…");
+            l.field(tr("Hearth API key"), tr("Publishable or anon key (stored locally only)"), Field::HearthKey, "sb_publishable_…");
+            l.field(tr("Household ID"), tr("Filled automatically when you connect with passcode"), Field::HearthHousehold, "xxxxxxxx-xxxx-…");
             l.field(tr("Hearth web URL"), tr("Optional link for the Open button"), Field::HearthAppUrl, "https://…");
-            l.button(
-                tr("Hearth connection"),
-                if st.hearth_sync_ready { tr("Connected — saves locally in hearth-sync.json") } else { tr("Save credentials to start syncing Hearth") },
-                tr("Save"),
-                Act::HearthSaveSync,
-            );
+            l.button(tr("Custom Hearth settings"), tr("Save custom server URL or household ID"), tr("Save"), Act::HearthSaveSync);
         }
         Page::Privacy => {
             l.section(tr("What stays here"));
