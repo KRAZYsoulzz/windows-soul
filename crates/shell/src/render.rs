@@ -39,6 +39,15 @@ pub fn run(args: &[String]) -> Result<()> {
         let gfx = Gfx::new()?;
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
+        if let Some(gc) = val("glow") {
+            st.cfg.look.glow = true;
+            if gc != "auto" {
+                st.cfg.look.glow_color = gc.to_string();
+            }
+            if let Some(gs) = val("glow_strength").and_then(|s| s.parse::<f32>().ok()) {
+                st.cfg.look.glow_strength = gs.clamp(0.15, 1.0);
+            }
+        }
         let name = args.first().map_or("bar", |s| s.as_str());
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
@@ -370,8 +379,23 @@ fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
         let g = i as f32 * 1.6;
         p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.007 }));
     }
+    if st.cfg.look.glow {
+        let gcol = Color::parse(&st.cfg.look.glow_color).unwrap_or(st.pal.accent);
+        let gs = st.cfg.look.glow_strength.clamp(0.15, 1.0);
+        for i in (1..=18).rev() {
+            let g = i as f32 * 1.9;
+            let falloff = (1.0 - i as f32 / 19.0).powi(2);
+            p.fill(rect(r.x - g, r.y - g, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, gcol.alpha(0.055 * gs * falloff + 0.008 * gs));
+        }
+    }
     p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
-    p.stroke(r, radius, 1.0, st.pal.rim);
+    let rim = if st.cfg.look.glow {
+        let gcol = Color::parse(&st.cfg.look.glow_color).unwrap_or(st.pal.accent);
+        st.pal.rim.mix(gcol.alpha(st.pal.rim.a.max(0.45)), 0.55)
+    } else {
+        st.pal.rim
+    };
+    p.stroke(r, radius, 1.0, rim);
 }
 
 /// One view the way the compositor would show it.

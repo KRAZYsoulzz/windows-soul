@@ -41,13 +41,16 @@ pub struct GlassStyle {
     pub backdrop: Backdrop,
     pub shadow: CompositionNineGridBrush,
     pub shadow_reach: f32,
+    /// Optional custom-coloured ambient backglow halo behind glass surfaces.
+    pub glow: Option<(CompositionNineGridBrush, f32, Color)>,
+    _glow_layer: Option<crate::gfx::Layer>,
     /// Subtle studio micro-grain surface shared across all glass on this screen (zero per-frame cost).
     pub grain: CompositionSurfaceBrush,
     _grain_layer: crate::gfx::Layer,
 }
 
 impl GlassStyle {
-    pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32) -> Result<GlassStyle> {
+    pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32, backglow: Option<(Color, f32)>) -> Result<GlassStyle> {
         let (reach, corner) = ((34.0 * scale).round(), (22.0 * scale).round());
         let inset = reach + corner;
         let n = (inset * 2.0) as u32 + 2;
@@ -59,6 +62,23 @@ impl GlassStyle {
         nine.SetInsets(inset)?;
         nine.SetSource(layer.brush())?;
 
+        // Optional ambient coloured backglow (baked once into a 9-grid GPU brush; zero per-frame CPU).
+        let (glow, glow_layer) = if let Some((col, g_str)) = backglow {
+            let greach = (44.0 * scale).round();
+            let ginset = greach + corner;
+            let gn = (ginset * 2.0) as u32 + 2;
+            let gpx = glow_pixels(gn, greach, corner, col, g_str);
+            let gl = gfx.layer()?;
+            gl.paint(gn as f32, gn as f32, 1.0, |p| p.raw(gn, gn, &gpx))?;
+            gl.stretch()?;
+            let gnine = gfx.compositor.CreateNineGridBrush()?;
+            gnine.SetInsets(ginset)?;
+            gnine.SetSource(gl.brush())?;
+            (Some((gnine, greach, col)), Some(gl))
+        } else {
+            (None, None)
+        };
+
         // Deterministic fine monochrome optical grain (160x160) eliminates dark-glass banding.
         const GN: u32 = 160;
         let gpx = grain_pixels(GN);
@@ -66,7 +86,7 @@ impl GlassStyle {
         grain_layer.paint(GN as f32, GN as f32, 1.0, |p| p.raw(GN, GN, &gpx))?;
         let grain = grain_layer.brush().clone();
         grain.SetStretch(CompositionStretch::UniformToFill)?;
-        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach, grain, _grain_layer: grain_layer })
+        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach, glow, _glow_layer: glow_layer, grain, _grain_layer: grain_layer })
     }
 }
 
@@ -81,6 +101,29 @@ fn grain_pixels(n: u32) -> Vec<u8> {
         // Premultiplied subtle neutral speckle (alpha = v, white/grey tone).
         let a = (v as u16 * 180 / 255) as u8;
         out.extend_from_slice(&[a, a, a, a]);
+    }
+    out
+}
+
+fn glow_pixels(n: u32, reach: f32, corner: f32, col: Color, strength: f32) -> Vec<u8> {
+    let half = n as f32 / 2.0;
+    let edge = half - reach;
+    let mut out = Vec::with_capacity((n * n * 4) as usize);
+    for y in 0..n {
+        for x in 0..n {
+            let (px, py) = ((x as f32 + 0.5 - half).abs(), (y as f32 + 0.5 - half).abs());
+            let (qx, qy) = (px - edge + corner, py - edge + corner);
+            let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - corner;
+            // Atmospheric outer halo + tight vibrant edge bloom, premultiplied BGRA.
+            let wide = (1.0 - (d / reach).clamp(0.0, 1.0)).powi(3) * 0.58;
+            let tight = (1.0 - (d / (reach * 0.34)).clamp(0.0, 1.0)).powi(2) * 0.42;
+            let a = ((wide + tight) * strength.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            let b = (col.b.clamp(0.0, 1.0) * a * 255.0).round() as u8;
+            let g = (col.g.clamp(0.0, 1.0) * a * 255.0).round() as u8;
+            let r = (col.r.clamp(0.0, 1.0) * a * 255.0).round() as u8;
+            let au = (a * 255.0).round() as u8;
+            out.extend_from_slice(&[b, g, r, au]);
+        }
     }
     out
 }
@@ -121,6 +164,7 @@ pub struct Glass {
     sheen: SpriteVisual,
     grain: SpriteVisual,
     shadow: SpriteVisual,
+    glow: SpriteVisual,
     rim: ShapeVisual,
     /// Clipped to the shape; its origin is the overlay's origin.
     pub content: ContainerVisual,
@@ -163,6 +207,8 @@ impl Glass {
 
         let root = c.CreateContainerVisual()?;
         let shadow = c.CreateSpriteVisual()?;
+        let glow = c.CreateSpriteVisual()?;
+        glow.SetIsVisible(false)?;
         let body = c.CreateContainerVisual()?;
         body.SetSize(Vector2 { X: overlay.0, Y: overlay.1 })?;
         body.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)?;
@@ -188,6 +234,7 @@ impl Glass {
 
         let kids = root.Children()?;
         kids.InsertAtTop(&shadow)?;
+        kids.InsertAtTop(&glow)?;
         kids.InsertAtTop(&body)?;
         kids.InsertAtTop(&rim)?;
         kids.InsertAtTop(&above)?;
@@ -201,6 +248,7 @@ impl Glass {
             sheen,
             grain,
             shadow,
+            glow,
             rim,
             content,
             above,
@@ -286,13 +334,26 @@ impl Glass {
         self.grain.SetOpacity(p.grain)?;
         self.grain.SetIsVisible(p.grain > 0.001)?;
 
+        let rim_top = match &s.glow {
+            Some((_, _, gcol)) => p.rim.mix(gcol.alpha(p.rim.a.max(0.45)), 0.55),
+            None => p.rim,
+        };
         let rim = c.CreateLinearGradientBrush()?;
         rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim))?)?;
-        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.35, ui_color(p.rim.alpha(p.rim.a * 0.45)))?)?;
-        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.22)))?)?;
+        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(rim_top))?)?;
+        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.35, ui_color(rim_top.alpha(rim_top.a * 0.48)))?)?;
+        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(rim_top.alpha(rim_top.a * 0.28)))?)?;
         self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeBrush(&rim)?;
+
+        if let Some((gbrush, gr, _)) = &s.glow {
+            self.glow.SetBrush(gbrush)?;
+            self.glow.SetIsVisible(true)?;
+            self.glow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {gr}, g.py - g.h * g.ay - {gr}, 0)")))?)?;
+            self.glow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", gr * 2.0, gr * 2.0)))?)?;
+        } else {
+            self.glow.SetIsVisible(false)?;
+        }
 
         self.shadow.SetBrush(&s.shadow)?;
         let r = s.shadow_reach;
@@ -531,4 +592,23 @@ pub fn scale(v: &impl Interface, from: Option<f32>, to: f32, on: Option<Spring>,
 /// Quick start, long soft landing.
 pub fn ease(c: &Compositor) -> Result<CubicBezierEasingFunction> {
     c.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1.0 }, Vector2 { X: 0.3, Y: 1.0 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn glow_pixels_are_valid_premultiplied_bgra() {
+        let px = glow_pixels(64, 20.0, 8.0, soul_shapes::color::rgb(0xff55aa), 0.75);
+        assert_eq!(px.len(), 64 * 64 * 4);
+        let mut max_alpha = 0u8;
+        for c in px.as_chunks::<4>().0 {
+            let (b, g, r, a) = (c[0], c[1], c[2], c[3]);
+            assert!(b <= a && g <= a && r <= a, "invalid premultiplied pixel {c:?}");
+            max_alpha = max_alpha.max(a);
+        }
+        assert!(max_alpha > 100, "glow should be visible inside the halo");
+        // Corners outside reach fade to zero.
+        assert_eq!(px[3], 0);
+    }
 }

@@ -1747,6 +1747,7 @@ impl App {
                 for (f, t) in [
                     (Field::Name, &c.general.name),
                     (Field::Font, &c.look.font),
+                    (Field::GlowColor, &c.look.glow_color),
                     (Field::Github, &c.feeds.github),
                     (Field::NflTeam, &c.feeds.nfl_team),
                     (Field::SportsTeams, &c.feeds.sports_teams),
@@ -2108,7 +2109,11 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide)
+            let b = &c.board;
+            (
+                [g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, b.win_w, b.win_n, b.win_x, b.snap_keys, b.mic_key, b.picker_key, c.bar.reserve_space],
+                c.bar.hide,
+            )
         };
         if g(&was) != g(&now) {
             self.take_over();

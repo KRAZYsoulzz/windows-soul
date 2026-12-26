@@ -218,6 +218,12 @@ pub struct Look {
     pub tint: f32,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
+    /// Ambient coloured backglow behind every floating island and panel.
+    pub glow: bool,
+    /// Custom `#rrggbb` backglow colour; empty follows the active accent colour.
+    pub glow_color: String,
+    /// Backglow intensity (0.15 – 1.0).
+    pub glow_strength: f32,
     pub font: String,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
@@ -364,6 +370,9 @@ impl Default for Look {
             material: Material::Adaptive,
             tint: 0.62,
             accent: String::new(),
+            glow: false,
+            glow_color: String::new(),
+            glow_strength: 0.55,
             font: String::new(),
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
@@ -543,6 +552,13 @@ impl Config {
         if !self.look.accent.is_empty() && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
+        self.look.glow_strength = if self.look.glow_strength.is_finite() { self.look.glow_strength.clamp(0.15, 1.0) } else { 0.55 };
+        if !self.look.glow_color.is_empty() {
+            match Color::parse(&self.look.glow_color) {
+                Some(col) => self.look.glow_color = col.hex(),
+                None => self.look.glow_color.clear(),
+            }
+        }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
         if self.quick.tiles.is_empty() {
@@ -574,6 +590,9 @@ mod tests {
         c.bar.pins = Some(vec!["a".into()]);
         c.look.material = Material::Obsidian;
         c.look.wave_style = WaveStyle::Pulse;
+        c.look.glow = true;
+        c.look.glow_color = "#ff55aa".into();
+        c.look.glow_strength = 0.72;
         c.bar.scale = 1.15;
         c.quick.profile = Profile::Gaming;
         c.alerts.auto_quiet = vec!["zoom".into(), "obs64".into()];

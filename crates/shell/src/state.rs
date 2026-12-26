@@ -139,6 +139,8 @@ pub enum Field {
     Scratchpad,
     /// Comma-separated executables that automatically silence toasts while focused.
     AutoQuiet,
+    /// Custom `#rrggbb` hex colour for glass backglow.
+    GlowColor,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -150,6 +152,7 @@ pub enum Slide {
     App(String),
     Seek,
     Tint,
+    GlowStrength,
     BarScale,
 }
 

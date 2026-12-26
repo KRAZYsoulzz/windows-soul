@@ -560,6 +560,7 @@ impl App {
                 }
             }
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
+            Slide::GlowStrength => self.set(|c| c.look.glow_strength = (0.15 + 0.85 * v).clamp(0.15, 1.0)),
             Slide::BarScale => self.set(|c| c.bar.scale = (0.70 + 0.65 * v).clamp(0.70, 1.35)),
         }
     }

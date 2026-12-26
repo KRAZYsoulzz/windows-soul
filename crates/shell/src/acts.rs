@@ -1086,7 +1086,7 @@ impl App {
                     self.act(Act::NoteAdd(text), self.keyboard());
                 }
             }
-            Field::Name | Field::Font | Field::Github | Field::NflTeam | Field::SportsTeams | Field::AutoQuiet => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::NflTeam | Field::SportsTeams | Field::AutoQuiet | Field::GlowColor => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -1109,6 +1109,19 @@ impl App {
             Field::AutoQuiet => {
                 let list: Vec<String> = t.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
                 self.set(|c| c.alerts.auto_quiet = list);
+            }
+            Field::GlowColor => {
+                if t.is_empty() {
+                    self.set(|c| c.look.glow_color.clear());
+                } else if let Some(col) = soul_core::color::Color::parse(&t) {
+                    let hex = col.hex();
+                    self.set(|c| {
+                        c.look.glow = true;
+                        c.look.glow_color = hex.clone();
+                    });
+                } else {
+                    self.say(tr("Invalid hex colour"), tr("Use #rrggbb (e.g. #ff55aa)"));
+                }
             }
             _ => {}
         }

@@ -217,6 +217,7 @@ fn rows(l: &mut List, p: Page) {
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
             }
             accent(l);
+            backglow(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
@@ -628,6 +629,42 @@ fn material_picker(l: &mut List) {
             let m = *m;
             l.ui.spot(cell, name, 9.0, Act::Set(Rc::new(move |cfg| cfg.look.material = m))).role = Role::Radio(on);
         }
+    }
+}
+
+fn backglow(l: &mut List) {
+    let st = l.ui.st;
+    let cfg = &st.cfg.look;
+    l.toggle(tr("Glass backglow"), tr("Soft coloured ambient halo behind every island and panel"), cfg.glow, |c| c.look.glow ^= true);
+    if !cfg.glow {
+        return;
+    }
+    let cur = cfg.glow_color.clone();
+    if let Some(q) = l.row(tr("Backglow colour"), tr("Automatic follows the active accent"), 290.0) {
+        let c = l.ui.c;
+        let choices = ["", "#7aa2f7", "#a78bfa", "#f472b6", "#fb7185", "#f6c46e", "#fb923c", "#4ade80", "#2dd4bf"];
+        let mut x = q.right();
+        for hex in choices.iter().rev() {
+            let r = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
+            x -= 31.0;
+            let col = soul_core::color::Color::parse(hex).unwrap_or(st.pal.accent);
+            l.ui.p.circle(r.cx(), r.cy(), 10.0, col);
+            if hex.is_empty() {
+                l.ui.center("A", r, 11.0, 600, soul_core::color::rgb(0x101014));
+            }
+            if *hex == cur {
+                l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
+            }
+            let v = hex.to_string();
+            let name = if hex.is_empty() { tr("Automatic") } else { hex };
+            l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| c.look.glow_color = v.clone()))).role = Role::Radio(*hex == cur);
+        }
+    }
+    l.field(tr("Custom backglow hex"), tr("Any #rrggbb colour; empty follows accent"), Field::GlowColor, "#ff55aa");
+    let pct = format!("{}%", (cfg.glow_strength * 100.0).round() as u32);
+    if let Some(q) = l.row(tr("Backglow intensity"), &pct, 230.0) {
+        let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+        l.ui.slider(r, (cfg.glow_strength - 0.15) / 0.85, None, tr("Backglow intensity"), Slide::GlowStrength);
     }
 }
 

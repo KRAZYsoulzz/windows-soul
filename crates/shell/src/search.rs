@@ -232,7 +232,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known + freq));
         }
     }
-    let commands: [(&'static str, char, Act); 34] = [
+    let commands: [(&'static str, char, Act); 35] = [
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Diagnostics", g::SPEED, Act::Open(What::Settings(Page::Diagnostics))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
@@ -264,6 +264,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Task Manager", g::SPEED, Act::Url("taskmgr.exe".into())),
         ("Weather", g::SUN, Act::Open(What::Weather)),
         ("Do not disturb", g::BELL, Act::Set(std::rc::Rc::new(|c| c.alerts.do_not_disturb ^= true))),
+        ("Glass backglow", g::BRUSH, Act::Set(std::rc::Rc::new(|c| c.look.glow ^= true))),
         ("Mute microphone", g::MIC, Act::MicMute),
         ("Hearth", g::HOME, Act::Open(What::Widget(soul_core::config::Island::Hearth))),
         ("AI Agents", g::BOLT, Act::Open(What::Agents)),
