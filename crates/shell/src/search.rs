@@ -183,7 +183,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known + freq));
         }
     }
-    let commands: [(&'static str, char, Act); 17] = [
+    let commands: [(&'static str, char, Act); 23] = [
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
@@ -192,6 +192,12 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Sign out", g::SIGN_OUT, Act::Session(Session::SignOut)),
         ("Focus", g::FOCUS, Act::Focus),
         ("Quick settings", g::SETTINGS, Act::Open(What::Quick(Quick::Main))),
+        ("Display & HDR", g::MONITOR, Act::Open(What::Quick(Quick::Display))),
+        ("Night light", g::NIGHT, Act::ToggleNightLight),
+        ("Keep awake", g::COFFEE, Act::KeepAwake(if st.keep_awake.is_some() { None } else { Some(60) })),
+        ("Empty Recycle Bin", g::DELETE, Act::EmptyRecycleBin),
+        ("Widgets", g::BOARD, Act::Open(What::Board)),
+        ("New desktop", g::APPS, Act::DesktopNew),
         ("Screenshot", g::PICTURE, Act::Url("ms-screenclip:".into())),
         ("Clipboard", g::STASH, Act::Open(What::Clips)),
         ("Colour picker", g::PICKER, Act::ColorPicker),

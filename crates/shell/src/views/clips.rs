@@ -279,9 +279,37 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
     match &i.kind {
         StashKind::Text(t) => match i.color() {
             Some(col) => {
-                ui.p.fill(a, 12.0, col);
+                let mut ca = a;
+                let info_h = if st.vault.colors.colors.is_empty() { 54.0 } else { 88.0 };
+                let mut info = ca.cut_bottom(info_h);
+                ca.cut_bottom(8.0);
+                ui.p.fill(ca, 12.0, col);
                 let ink = if col.luminance() > 0.4 { soul_core::color::Color::BLACK } else { soul_core::color::Color::WHITE };
-                ui.center(t.trim(), a, 22.0, 600, ink);
+                ui.center(t.trim(), ca, 22.0, 600, ink);
+                let on_white = col.contrast(soul_core::color::Color::WHITE);
+                let on_dark = col.contrast(soul_core::color::rgb(0x111116));
+                let grade = |r: f32| if r >= 7.0 { "AAA" } else if r >= 4.5 { "AA" } else if r >= 3.0 { "AA+" } else { "Low" };
+                let row = info.cut_top(26.0).columns(2, 6.0);
+                for (r, label, ratio) in [(row[0], "White", on_white), (row[1], "Dark", on_dark)] {
+                    ui.p.fill(r, 8.0, c.track);
+                    ui.center(&format!("{label} {ratio:.1}:1 {}", grade(ratio)), r, 11.0, 600, if ratio >= 4.5 { c.good } else { c.dim });
+                }
+                let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                let rgb_txt = format!("rgb({}, {}, {})", q(col.r), q(col.g), q(col.b));
+                ui.center(&rgb_txt, info.cut_top(22.0), 11.5, 400, c.dim);
+                if !st.vault.colors.colors.is_empty() {
+                    info.cut_top(4.0);
+                    let mut sw = info.cut_top(24.0);
+                    for hex in st.vault.colors.colors.iter().take(8) {
+                        if let Some(sc) = soul_core::color::Color::parse(hex) {
+                            let dot = sw.cut_left(24.0).center(20.0, 20.0);
+                            ui.p.fill(dot, 6.0, sc);
+                            ui.p.stroke(dot, 6.0, 1.0, c.line);
+                            ui.spot(dot, hex, 6.0, Act::Copy(hex.clone())).tip = Some(hex.clone());
+                            sw.cut_left(4.0);
+                        }
+                    }
+                }
             }
             None if i.link().is_some() => {
                 let (t, w) = (t.trim(), a.w - 24.0);
@@ -370,9 +398,11 @@ pub fn shot(ui: &mut Ui) {
         (g::DELETE, tr("Delete"), Act::StashDelete(i.id)),
         (keep.0, keep.1, Act::StashPin(i.id)),
         (g::FOLDER, tr("Show in folder"), Act::Reveal(p.into())),
+        (g::LINK, tr("Copy the path"), Act::Copy(p.into())),
+        (g::COPY, tr("Copy image"), Act::CopyImage(p.into())),
         (g::EDIT, tr("Draw on it"), Act::Edit(p.into())),
     ] {
-        ui.icon_button(foot.cut_right(36.0).center(34.0, 34.0), glyph, label, act);
+        ui.icon_button(foot.cut_right(34.0).center(32.0, 32.0), glyph, label, act).tip = Some(label.into());
     }
     foot.cut_left(8.0);
     foot.cut_right(4.0);

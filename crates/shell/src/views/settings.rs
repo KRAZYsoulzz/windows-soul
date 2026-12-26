@@ -222,6 +222,16 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
             l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
+            l.pick(
+                tr("Visualizer style"),
+                tr("Live audio bars on the media pill"),
+                picks!(cfg.look.wave_style, look.wave_style;
+                    tr("Bars") => WaveStyle::Bars,
+                    tr("Wave") => WaveStyle::Wave,
+                    tr("Pulse") => WaveStyle::Pulse,
+                    tr("Minimal") => WaveStyle::Minimal
+                ),
+            );
             l.toggle(tr("Pill progress hairline"), tr("Subtle progress line along the pill for media and timers"), cfg.look.pill_progress, |c| c.look.pill_progress ^= true);
             if !st.look.animations {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
@@ -338,6 +348,12 @@ fn rows(l: &mut List, p: Page) {
                 cfg.general.clips_key,
                 |c| c.general.clips_key ^= true,
             );
+            l.toggle("Win+W", tr("Open the Glass Widgets Board and 42-widget gallery"), cfg.board.win_w, |c| c.board.win_w ^= true);
+            l.toggle("Win+N", tr("Open Notifications directly"), cfg.board.win_n, |c| c.board.win_n ^= true);
+            l.toggle("Win+X", tr("Open the Power User menu"), cfg.board.win_x, |c| c.board.win_x ^= true);
+            l.toggle("Win+Alt+Arrows", tr("Snap, center, pin on top and move windows across screens"), cfg.board.snap_keys, |c| c.board.snap_keys ^= true);
+            l.toggle("Win+Shift+M", tr("Mute or unmute the microphone from anywhere"), cfg.board.mic_key, |c| c.board.mic_key ^= true);
+            l.toggle("Win+Shift+C", tr("Pick any colour on screen and copy its hex code"), cfg.board.picker_key, |c| c.board.picker_key ^= true);
             l.section(tr("All shortcuts"));
             for (k, t) in [
                 ("Win", tr("Start and search")),
@@ -346,6 +362,13 @@ fn rows(l: &mut List, p: Page) {
                 ("Win + A", tr("Quick settings")),
                 ("Win + B", tr("Apps in the background")),
                 ("Win + V", tr("What you copied")),
+                ("Win + W", tr("Widgets")),
+                ("Win + N", tr("Notifications")),
+                ("Win + X", tr("Power User menu")),
+                ("Win + Shift + M", tr("Mute microphone")),
+                ("Win + Shift + C", tr("Colour picker")),
+                ("Win + Alt + ←/→/↑/↓", tr("Snap active window")),
+                ("Win + Alt + C / T", tr("Center focus or toggle Always on top")),
                 ("Alt + Tab", tr("Switch windows")),
                 ("Ctrl + ↵", tr("Open a result as administrator")),
                 ("Esc", tr("Close")),

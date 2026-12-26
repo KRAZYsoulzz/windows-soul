@@ -9,6 +9,19 @@ use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapKey {
+    Left,
+    Right,
+    Up,
+    Down,
+    Maximize,
+    Center,
+    Topmost,
+    PrevMonitor,
+    NextMonitor,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Key {
     /// The Windows key on its own.
@@ -20,6 +33,18 @@ pub enum Key {
     Search,
     /// Win+V: what was copied.
     Clips,
+    /// Win+W: Glass Widgets Board.
+    Widgets,
+    /// Win+N: Notifications drawer.
+    Notifications,
+    /// Win+X: Power User menu.
+    WinX,
+    /// Win+Shift+C: Color picker.
+    ColorPicker,
+    /// Win+Shift+M: Global microphone mute toggle.
+    MicMute,
+    /// Win+Alt+Arrow/Enter/C/T/PgUp/PgDn: Native keyboard window tiling.
+    Snap(SnapKey),
     /// Alt+Tab pressed; true goes backwards.
     Switch(bool),
     /// Alt released: go to the chosen window.
@@ -35,6 +60,12 @@ pub static WIN: AtomicBool = AtomicBool::new(false);
 pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
+pub static WIN_W: AtomicBool = AtomicBool::new(false);
+pub static WIN_N: AtomicBool = AtomicBool::new(false);
+pub static WIN_X: AtomicBool = AtomicBool::new(false);
+pub static SNAP_KEYS: AtomicBool = AtomicBool::new(false);
+pub static MIC_KEY: AtomicBool = AtomicBool::new(false);
+pub static PICKER_KEY: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
@@ -79,6 +110,12 @@ struct On {
     alt_tab: bool,
     volume: bool,
     clips: bool,
+    win_w: bool,
+    win_n: bool,
+    win_x: bool,
+    snap_keys: bool,
+    mic_key: bool,
+    picker_key: bool,
     switching: bool,
 }
 
@@ -152,9 +189,12 @@ impl Machine {
                         out.key = Some(Key::SwitchDone);
                     }
                     out.mask = std::mem::take(&mut self.alt_kept);
+                    if self.win && !self.kept {
+                        self.used = true;
+                    }
                 }
                 self.alt = down;
-                if self.win {
+                if self.win && !on.snap_keys {
                     self.used = true;
                 }
                 return out;
@@ -189,9 +229,15 @@ impl Machine {
             return Verdict { swallow: true, mask: false, key: down.then_some(Key::SwitchKey(vk)) };
         }
         if self.win {
-            if !self.alt && !self.down[VK_LCONTROL.0 as usize] && !self.down[VK_RCONTROL.0 as usize] {
+            let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
+            if !self.alt && !ctrl {
                 let k = match vk {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
+                    0x57 if on.win_w && !self.shift => Some(Key::Widgets),
+                    0x4E if on.win_n && !self.shift => Some(Key::Notifications),
+                    0x58 if on.win_x && !self.shift => Some(Key::WinX),
+                    0x43 if on.picker_key && self.shift => Some(Key::ColorPicker),
+                    0x4D if on.mic_key && self.shift => Some(Key::MicMute),
                     _ if !on.win => None,
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
@@ -203,6 +249,24 @@ impl Machine {
                 if let Some(k) = k {
                     self.kept = true;
                     return Verdict { swallow: true, mask: false, key: (down && !was).then_some(k) };
+                }
+            } else if self.alt && !ctrl && !self.shift && on.snap_keys {
+                let snap = match v {
+                    VK_LEFT => Some(SnapKey::Left),
+                    VK_RIGHT => Some(SnapKey::Right),
+                    VK_UP => Some(SnapKey::Up),
+                    VK_DOWN => Some(SnapKey::Down),
+                    VK_RETURN => Some(SnapKey::Maximize),
+                    VK_PRIOR => Some(SnapKey::PrevMonitor),
+                    VK_NEXT => Some(SnapKey::NextMonitor),
+                    _ if vk == 0x43 => Some(SnapKey::Center),
+                    _ if vk == 0x54 => Some(SnapKey::Topmost),
+                    _ => None,
+                };
+                if let Some(s) = snap {
+                    self.kept = true;
+                    self.alt_kept = true;
+                    return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Snap(s)) };
                 }
             }
             if down {
@@ -229,11 +293,25 @@ fn mask_key() {
 fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: v, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, dwExtraInfo: OURS, ..Default::default() } } }
 }
+/// Press a modifier+key combo tagged as ours so the keyboard hook ignores it.
+pub(crate) fn send_combo(mods: &[VIRTUAL_KEY], key: VIRTUAL_KEY) {
+    let mut seq = Vec::with_capacity(mods.len() * 2 + 2);
+    for &m in mods {
+        seq.push(press(m, false));
+    }
+    seq.push(press(key, false));
+    seq.push(press(key, true));
+    for &m in mods.iter().rev() {
+        seq.push(press(m, true));
+    }
+    unsafe {
+        SendInput(&seq, size_of::<INPUT>() as i32);
+    }
+}
+
 /// Press Ctrl+V for the user.
 pub fn paste() {
-    unsafe {
-        SendInput(&[press(VK_CONTROL, false), press(VK_V, false), press(VK_V, true), press(VK_CONTROL, true)], size_of::<INPUT>() as i32);
-    }
+    send_combo(&[VK_CONTROL], VK_V);
 }
 /// Is something held down that would turn Ctrl+V into something else, or Enter, which would repeat?
 pub fn busy() -> bool {
@@ -246,7 +324,19 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
             if k.dwExtraInfo != OURS {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-                let on = On { win: WIN.load(Relaxed), alt_tab: ALT_TAB.load(Relaxed), volume: VOLUME.load(Relaxed), clips: CLIPS.load(Relaxed), switching: SWITCHING.load(Relaxed) };
+                let on = On {
+                    win: WIN.load(Relaxed),
+                    alt_tab: ALT_TAB.load(Relaxed),
+                    volume: VOLUME.load(Relaxed),
+                    clips: CLIPS.load(Relaxed),
+                    win_w: WIN_W.load(Relaxed),
+                    win_n: WIN_N.load(Relaxed),
+                    win_x: WIN_X.load(Relaxed),
+                    snap_keys: SNAP_KEYS.load(Relaxed),
+                    mic_key: MIC_KEY.load(Relaxed),
+                    picker_key: PICKER_KEY.load(Relaxed),
+                    switching: SWITCHING.load(Relaxed),
+                };
                 let v = STATE.with_borrow_mut(|(m, post)| {
                     let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
                     let v = VIRTUAL_KEY(k.vkCode as u16);
@@ -324,7 +414,19 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, switching: false };
+    const ALL: On = On {
+        win: true,
+        alt_tab: true,
+        volume: true,
+        clips: true,
+        win_w: true,
+        win_n: true,
+        win_x: true,
+        snap_keys: true,
+        mic_key: true,
+        picker_key: true,
+        switching: false,
+    };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on)).collect()
     }
@@ -408,8 +510,48 @@ mod tests {
     }
     #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, alt_tab: false, volume: false, clips: false, switching: false };
-        let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
+        let off = On {
+            win: false,
+            alt_tab: false,
+            volume: false,
+            clips: false,
+            win_w: false,
+            win_n: false,
+            win_x: false,
+            snap_keys: false,
+            mic_key: false,
+            picker_key: false,
+            switching: false,
+        };
+        let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (0x57, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
+    }
+    #[test]
+    fn soul_hotkeys_and_window_snap() {
+        // Win+W -> Widgets, Win+N -> Notifications, Win+X -> WinX
+        for (vk, want) in [(0x57u16, Key::Widgets), (0x4Eu16, Key::Notifications), (0x58u16, Key::WinX)] {
+            let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (vk, true), (vk, false), (LWIN, false)]);
+            assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(want) });
+            assert_eq!(v[3], Verdict { swallow: false, mask: true, key: None });
+        }
+        // Win+Shift+C -> ColorPicker, Win+Shift+M -> MicMute
+        for (vk, want) in [(0x43u16, Key::ColorPicker), (0x4Du16, Key::MicMute)] {
+            let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (VK_LSHIFT.0, true), (vk, true), (vk, false), (VK_LSHIFT.0, false), (LWIN, false)]);
+            assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(want) });
+            assert_eq!(v[5], Verdict { swallow: false, mask: true, key: None });
+        }
+        // Win+Alt+Left -> Snap(Left), Win+Alt+T -> Snap(Topmost)
+        let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (ALT, true), (VK_LEFT.0, true), (VK_LEFT.0, false), (ALT, false), (LWIN, false)]);
+        assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(Key::Snap(SnapKey::Left)) });
+        assert_eq!(v[4], Verdict { swallow: false, mask: true, key: None });
+        assert_eq!(v[5], Verdict { swallow: false, mask: true, key: None });
+        // Win+Alt alone (no snap key) or Win+Alt+R (Game Bar) must not pop Start on Win release.
+        let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (ALT, true), (ALT, false), (LWIN, false)]);
+        assert_eq!(v[3], Verdict::default());
+        let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (ALT, true), (0x52, true), (0x52, false), (ALT, false), (LWIN, false)]);
+        assert!(v.iter().all(|x| *x == Verdict::default()));
+        // Win+Ctrl+Right stays with Windows (Virtual Desktop switching!)
+        let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (VK_LCONTROL.0, true), (VK_RIGHT.0, true), (VK_RIGHT.0, false), (VK_LCONTROL.0, false), (LWIN, false)]);
+        assert!(v.iter().all(|x| *x == Verdict::default()));
     }
 }

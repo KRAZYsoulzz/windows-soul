@@ -71,6 +71,14 @@ pub enum Msg {
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
+    /// Per-monitor display modes, HDR capability, and native Night Light state.
+    Displays(Vec<os::display::DisplayInfo>, Option<bool>),
+    /// Recycle Bin contents and mounted removable USB drives.
+    Storage(os::storage::RecycleBin, Vec<os::storage::RemovableDrive>),
+    /// Active Windows Virtual Desktops snapshot.
+    Desktops(os::desktops::DesktopState),
+    Ejected(char, bool),
+    BinEmptied(bool),
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -758,5 +766,46 @@ pub fn choose_icon(link: &Link, id: String) {
         if let Some(p) = crate::pick::file() {
             link.send(Msg::ChosenIcon(id, p));
         }
+    });
+}
+
+pub fn displays(link: &Link) {
+    let link = link.clone();
+    thread("displays", move || {
+        link.send(Msg::Displays(os::display::list_displays(), os::display::night_light_enabled()));
+    });
+}
+
+pub fn storage(link: &Link) {
+    let link = link.clone();
+    thread("storage", move || {
+        link.send(Msg::Storage(os::storage::recycle_bin(), os::storage::removable_drives()));
+    });
+}
+
+pub fn desktops(link: &Link) {
+    let link = link.clone();
+    thread("desktops", move || {
+        link.send(Msg::Desktops(os::desktops::state()));
+    });
+}
+
+pub fn eject_drive(link: &Link, letter: char) {
+    let link = link.clone();
+    thread("eject", move || {
+        let ok = os::storage::eject_drive(letter);
+        link.send(Msg::Ejected(letter, ok));
+        if ok {
+            link.send(Msg::Storage(os::storage::recycle_bin(), os::storage::removable_drives()));
+        }
+    });
+}
+
+pub fn empty_bin(link: &Link, hwnd: isize) {
+    let link = link.clone();
+    thread("recycle", move || {
+        let ok = os::storage::empty_recycle_bin(hwnd);
+        link.send(Msg::BinEmptied(ok));
+        link.send(Msg::Storage(os::storage::recycle_bin(), os::storage::removable_drives()));
     });
 }

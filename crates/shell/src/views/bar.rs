@@ -148,7 +148,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
-        Island::Board => Some((tr("Widgets").to_string(), Act::Toggle(What::Widget(Island::Board)))),
+        Island::Board => Some((tr("Widgets").to_string(), Act::Toggle(What::Board))),
         Island::Status | Island::Apps => None,
     }
 }
@@ -294,6 +294,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
                 if !st.in_use.camera.is_empty() {
                     f.icon(g::CAMERA, 13.0, c.good);
+                    f.gap(7.0);
+                }
+                if st.keep_awake.is_some() {
+                    f.icon(g::COFFEE, 13.5, c.warn);
                     f.gap(7.0);
                 }
                 f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim });
@@ -725,6 +729,18 @@ fn pill(f: &mut Flow, st: &State) {
                 ui.icon_button(r, gl, l, Act::TimerPause);
             });
             f.gap(8.0);
+            if st.cfg.look.pill_progress && t.total > 0 {
+                let progress = (1.0 - left / t.total as f32).clamp(0.0, 1.0);
+                let total_w = f.x;
+                if let Some(ui) = &mut f.ui {
+                    let bar_w = (total_w - 32.0).max(0.0);
+                    if bar_w > 12.0 {
+                        let line = rect(16.0, PILL_H - 2.5, bar_w, 2.0);
+                        ui.p.fill(line, 1.0, c.track.alpha(0.35));
+                        ui.p.fill(rect(line.x, line.y, bar_w * progress, line.h), 1.0, c.accent.alpha(0.85));
+                    }
+                }
+            }
         }
         Pill::Toast => {
             let Some(Toast { note: n, .. }) = &st.toast else { return };

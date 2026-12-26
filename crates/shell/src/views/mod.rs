@@ -1,5 +1,6 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod bar;
+pub mod board;
 pub mod clips;
 pub mod home;
 pub mod menu;
@@ -55,6 +56,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Shot => tr("Screenshot").into(),
         What::Update => tr("New version").into(),
         What::Agents => tr("AI Agents").into(),
+        What::Board => tr("Widgets").into(),
         What::Quick(_) => tr("Quick settings").into(),
         What::Weather => tr("Weather").into(),
         What::Windows(id) => st.app_name(id),
@@ -93,6 +95,7 @@ pub fn topics(w: &What) -> u32 {
         What::Shot => PILL | LISTS | ICONS | VIEW,
         What::Update => UPDATE | VIEW,
         What::Agents => PILL | ICONS | VIEW | APPS,
+        What::Board => ALL,
         What::Switcher => VIEW | ICONS | EDIT,
         What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER,
         What::Weather => WEATHER,
@@ -150,6 +153,7 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
+        What::Board => ("board".into(), format!("{}{:?}", st.board_gallery, st.board_cat)),
         w => (format!("{w:?}"), String::new()),
     };
     Key { shell, content }
@@ -166,6 +170,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Shot => clips::shot_size(st),
         What::Update => update::size(st, sh, ctx),
         What::Switcher => switcher::size(st, ctx),
+        What::Board => board::size(ctx),
         What::Quick(q) => quick::size(st, ctx, *q),
         What::Widget(_) | What::Weather | What::Windows(_) | What::Agents => widgets::size(st, ctx, w),
         What::Carried(_) => widgets::PREVIEW,
@@ -207,6 +212,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Shot => clips::shot(ui),
         What::Update => update::draw(ui),
         What::Switcher => switcher::draw(ui),
+        What::Board => board::draw(ui),
         What::Quick(q) => quick::draw(ui, *q),
         What::Widget(_) | What::Weather | What::Windows(_) | What::Carried(_) | What::Agents => widgets::draw(ui, w),
         What::Menu(m) => menu::draw(ui, m),
@@ -232,6 +238,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Quick(q) => quick::body(ui, *q),
         What::Settings(p) => settings::body(ui, *p),
         What::Update => update::body(ui),
+        What::Board => board::body(ui),
         What::Widget(_) | What::Weather | What::Windows(_) => widgets::body(ui, w),
         _ => {}
     }

@@ -89,7 +89,7 @@ pub mod g {
     pub const GPU: char = '\u{E964}';
     pub const TROPHY: char = '\u{EA86}';
     pub const BOARD: char = '\u{F0E2}';
-    pub const COFFEE: char = '\u{E799}';
+    pub const COFFEE: char = '\u{EC32}';
     pub const EJECT: char = '\u{F847}';
     pub const NOTE: char = '\u{E70B}';
     pub const MONITOR: char = '\u{E7F8}';

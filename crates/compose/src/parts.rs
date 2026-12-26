@@ -118,42 +118,107 @@ impl Frame {
     }
 }
 
-/// Bars that dance to the music.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaveKind {
+    Bars,
+    Wave,
+    Pulse,
+    Minimal,
+}
+
+/// Bars, waveforms, or pulses that dance to the music on the compositor.
 pub struct Wave {
     pub visual: ShapeVisual,
     props: CompositionPropertySet,
     shapes: Vec<CompositionSpriteShape>,
+    kind: WaveKind,
 }
 const BAR: [&HSTRING; 5] = [h!("a"), h!("b"), h!("c"), h!("d"), h!("e")];
 
 impl Wave {
-    pub fn new(gfx: &Gfx, r: Rect, col: Color) -> Result<Wave> {
+    pub fn new(gfx: &Gfx, r: Rect, col: Color, kind: WaveKind) -> Result<Wave> {
         let c = &gfx.compositor;
         let visual = c.CreateShapeVisual()?;
         visual.SetSize(v2(r.w, r.h))?;
         visual.SetOffset(v3(r.x, r.y))?;
         let props = c.CreatePropertySet()?;
-        let step = r.w / BAR.len() as f32;
-        let w = (step * 0.62).round().max(2.0);
         let mut shapes = vec![];
-        for (i, n) in BAR.iter().enumerate() {
+        for n in BAR {
             props.InsertScalar(n, 0.0)?;
-            let geo = c.CreateRoundedRectangleGeometry()?;
-            geo.SetCornerRadius(v2(w / 2.0, w / 2.0))?;
-            let x = (i as f32 * step + (step - w) / 2.0).round();
-            let tall = format!("({w} + ({} - {w}) * p.{n})", r.h);
-            for (name, e) in [(h!("Size"), format!("Vector2({w}, {tall})")), (h!("Offset"), format!("Vector2({x}, ({} - {tall}) / 2)", r.h))] {
-                let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(e))?;
-                e.SetReferenceParameter(h!("p"), &props)?;
-                geo.StartAnimation(name, &e)?;
-            }
-            let s = c.CreateSpriteShapeWithGeometry(&geo)?;
-            visual.Shapes()?.Append(&s)?;
-            shapes.push(s);
         }
-        let w = Wave { visual, props, shapes };
+        match kind {
+            WaveKind::Bars | WaveKind::Wave => {
+                let step = r.w / BAR.len() as f32;
+                let w = (step * if kind == WaveKind::Wave { 0.72 } else { 0.62 }).round().max(2.0);
+                for (i, n) in BAR.iter().enumerate() {
+                    let geo = c.CreateRoundedRectangleGeometry()?;
+                    geo.SetCornerRadius(v2(w / 2.0, w / 2.0))?;
+                    let x = (i as f32 * step + (step - w) / 2.0).round();
+                    let tall = format!("({w} + ({} - {w}) * p.{n})", r.h);
+                    let off = if kind == WaveKind::Wave {
+                        format!("Vector2({x}, {} - {tall})", r.h)
+                    } else {
+                        format!("Vector2({x}, ({} - {tall}) / 2)", r.h)
+                    };
+                    for (name, e) in [(h!("Size"), format!("Vector2({w}, {tall})")), (h!("Offset"), off)] {
+                        let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(e))?;
+                        e.SetReferenceParameter(h!("p"), &props)?;
+                        geo.StartAnimation(name, &e)?;
+                    }
+                    let s = c.CreateSpriteShapeWithGeometry(&geo)?;
+                    visual.Shapes()?.Append(&s)?;
+                    shapes.push(s);
+                }
+            }
+            WaveKind::Pulse => {
+                let step = r.w / 3.0;
+                let max_d = step.min(r.h).max(4.0);
+                let min_d = (max_d * 0.36).max(2.0);
+                for (i, n) in [BAR[0], BAR[2], BAR[4]].iter().enumerate() {
+                    let geo = c.CreateRoundedRectangleGeometry()?;
+                    geo.SetCornerRadius(v2(max_d / 2.0, max_d / 2.0))?;
+                    let cx = i as f32 * step + step / 2.0;
+                    let cy = r.h / 2.0;
+                    let d = format!("({min_d} + ({max_d} - {min_d}) * p.{n})");
+                    for (name, e) in [
+                        (h!("Size"), format!("Vector2({d}, {d})")),
+                        (h!("Offset"), format!("Vector2({cx} - {d} / 2, {cy} - {d} / 2)")),
+                    ] {
+                        let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(e))?;
+                        e.SetReferenceParameter(h!("p"), &props)?;
+                        geo.StartAnimation(name, &e)?;
+                    }
+                    let s = c.CreateSpriteShapeWithGeometry(&geo)?;
+                    visual.Shapes()?.Append(&s)?;
+                    shapes.push(s);
+                }
+            }
+            WaveKind::Minimal => {
+                let geo = c.CreateRoundedRectangleGeometry()?;
+                let h = (r.h * 0.24).clamp(2.5, 4.5);
+                geo.SetCornerRadius(v2(h / 2.0, h / 2.0))?;
+                let min_w = (r.w * 0.24).max(4.0);
+                let bw = format!("({min_w} + ({} - {min_w}) * ((p.a + p.b + p.c + p.d + p.e) / 5.0))", r.w);
+                let y = (r.h - h) / 2.0;
+                for (name, e) in [
+                    (h!("Size"), format!("Vector2({bw}, {h})")),
+                    (h!("Offset"), format!("Vector2(({} - {bw}) / 2, {y})", r.w)),
+                ] {
+                    let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(e))?;
+                    e.SetReferenceParameter(h!("p"), &props)?;
+                    geo.StartAnimation(name, &e)?;
+                }
+                let s = c.CreateSpriteShapeWithGeometry(&geo)?;
+                visual.Shapes()?.Append(&s)?;
+                shapes.push(s);
+            }
+        }
+        let w = Wave { visual, props, shapes, kind };
         w.color(gfx, col)?;
         Ok(w)
+    }
+    pub fn kind(&self) -> WaveKind {
+        self.kind
     }
     pub fn color(&self, gfx: &Gfx, col: Color) -> Result<()> {
         let b = gfx.compositor.CreateColorBrushWithColor(ui_color(col))?;

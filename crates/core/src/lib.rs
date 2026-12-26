@@ -18,6 +18,7 @@ pub mod store;
 pub mod tasks;
 pub mod toast;
 pub mod usage;
+pub mod widgets;
 
 pub use soul_shapes::{color, geom, rect, Rect};
 

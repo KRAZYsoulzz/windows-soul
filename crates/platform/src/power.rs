@@ -103,6 +103,13 @@ pub fn set_plan(id: u128) -> bool {
     unsafe { PowerSetActiveScheme(None, Some(&GUID::from_u128(id))).is_ok() }
 }
 
+/// Keep the display and system awake ("Caffeine" mode) on the calling thread.
+/// Automatically clears if `on` is false or when the process exits.
+pub fn keep_awake(on: bool) -> bool {
+    let flags = if on { ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS };
+    unsafe { SetThreadExecutionState(flags) != EXECUTION_STATE(0) }
+}
+
 /// One screen whose brightness can be changed, 0–1.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Screen {

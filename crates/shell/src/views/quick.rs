@@ -41,7 +41,11 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
             let mics = if st.sound.mic_devices.is_empty() { 0.0 } else { 32.0 + 46.0 + st.sound.mic_devices.len() as f32 * 44.0 };
             (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + mics + 44.0 + st.sound.sessions.len().max(1) as f32 * 56.0).min(640.0)
         }
-        Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
+        Quick::Power => PAD * 2.0 + 48.0 + 78.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
+        Quick::Display => {
+            let cards: f32 = st.displays.iter().map(|d| if d.hdr_supported { 126.0 } else { 88.0 }).sum();
+            (PAD * 2.0 + 48.0 + 54.0 + cards.max(100.0) + 46.0).min(620.0)
+        }
     };
     (W, h.min(ctx.h - 24.0))
 }
@@ -56,10 +60,12 @@ pub fn draw(ui: &mut Ui, q: Quick) {
             let mut a = a;
             head(ui, &mut a, tr("Sound"), None);
             let st = ui.st;
+            let guard = if !st.in_use.microphone.is_empty() || !st.in_use.camera.is_empty() { 44.0 } else { 0.0 };
             let mics = if st.sound.mic_devices.is_empty() { 0.0 } else { 32.0 + 46.0 + st.sound.mic_devices.len() as f32 * 44.0 };
-            ui.out.body = Some((a, 28.0 + st.sound.devices.len() as f32 * 44.0 + mics + 44.0 + st.sound.sessions.len().max(1) as f32 * 56.0));
+            ui.out.body = Some((a, guard + 28.0 + st.sound.devices.len() as f32 * 44.0 + mics + 44.0 + st.sound.sessions.len().max(1) as f32 * 56.0));
         }
         Quick::Power => power(ui, a),
+        Quick::Display => display(ui, a),
     }
 }
 
@@ -168,6 +174,8 @@ fn main(ui: &mut Ui, mut a: Rect) {
     a.cut_top(10.0);
 
     let focus = st.timer.as_ref().is_some_and(|t| t.focus);
+    let awake = st.keep_awake.is_some();
+    let nl = st.night_light;
     let tiles: [(char, &str, Option<bool>, Act); 8] = [
         (g::BELL, tr("Quiet"), Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
         (g::FOCUS, tr("Focus"), Some(focus), if focus { Act::TimerStop } else { Act::Focus }),
@@ -176,10 +184,10 @@ fn main(ui: &mut Ui, mut a: Rect) {
             Act::Set(Rc::new(move |c| c.look.theme = if dark { soul_core::config::Theme::Light } else { soul_core::config::Theme::Dark }))
         }),
         (if st.sound.mic_muted { g::MIC_OFF } else { g::MIC }, tr("Mic mute"), Some(st.sound.mic_muted), Act::MicMute),
-        (g::PICTURE, tr("Screenshot"), None, Act::Url("ms-screenclip:".into())),
+        (g::COFFEE, tr("Keep awake"), Some(awake), Act::KeepAwake(if awake { None } else { Some(60) })),
+        (g::NIGHT, tr("Night light"), nl, Act::ToggleNightLight),
+        (g::MONITOR, tr("Display"), None, Act::Open(What::Quick(Quick::Display))),
         (g::PICKER, tr("Colour picker"), None, Act::ColorPicker),
-        (g::NIGHT, tr("Night light"), None, Act::Url("ms-settings:nightlight".into())),
-        (g::CAST, tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
     ];
     let mut it = tiles.into_iter();
     for _ in 0..2 {
@@ -281,6 +289,18 @@ fn power(ui: &mut Ui, mut a: Rect) {
         };
         ui.text(&sub, rect(r.x, r.cy() + 2.0, r.w, 18.0), 12.5, 400, c.dim);
     }
+    ui.text(tr("Keep awake"), a.cut_top(26.0).inset(4.0, 0.0), 12.5, 600, c.dim);
+    let awake_items: Vec<_> = [
+        (tr("Off").to_string(), st.keep_awake.is_none(), Act::KeepAwake(None)),
+        ("30m".into(), false, Act::KeepAwake(Some(30))),
+        ("1h".into(), false, Act::KeepAwake(Some(60))),
+        ("2h".into(), false, Act::KeepAwake(Some(120))),
+        ("∞".into(), matches!(st.keep_awake, Some(None)), Act::KeepAwake(Some(0))),
+    ]
+    .into_iter()
+    .collect();
+    ui.segments(a.cut_top(38.0), &awake_items);
+    a.cut_top(14.0);
     if let Some(m) = st.mode {
         ui.text(tr("Mode"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
         let items: Vec<_> = [Mode::Efficiency, Mode::Balanced, Mode::Performance].into_iter().map(|x| (mode_name(x).to_string(), x == m, Act::Mode(x))).collect();
@@ -294,6 +314,56 @@ fn power(ui: &mut Ui, mut a: Rect) {
     }
     a.cut_top(8.0);
     ui.button(a.cut_top(36.0), None, tr("Power settings"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
+}
+
+fn display(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    head(ui, &mut a, tr("Display & HDR"), None);
+    let nl = st.night_light.unwrap_or(false);
+    let nl_row = a.cut_top(46.0);
+    a.cut_top(10.0);
+    ui.card(nl_row);
+    let mut nq = nl_row.inset(14.0, 0.0);
+    ui.p.icon(g::NIGHT, nq.cut_left(20.0), 15.0, if nl { c.accent } else { c.dim });
+    nq.cut_left(10.0);
+    ui.text(tr("Night light"), nq, 13.0, 600, c.text);
+    ui.toggle(nl_row, 14.0, 14.0, nl, tr("Night light"), Act::ToggleNightLight);
+
+    if st.displays.is_empty() {
+        ui.empty(a, g::MONITOR, tr("No displays found"), "");
+    } else {
+        for d in &st.displays {
+            let h = if d.hdr_supported { 118.0 } else { 80.0 };
+            let card = a.cut_top(h);
+            a.cut_top(8.0);
+            ui.card(card);
+            let mut q = card.inset(14.0, 11.0);
+            let mut top = q.cut_top(20.0);
+            ui.right(&format!("{}×{}", d.width, d.height), top.cut_right(90.0), 11.5, 400, c.dim);
+            ui.text(&d.name, top, 13.0, 600, c.text);
+            q.cut_top(8.0);
+            let mut rates = q.cut_top(30.0);
+            let shown: Vec<u32> = d.rates.iter().copied().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+            for hz in shown {
+                let lbl = format!("{hz} Hz");
+                let w = ui.p.measure(&lbl, 11.5, 600) + 18.0;
+                let pill = rates.cut_left(w);
+                let on = hz == d.hz;
+                ui.p.fill(pill, 9.0, if on { c.accent } else { c.track });
+                ui.center(&lbl, pill, 11.5, 600, if on { c.on_accent } else { c.text });
+                ui.spot(pill, &lbl, 9.0, Act::SetRefreshRate(d.device.clone(), hz)).role = Role::Radio(on);
+                rates.cut_left(6.0);
+            }
+            if d.hdr_supported {
+                q.cut_top(8.0);
+                let hrow = q.cut_top(28.0);
+                ui.text("HDR", hrow, 12.5, 600, if d.hdr_enabled { c.accent } else { c.dim });
+                ui.toggle(hrow, 0.0, 8.0, d.hdr_enabled, "HDR", Act::SetHdr(d.adapter_low, d.adapter_high, d.target_id, !d.hdr_enabled));
+            }
+        }
+    }
+    let foot = a.cut_bottom(36.0);
+    ui.button(foot, None, tr("Display settings"), Kind::Normal, Act::Url("ms-settings:display".into()));
 }
 
 fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {
@@ -355,6 +425,20 @@ pub fn body(ui: &mut Ui, q: Quick) {
             }
         }
         Quick::Sound => {
+            if !st.in_use.microphone.is_empty() || !st.in_use.camera.is_empty() {
+                let guard = a.cut_top(36.0);
+                a.cut_top(8.0);
+                ui.p.fill(guard, 11.0, c.warn.alpha(0.16));
+                let mut gq = guard.inset(11.0, 0.0);
+                let (gl, text) = if let Some(m) = st.in_use.microphone.first() {
+                    (g::MIC, format!("{} {}", st.app_name(m), tr("is listening")))
+                } else {
+                    (g::CAMERA, format!("{} ({})", st.app_name(&st.in_use.camera[0]), tr("Camera")))
+                };
+                ui.p.icon(gl, gq.cut_left(18.0), 13.5, c.warn);
+                gq.cut_left(8.0);
+                ui.text(&text, gq, 12.0, 600, c.text);
+            }
             ui.text(tr("Play through"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
             for d in &st.sound.devices {
                 let r = a.cut_top(44.0).inset(0.0, 2.0);

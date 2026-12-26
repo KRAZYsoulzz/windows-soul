@@ -36,6 +36,8 @@ pub enum What {
     Update,
     /// Multi-agent mission control (Antigravity & T3 Code).
     Agents,
+    /// Native Win+W Glass Widgets Board + searchable Gallery.
+    Board,
     Switcher,
     Quick(Quick),
     Widget(Island),
@@ -57,6 +59,7 @@ pub enum Quick {
     Bluetooth,
     Sound,
     Power,
+    Display,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +71,8 @@ pub enum Menu {
     File(String),
     Bar,
     Power,
+    /// Native Win+X Power User menu.
+    WinX,
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(u32),
@@ -127,6 +132,8 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// Search inside the Win+W Widget Gallery.
+    BoardSearch,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -242,6 +249,26 @@ pub enum Act {
     LookForUpdate,
     Update,
     ColorPicker,
+    /// Keep-awake ("Caffeine") mode: None = off, Some(0) = indefinite, Some(mins) = timed.
+    KeepAwake(Option<u64>),
+    SetRefreshRate(String, u32),
+    SetHdr(u32, i32, u32, bool),
+    ToggleNightLight,
+    EmptyRecycleBin,
+    EjectDrive(char),
+    DesktopPrev,
+    DesktopNext,
+    DesktopNew,
+    DesktopClose,
+    DesktopGo(usize),
+    BoardTab(bool),
+    BoardCat(soul_core::widgets::WidgetCat),
+    BoardEdit,
+    BoardPin(String),
+    BoardUnpin(String),
+    BoardResize(String),
+    BoardMove(String, i32),
+    CopyImage(String),
     Quit,
     RestartExplorer,
 }
@@ -396,6 +423,13 @@ pub struct State {
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
+    pub displays: Vec<os::display::DisplayInfo>,
+    pub night_light: Option<bool>,
+    /// Keep-awake ("Caffeine") state: None = off, Some(None) = indefinite, Some(Some(until)) = timed.
+    pub keep_awake: Option<Option<Instant>>,
+    pub recycle_bin: os::storage::RecycleBin,
+    pub removable: Vec<os::storage::RemovableDrive>,
+    pub desktops: os::desktops::DesktopState,
     pub in_use: os::privacy::InUse,
 
     pub stats: os::stats::Stats,
@@ -454,6 +488,9 @@ pub struct State {
     pub switch: Vec<isize>,
     /// When set in Alt+Tab (`~`), filters windows to this single app id.
     pub switch_app: Option<String>,
+    pub board_gallery: bool,
+    pub board_edit: bool,
+    pub board_cat: soul_core::widgets::WidgetCat,
     pub monitor: isize,
     pub claude_ready: bool,
     pub autostart: bool,
@@ -493,6 +530,12 @@ impl State {
             screens: vec![],
             mode: None,
             plans: vec![],
+            displays: vec![],
+            night_light: None,
+            keep_awake: None,
+            recycle_bin: Default::default(),
+            removable: vec![],
+            desktops: Default::default(),
             in_use: Default::default(),
             stats: Default::default(),
             cpu: Default::default(),
@@ -541,6 +584,9 @@ impl State {
             wifi_ask: None,
             switch: vec![],
             switch_app: None,
+            board_gallery: false,
+            board_edit: false,
+            board_cat: soul_core::widgets::WidgetCat::All,
             monitor: 0,
             claude_ready: false,
             autostart: false,

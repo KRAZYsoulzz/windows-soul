@@ -82,6 +82,8 @@ pub enum Tick {
     Trim,
     /// The second click of a double click on a tray icon did not come.
     TrayClick,
+    /// Timed Keep-Awake ("Caffeine") session expires.
+    Awake,
 }
 
 /// After this many failures the taskbar comes back while we keep trying.
@@ -457,15 +459,16 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
+        let board = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Board);
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network);
-        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
+        let stats = board || widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
             self.after(
                 Tick::Stats,
                 if self.st.cpu.len() < 2 {
                     250
-                } else if widget.is_some() {
+                } else if widget.is_some() || board {
                     1000
                 } else {
                     2000
@@ -475,7 +478,7 @@ impl App {
             self.cancel(Tick::Stats);
         }
         // The second hand: a running timer, or a song that is being looked at.
-        let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
+        let home = self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Home | What::Board));
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
         if let Some(left) = running {
@@ -523,7 +526,7 @@ impl App {
             Tick::Stats => {
                 let top = match self.shown.panel.as_ref().map(|p| &p.what) {
                     Some(What::Widget(Island::Memory | Island::Gpu)) => Some(true),
-                    Some(What::Widget(Island::Cpu)) => Some(false),
+                    Some(What::Widget(Island::Cpu) | What::Board) => Some(false),
                     _ => None,
                 };
                 let _ = self.to.stats.send(top);
@@ -677,6 +680,14 @@ impl App {
                 }
             }
             Tick::TrayClick => self.tray_click = None,
+            Tick::Awake => {
+                if self.st.keep_awake.is_some() {
+                    self.st.keep_awake = None;
+                    power::keep_awake(false);
+                    self.say(tr("Keep awake ended"), "");
+                    self.dirty |= topic::POWER | topic::VIEW;
+                }
+            }
         }
     }
 
@@ -1108,6 +1119,32 @@ impl App {
                 c.bar.icons.insert(id.clone(), path.clone());
             }),
             Msg::Picked(p) => self.picked(p),
+            Msg::Displays(list, nl) => {
+                st.displays = list;
+                st.night_light = nl;
+                self.dirty |= topic::POWER | topic::VIEW;
+            }
+            Msg::Storage(bin, rem) => {
+                st.recycle_bin = bin;
+                st.removable = rem;
+                self.dirty |= topic::STATS | topic::VIEW;
+            }
+            Msg::Desktops(d) => {
+                st.desktops = d;
+                self.dirty |= topic::VIEW;
+            }
+            Msg::Ejected(letter, ok) => {
+                if ok {
+                    self.say(&format!("{} ({letter}:)", tr("Safe to remove")), "");
+                } else {
+                    self.say(&format!("{} ({letter}:)", tr("Drive is in use")), tr("Close open files on the drive and try again"));
+                }
+            }
+            Msg::BinEmptied(ok) => {
+                if ok {
+                    self.say(tr("Recycle Bin emptied"), "");
+                }
+            }
         }
     }
 
@@ -1222,6 +1259,7 @@ impl App {
     /// Hide the taskbar, take the keys: whatever the settings say.
     pub fn take_over(&mut self) {
         let g = &self.st.cfg.general;
+        let b = &self.st.cfg.board;
         let on = !self.run.trial;
         keys::WIN.store(on && g.win_key, Relaxed);
         keys::ALT_TAB.store(on && g.alt_tab, Relaxed);
@@ -1229,7 +1267,14 @@ impl App {
         // The list of Windows does the job when ours has nothing to show.
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
-        if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || clips) {
+        keys::WIN_W.store(on && b.win_w, Relaxed);
+        keys::WIN_N.store(on && b.win_n, Relaxed);
+        keys::WIN_X.store(on && b.win_x, Relaxed);
+        keys::SNAP_KEYS.store(on && b.snap_keys, Relaxed);
+        keys::MIC_KEY.store(on && b.mic_key, Relaxed);
+        keys::PICKER_KEY.store(on && b.picker_key, Relaxed);
+        let any_key = g.win_key || g.alt_tab || g.media_keys || clips || b.win_w || b.win_n || b.win_x || b.snap_keys || b.mic_key || b.picker_key;
+        if on && !self.game && any_key {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1584,9 +1629,25 @@ impl App {
                     }
                     Quick::Main => {
                         let _ = self.to.net.send(net::Cmd::Refresh);
+                        jobs::displays(&self.link);
+                    }
+                    Quick::Display => {
+                        jobs::displays(&self.link);
                     }
                     _ => {}
                 }
+            }
+            What::Board => {
+                self.st.mode = power::mode();
+                self.st.plans = power::plans();
+                self.st.now = util::local_now();
+                jobs::displays(&self.link);
+                jobs::storage(&self.link);
+                jobs::desktops(&self.link);
+                if self.st.board_gallery {
+                    self.set_field(Some(Field::BoardSearch));
+                }
+                self.later(Tick::Stats, 0);
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
@@ -1595,7 +1656,11 @@ impl App {
                 self.st.screen_day = 0;
                 self.screen_time();
             }
-            What::Widget(Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network) => {
+            What::Widget(Island::Disk) => {
+                jobs::storage(&self.link);
+                self.later(Tick::Stats, 0);
+            }
+            What::Widget(Island::Memory | Island::Cpu | Island::Gpu | Island::Network) => {
                 self.st.top.clear();
                 self.later(Tick::Stats, 0);
             }

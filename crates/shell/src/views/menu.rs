@@ -119,6 +119,20 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             i(g::RESTART, tr("Restart"), Act::Session(Session::Restart)),
             i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
         ],
+        Menu::WinX => vec![
+            i(g::WINDOW, tr("Terminal"), Act::Url("wt.exe".into())),
+            i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
+            i(g::MONITOR, tr("Display & HDR"), Act::Open(What::Quick(Quick::Display))),
+            None,
+            i(g::CPU, tr("Device Manager"), Act::Url("devmgmt.msc".into())),
+            i(g::DISK, tr("Disk Management"), Act::Url("diskmgmt.msc".into())),
+            i(g::WIFI[4], tr("Network connections"), Act::Url("ms-settings:network".into())),
+            i(g::APPS, tr("Installed apps"), Act::Url("ms-settings:appsfeatures".into())),
+            i(g::BOLT, tr("Power options"), Act::Open(What::Quick(Quick::Power))),
+            None,
+            i(g::BOARD, tr("Widgets"), Act::Open(What::Board)),
+            i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
+        ],
         Menu::Tray(pid) => vec![bad(g::STOP, tr("End task"), Act::EndProcess(*pid))],
         Menu::Process(exe) => {
             let mut v = vec![];

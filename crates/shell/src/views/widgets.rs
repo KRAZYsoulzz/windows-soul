@@ -31,7 +31,10 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Gpu => (360.0, PAD * 2.0 + 34.0 + 88.0 + 78.0 + 34.0 + 4.0 * 38.0),
             Island::Network => (356.0, PAD * 2.0 + 30.0 + 150.0 + 66.0 + 42.0),
-            Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
+            Island::Disk => {
+                let rem = if st.removable.is_empty() { 0.0 } else { 26.0 + st.removable.len() as f32 * 44.0 + 6.0 };
+                (344.0, (PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + rem + 64.0 + 44.0).min(max))
+            }
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Hearth => {
                 let h = if st.hearth.is_none() { 230.0 } else { hearth_content_height(st).clamp(320.0, 560.0) };
@@ -183,7 +186,38 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.p.fill(rect(b.x, b.y, (b.w * v).max(7.0), b.h), 3.5, load_color(&c, v));
                 ui.spot(r, &name, 16.0, Act::Url(format!("{}:\\", d.letter)));
             }
-            a.cut_top(6.0);
+            if !st.removable.is_empty() {
+                a.cut_top(6.0);
+                ui.text(tr("Removable drives"), a.cut_top(22.0), 12.0, 600, c.dim);
+                for u in &st.removable {
+                    let row = a.cut_top(40.0).inset(0.0, 2.0);
+                    ui.card(row);
+                    let mut rq = row.inset(12.0, 0.0);
+                    let bw = ui.p.measure(tr("Eject"), 13.0, 600) + 52.0;
+                    ui.button(rq.cut_right(bw).center(bw, 26.0), Some(g::EJECT), tr("Eject"), Kind::Normal, Act::EjectDrive(u.letter));
+                    let lbl = if u.label.is_empty() { format!("USB ({}:)", u.letter) } else { format!("{} ({}:)", u.label, u.letter) };
+                    ui.text(&lbl, rq, 12.5, 600, c.text);
+                }
+            }
+            a.cut_top(8.0);
+            let bin = a.cut_top(52.0);
+            ui.card(bin);
+            let mut bq = bin.inset(12.0, 8.0);
+            if st.recycle_bin.items > 0 {
+                let bw = ui.p.measure(tr("Empty"), 12.0, 600) + 26.0;
+                ui.button(bq.cut_right(bw).center(bw, 28.0), None, tr("Empty"), Kind::Normal, Act::EmptyRecycleBin);
+                bq.cut_right(8.0);
+            }
+            ui.p.icon(g::DELETE, bq.cut_left(20.0), 15.0, if st.recycle_bin.items > 0 { c.accent } else { c.dim });
+            bq.cut_left(8.0);
+            ui.text(tr("Recycle Bin"), bq.cut_top(18.0), 12.5, 600, c.text);
+            let bsub = if st.recycle_bin.items > 0 {
+                format!("{} {} · {}", st.recycle_bin.items, tr("items"), bytes(st.recycle_bin.bytes))
+            } else {
+                tr("Already clean").into()
+            };
+            ui.text(&bsub, bq, 11.5, 400, c.dim);
+            a.cut_top(8.0);
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
         }
         Island::Ai => limits(ui, a),

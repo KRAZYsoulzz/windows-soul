@@ -142,6 +142,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "agents" => What::Agents,
+        "board" => What::Board,
+        "gallery" => {
+            st.board_gallery = true;
+            What::Board
+        }
+        "display" => What::Quick(Quick::Display),
+        "winx" => What::Menu(Menu::WinX),
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
         "carried" => What::Carried(61),
@@ -562,6 +569,46 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.screens = vec![os::power::Screen { monitor: 1, level: 0.7 }];
     st.mode = Some(os::power::Mode::Balanced);
     st.plans = vec![os::power::Plan { id: 1, name: "Balanced".into(), active: true }, os::power::Plan { id: 2, name: "High performance".into(), active: false }];
+    st.displays = vec![
+        os::display::DisplayInfo {
+            monitor: 1,
+            device: r"\\.\DISPLAY1".into(),
+            name: "ROG Swift OLED PG27AQDM".into(),
+            primary: true,
+            width: 2560,
+            height: 1440,
+            hz: 240,
+            rates: vec![60, 120, 144, 240],
+            hdr_supported: true,
+            hdr_enabled: true,
+            adapter_low: 0,
+            adapter_high: 0,
+            target_id: 0,
+        },
+        os::display::DisplayInfo {
+            monitor: 2,
+            device: r"\\.\DISPLAY2".into(),
+            name: "Dell U2723QE".into(),
+            primary: false,
+            width: 3840,
+            height: 2160,
+            hz: 60,
+            rates: vec![60],
+            hdr_supported: false,
+            hdr_enabled: false,
+            adapter_low: 0,
+            adapter_high: 0,
+            target_id: 1,
+        },
+    ];
+    st.night_light = Some(false);
+    st.keep_awake = Some(Some(Instant::now() + Duration::from_secs(2700)));
+    st.recycle_bin = os::storage::RecycleBin { items: 14, bytes: 184 * 1024 * 1024 };
+    st.removable = vec![os::storage::RemovableDrive { letter: 'E', label: "Backup SSD".into(), total: 500 * (1 << 30), free: 210 * (1 << 30) }];
+    st.desktops = os::desktops::DesktopState { count: 3, current: 0, names: vec!["Main".into(), "Dev".into(), "Media".into()] };
+    for hex in ["#7AA2F7", "#F6C46E", "#A78BFA", "#4ADE80", "#FB7185"] {
+        st.vault.colors.push(hex.into());
+    }
     const GB: u64 = 1 << 30;
     let disk = |letter, label: &str, free, total| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB };
     st.stats = os::stats::Stats {

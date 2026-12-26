@@ -658,6 +658,7 @@ impl App {
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
+            What::Board if self.st.board_gallery => Some(Field::BoardSearch),
             _ => None,
         }
     }
@@ -740,6 +741,7 @@ impl App {
             Field::Town => self.later(Tick::Towns, 350),
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
+            Field::BoardSearch => self.dirty |= topic::VIEW,
             _ => {}
         }
     }
@@ -758,7 +760,7 @@ impl App {
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::BoardSearch) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT;
                         self.edited(f);
@@ -996,6 +998,70 @@ impl App {
             }
             Key::Search => toggle(self, What::Start),
             Key::Clips => toggle(self, What::Clips),
+            Key::Widgets => toggle(self, What::Board),
+            Key::Notifications => {
+                self.st.tab = Tab::Notes;
+                if self.panel() == Some(&What::Home) && !self.soft {
+                    self.close(true);
+                } else {
+                    self.open(What::Home, Some(self.here()), None);
+                }
+            }
+            Key::WinX => {
+                let m = self.here();
+                let (x, y) = self.screen(m).map_or((80.0, 80.0), |s| {
+                    let apps = s.island(Island::Apps).or_else(|| s.island(Island::Pill));
+                    match apps {
+                        Some(r) => (r.x + 12.0, r.cy()),
+                        None => (s.ctx.w * 0.5, s.ctx.h - 60.0),
+                    }
+                });
+                self.open_menu(What::Menu(Menu::WinX), m, x, y);
+            }
+            Key::ColorPicker => self.act(Act::ColorPicker, self.keyboard()),
+            Key::MicMute => {
+                let next = !self.st.sound.mic_muted;
+                self.act(Act::MicMute, self.keyboard());
+                self.say(if next { tr("Microphone muted") } else { tr("Microphone active") }, "");
+            }
+            Key::Snap(sk) => {
+                use keys::SnapKey;
+                use soul_core::layout::SnapZone;
+                let hwnd = wins::foreground();
+                if hwnd != 0 && !self.screens.iter().any(|s| s.input == hwnd || s.show == hwnd) {
+                    match sk {
+                        SnapKey::Left => {
+                            let _ = wins::snap_window(hwnd, SnapZone::LeftHalf);
+                        }
+                        SnapKey::Right => {
+                            let _ = wins::snap_window(hwnd, SnapZone::RightHalf);
+                        }
+                        SnapKey::Up => {
+                            let _ = wins::snap_window(hwnd, SnapZone::TopHalf);
+                        }
+                        SnapKey::Down => {
+                            let _ = wins::snap_window(hwnd, SnapZone::BottomHalf);
+                        }
+                        SnapKey::Maximize => {
+                            let _ = wins::snap_window(hwnd, SnapZone::Maximize);
+                        }
+                        SnapKey::Center => {
+                            let _ = wins::snap_window(hwnd, SnapZone::CenterFocus);
+                        }
+                        SnapKey::Topmost => {
+                            self.act(Act::ToggleTopmost(hwnd), self.keyboard());
+                            return;
+                        }
+                        SnapKey::PrevMonitor => {
+                            let _ = wins::move_monitor(hwnd, -1);
+                        }
+                        SnapKey::NextMonitor => {
+                            let _ = wins::move_monitor(hwnd, 1);
+                        }
+                    }
+                    self.after(Tick::Windows, 120);
+                }
+            }
             Key::Quick => toggle(self, What::Quick(Quick::Main)),
             Key::Tray => {
                 self.open(What::Quick(Quick::Main), Some(self.here()), None);

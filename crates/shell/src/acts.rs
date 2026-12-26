@@ -505,7 +505,151 @@ impl App {
                 self.close(false);
                 crate::pick::colour(&self.link);
             }
-            Act::Quit => self.quit(),
+            Act::KeepAwake(mins) => {
+                self.cancel(Tick::Awake);
+                match mins {
+                    None => {
+                        self.st.keep_awake = None;
+                        power::keep_awake(false);
+                        self.say(tr("Keep awake off"), "");
+                    }
+                    Some(0) => {
+                        self.st.keep_awake = Some(None);
+                        power::keep_awake(true);
+                        self.say(tr("Keeping screen awake"), tr("Until turned off"));
+                    }
+                    Some(m) => {
+                        let until = Instant::now() + Duration::from_secs(m * 60);
+                        self.st.keep_awake = Some(Some(until));
+                        power::keep_awake(true);
+                        self.at(Tick::Awake, until);
+                        self.say(tr("Keeping screen awake"), &soul_core::date::span((m * 60) as i64));
+                    }
+                }
+                self.dirty |= topic::POWER | topic::VIEW;
+            }
+            Act::SetRefreshRate(dev, hz) => {
+                let link = self.link.clone();
+                util::thread("refresh-rate", move || {
+                    let _ = soul_platform::display::set_refresh_rate(&dev, hz);
+                    jobs::displays(&link);
+                });
+            }
+            Act::SetHdr(low, high, tgt, on) => {
+                let link = self.link.clone();
+                util::thread("hdr", move || {
+                    let _ = soul_platform::display::set_hdr(low, high, tgt, on);
+                    jobs::displays(&link);
+                });
+            }
+            Act::ToggleNightLight => {
+                let next = !self.st.night_light.unwrap_or(false);
+                let link = self.link.clone();
+                util::thread("night-light", move || {
+                    if !soul_platform::display::set_night_light(next) {
+                        util::open("ms-settings:nightlight");
+                    }
+                    std::thread::sleep(Duration::from_millis(120));
+                    jobs::displays(&link);
+                });
+                self.st.night_light = Some(next);
+                self.dirty |= topic::POWER | topic::VIEW;
+            }
+            Act::EmptyRecycleBin => {
+                jobs::empty_bin(&self.link, self.link_host());
+            }
+            Act::EjectDrive(letter) => {
+                jobs::eject_drive(&self.link, letter);
+            }
+            Act::DesktopPrev => {
+                soul_platform::desktops::prev();
+                jobs::desktops(&self.link);
+            }
+            Act::DesktopNext => {
+                soul_platform::desktops::next();
+                jobs::desktops(&self.link);
+            }
+            Act::DesktopNew => {
+                soul_platform::desktops::create_new();
+                jobs::desktops(&self.link);
+            }
+            Act::DesktopClose => {
+                soul_platform::desktops::close_current();
+                jobs::desktops(&self.link);
+            }
+            Act::DesktopGo(target) => {
+                soul_platform::desktops::switch_to(self.st.desktops.current, target);
+                self.st.desktops.current = target;
+                self.dirty |= topic::VIEW;
+                jobs::desktops(&self.link);
+            }
+            Act::BoardTab(gallery) => {
+                self.st.board_gallery = gallery;
+                if gallery {
+                    self.st.board_edit = false;
+                    self.set_field(Some(Field::BoardSearch));
+                } else {
+                    self.set_field(None);
+                }
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::BoardCat(cat) => {
+                self.st.board_cat = cat;
+                self.dirty |= topic::VIEW;
+            }
+            Act::BoardEdit => {
+                self.st.board_edit ^= true;
+                self.dirty |= topic::VIEW;
+            }
+            Act::BoardPin(id) => {
+                let default_size = soul_core::widgets::find(&id).map_or(soul_core::config::WidgetSize::Compact, |w| w.default_size);
+                self.set(|c| {
+                    if !c.board.widgets.iter().any(|w| w.id == id) {
+                        c.board.widgets.push(soul_core::config::PinnedWidget { id: id.clone(), size: default_size });
+                    }
+                });
+            }
+            Act::BoardUnpin(id) => {
+                self.set(|c| c.board.widgets.retain(|w| w.id != id));
+            }
+            Act::BoardResize(id) => {
+                self.set(|c| {
+                    if let Some(w) = c.board.widgets.iter_mut().find(|w| w.id == id) {
+                        w.size = soul_core::widgets::next_size(w.size);
+                    }
+                });
+            }
+            Act::BoardMove(id, delta) => {
+                self.set(|c| {
+                    if let Some(i) = c.board.widgets.iter().position(|w| w.id == id) {
+                        let to = (i as isize + delta as isize).clamp(0, c.board.widgets.len().saturating_sub(1) as isize) as usize;
+                        if to != i {
+                            let item = c.board.widgets.remove(i);
+                            c.board.widgets.insert(to, item);
+                        }
+                    }
+                });
+            }
+            Act::CopyImage(path) => {
+                let ok = if let Ok(bytes) = std::fs::read(&path) {
+                    if path.to_ascii_lowercase().ends_with(".png") {
+                        clipboard::write(self.link_host(), &clipboard::Clip::Png(bytes))
+                    } else if let Ok(px) = soul_platform::image::decode(&bytes, 0) {
+                        clipboard::write(self.link_host(), &clipboard::Clip::Image(px))
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if ok {
+                    self.say(tr("Copied image"), "");
+                }
+            }
+            Act::Quit => {
+                power::keep_awake(false);
+                self.quit();
+            }
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
                 pids.dedup();
@@ -611,7 +755,7 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search | Field::Filter | Field::Clips => {}
+            Field::Search | Field::Filter | Field::Clips | Field::BoardSearch => {}
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 let Some(e) = quickadd::parse(&text, today) else { return };
@@ -749,6 +893,9 @@ impl App {
         if taken {
             self.copy(&hex);
             self.keep(StashKind::Text(hex.clone()));
+            self.st.vault.colors.push(hex.clone());
+            self.unsaved.vault = true;
+            self.after(Tick::Save, 500);
             self.say(tr("Copied"), &hex);
         } else {
             self.cursor_tip(hex, x, y);

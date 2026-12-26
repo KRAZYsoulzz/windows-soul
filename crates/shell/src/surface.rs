@@ -4,7 +4,7 @@ use crate::state::{Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
 use soul_compose::glass::{fade, go, scale, zoom};
-use soul_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
+use soul_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave, WaveKind};
 use soul_compose::play;
 use soul_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use soul_core::color::Color;
@@ -366,8 +366,14 @@ impl Page {
         match self.out.wave {
             Some((r, c)) => {
                 let r = px(r, k);
+                let kind = match cx.st.cfg.look.wave_style {
+                    soul_core::config::WaveStyle::Bars => WaveKind::Bars,
+                    soul_core::config::WaveStyle::Wave => WaveKind::Wave,
+                    soul_core::config::WaveStyle::Pulse => WaveKind::Pulse,
+                    soul_core::config::WaveStyle::Minimal => WaveKind::Minimal,
+                };
                 match &mut self.wave {
-                    Some((at, col, w)) if *at == r => {
+                    Some((at, col, w)) if *at == r && w.kind() == kind => {
                         if *col != c {
                             *col = c;
                             w.color(cx.gfx, c)?;
@@ -377,7 +383,7 @@ impl Page {
                         if let Some(w) = self.wave.take() {
                             self.drop_part(&w.2.visual);
                         }
-                        let w = Wave::new(cx.gfx, r, c)?;
+                        let w = Wave::new(cx.gfx, r, c, kind)?;
                         kids.InsertAtTop(&w.visual)?;
                         self.wave = Some((r, c, w));
                     }
