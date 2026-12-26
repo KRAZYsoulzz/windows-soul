@@ -209,7 +209,14 @@ impl App {
                     self.st.toast = None;
                     self.dirty |= topic::NOTES;
                 }
-                if let Some(link) = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::link(&r, &id)) {
+                if id.starts_with("agy:") {
+                    if let Some(hwnd) = self.st.wins.iter().find(|w| w.exe.to_ascii_lowercase().contains("antigravity") || w.title.to_ascii_lowercase().contains("antigravity")).map(|w| w.hwnd) {
+                        self.close(false);
+                        wins::activate(hwnd);
+                    } else if let Some(app_id) = self.st.apps.iter().find(|a| a.name.to_ascii_lowercase().contains("antigravity") || a.target.to_ascii_lowercase().contains("antigravity")).map(|a| a.id.clone()) {
+                        self.act(Act::Launch(app_id), at);
+                    }
+                } else if let Some(link) = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::link(&r, &id)) {
                     self.act(Act::Url(link), at);
                 }
             }

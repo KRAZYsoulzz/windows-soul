@@ -320,7 +320,9 @@ impl App {
             return;
         }
         if let Some(t) = s.tip.filter(|t| !t.is_empty()) {
-            if self.soft && slot != Slot::Pop {
+            let in_open = slot == Slot::Pop
+                || matches!(slot, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&p.what) == Some(i)));
+            if self.soft && !in_open {
                 self.close(false);
             }
             self.shown.tip = Some(Panel { what: What::Tip(t), monitor: mon, from: r });
