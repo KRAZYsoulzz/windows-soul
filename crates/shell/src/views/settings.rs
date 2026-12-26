@@ -186,6 +186,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::Board => tr("Widgets"),
+        Island::Card(id) => soul_core::widgets::find(id).map_or(id, |w| tr(w.name)),
     }
 }
 
@@ -275,6 +276,19 @@ fn rows(l: &mut List, p: Page) {
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed()) {
                 let on = cfg.bar.order.contains(&i);
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
+            }
+            let custom_cards: Vec<&'static str> = cfg
+                .bar
+                .order
+                .iter()
+                .filter_map(|i| match i {
+                    Island::Card(id) => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            for id in custom_cards {
+                let isl = Island::Card(id);
+                l.switch(island_name(isl), tr("Pinned from Widgets gallery"), true, Act::Set(Rc::new(move |c| c.bar.order.retain(|x| *x != isl))));
             }
             l.section(tr("Quick settings tiles"));
             l.note(tr("Choose up to 8 tiles shown inside Quick Settings."));

@@ -94,8 +94,7 @@ impl Engine {
 
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Island {
     Status,
     Pill,
@@ -112,6 +111,60 @@ pub enum Island {
     ScreenTime,
     Wallpaper,
     Board,
+    /// Any widget from the 50-widget catalog pinned directly onto the floating bar (`"card:<id>"`).
+    Card(&'static str),
+}
+
+impl Serialize for Island {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let name: std::borrow::Cow<'static, str> = match self {
+            Island::Status => "status".into(),
+            Island::Pill => "pill".into(),
+            Island::Apps => "apps".into(),
+            Island::Memory => "memory".into(),
+            Island::Cpu => "cpu".into(),
+            Island::Gpu => "gpu".into(),
+            Island::Disk => "disk".into(),
+            Island::Network => "network".into(),
+            Island::Ai => "ai".into(),
+            Island::Hearth => "hearth".into(),
+            Island::Sports => "sports".into(),
+            Island::Github => "github".into(),
+            Island::ScreenTime => "screen-time".into(),
+            Island::Wallpaper => "wallpaper".into(),
+            Island::Board => "board".into(),
+            Island::Card(id) => format!("card:{id}").into(),
+        };
+        s.serialize_str(&name)
+    }
+}
+
+impl<'de> Deserialize<'de> for Island {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(d)?;
+        match raw.as_str() {
+            "status" => Ok(Island::Status),
+            "pill" => Ok(Island::Pill),
+            "apps" => Ok(Island::Apps),
+            "memory" => Ok(Island::Memory),
+            "cpu" => Ok(Island::Cpu),
+            "gpu" => Ok(Island::Gpu),
+            "disk" => Ok(Island::Disk),
+            "network" => Ok(Island::Network),
+            "ai" => Ok(Island::Ai),
+            "hearth" => Ok(Island::Hearth),
+            "sports" => Ok(Island::Sports),
+            "github" => Ok(Island::Github),
+            "screen-time" => Ok(Island::ScreenTime),
+            "wallpaper" => Ok(Island::Wallpaper),
+            "board" => Ok(Island::Board),
+            s if s.starts_with("card:") => {
+                let id = &s[5..];
+                crate::widgets::find(id).map(|w| Island::Card(w.id)).ok_or_else(|| serde::de::Error::custom("unknown widget card island"))
+            }
+            _ => Err(serde::de::Error::custom("unknown island")),
+        }
+    }
 }
 
 impl Island {
@@ -626,6 +679,8 @@ mod tests {
         c.alerts.auto_quiet = vec!["zoom".into(), "obs64".into()];
         c.search.bangs.insert("mdn".into(), "https://developer.mozilla.org/search?q={}".into());
         c.feeds.sports_teams = "nfl:DAL, nba:DAL".into();
+        c.bar.order.push(Island::Card("audio-mixer"));
+        c.bar.order.push(Island::Card("beam"));
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
     #[test]

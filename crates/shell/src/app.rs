@@ -504,7 +504,8 @@ impl App {
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let sw_running = self.st.stopwatch.started.is_some();
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
-        let totp_live = matches!(self.panel(), Some(What::Totp)) || (matches!(self.panel(), Some(What::Board)) && !self.st.totp_accounts.is_empty());
+        let totp_live = matches!(self.panel(), Some(What::Totp | What::Card("totp" | "pomodoro" | "stopwatch" | "clock" | "world-clock")))
+            || (matches!(self.panel(), Some(What::Board)) && !self.st.totp_accounts.is_empty());
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
@@ -1767,6 +1768,13 @@ impl App {
         });
         let island = match &what {
             What::Widget(i) => *i,
+            What::Card(id) => Island::Card(id),
+            What::Shelf if self.st.cfg.bar.order.contains(&Island::Card("drop-shelf")) => Island::Card("drop-shelf"),
+            What::Beam if self.st.cfg.bar.order.contains(&Island::Card("beam")) => Island::Card("beam"),
+            What::Totp if self.st.cfg.bar.order.contains(&Island::Card("totp")) => Island::Card("totp"),
+            What::Quick(Quick::Sound) if self.st.cfg.bar.order.contains(&Island::Card("audio-mixer")) => Island::Card("audio-mixer"),
+            What::Quick(Quick::Display) if self.st.cfg.bar.order.contains(&Island::Card("display")) => Island::Card("display"),
+            What::Weather if self.st.cfg.bar.order.contains(&Island::Card("weather")) => Island::Card("weather"),
             What::Weather | What::Quick(_) => Island::Status,
             What::Windows(_) => Island::Apps,
             _ => Island::Pill,
@@ -1809,7 +1817,7 @@ impl App {
     }
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
-        let watch = matches!(w, What::Quick(Quick::Sound));
+        let watch = matches!(w, What::Quick(Quick::Sound) | What::Board | What::Card("audio-mixer"));
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
@@ -1914,6 +1922,24 @@ impl App {
                     self.st.timer_count = self.timers.len();
                 } else if *page == Page::Tweaks {
                     jobs::refresh_tweaks(&self.link, self.st.cfg.tweaks.guarded.clone());
+                }
+            }
+            What::Card(id) => {
+                self.st.now = util::local_now();
+                match *id {
+                    "display" | "window-rescue" => jobs::displays(&self.link),
+                    "recycle-bin" | "usb-eject" => jobs::storage(&self.link),
+                    "desktops" => jobs::desktops(&self.link),
+                    "dev-ports" => jobs::dev_ports(&self.link),
+                    "git-repos" if !self.st.vault.repos.is_empty() => jobs::repos(&self.link, self.st.vault.repos.clone()),
+                    "tweaks" => jobs::refresh_tweaks(&self.link, self.st.cfg.tweaks.guarded.clone()),
+                    "startup" => jobs::refresh_startup(&self.link),
+                    "battery" => {
+                        self.st.mode = power::mode();
+                        self.st.plans = power::plans();
+                    }
+                    "top-procs" | "uptime" => self.later(Tick::Stats, 0),
+                    _ => {}
                 }
             }
             What::AppsMgr => {

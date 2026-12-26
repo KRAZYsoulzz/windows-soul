@@ -49,6 +49,7 @@ pub fn grows_from(w: &What) -> Option<Island> {
     match w {
         What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update | What::Agents => Some(Island::Pill),
         What::Quick(_) => Some(Island::Status),
+        What::Card(id) => Some(Island::Card(id)),
         _ => None,
     }
 }

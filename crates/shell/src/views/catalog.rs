@@ -12,6 +12,50 @@ use soul_platform::ambient::Soundscape;
 use soul_platform::power::Mode;
 use std::rc::Rc;
 
+/// Which full panel or live popover opens when clicking a widget card (in Gallery, Board, or Bar).
+pub fn open_target(id: &'static str) -> What {
+    match id {
+        "cpu" => What::Widget(Island::Cpu),
+        "gpu" => What::Widget(Island::Gpu),
+        "memory" => What::Widget(Island::Memory),
+        "disks" => What::Widget(Island::Disk),
+        "network" => What::Widget(Island::Network),
+        "ai-limits" => What::Widget(Island::Ai),
+        "hearth" => What::Widget(Island::Hearth),
+        "sports" => What::Widget(Island::Sports),
+        "github" => What::Widget(Island::Github),
+        "screen-time" => What::Widget(Island::ScreenTime),
+        "wallpaper" => What::Widget(Island::Wallpaper),
+        "audio-mixer" => What::Quick(Quick::Sound),
+        "display" => What::Quick(Quick::Display),
+        "battery" => What::Quick(Quick::Power),
+        "weather" => What::Weather,
+        "ai-agents" => What::Agents,
+        "clipboard" => What::Clips,
+        "drop-shelf" => What::Shelf,
+        "beam" => What::Beam,
+        "totp" => What::Totp,
+        "updates" | "startup" => What::AppsMgr,
+        "tweaks" => What::Settings(Page::Tweaks),
+        "media" | "todo" | "calendar" => What::Home,
+        _ => What::Card(id),
+    }
+}
+
+/// Floating glass popover dimensions when a `What::Card` widget opens from the bar or gallery.
+pub fn card_size(id: &str) -> (f32, f32) {
+    match id {
+        "quick-toggles" | "scratchpad" | "dev-ports" | "git-repos" | "snippets" | "habits" | "world-clock" | "workspaces" | "top-procs" | "bookmarks" | "color-studio" => (420.0, 240.0),
+        _ => (380.0, 196.0),
+    }
+}
+
+/// Render a standalone floating glass card for any widget (`What::Card`).
+pub fn draw_card_panel(ui: &mut Ui, id: &'static str) {
+    let r = ui.p.area();
+    draw_widget(ui, id, r, WidgetSize::Wide);
+}
+
 fn header(ui: &mut Ui, a: &mut Rect, glyph: char, title: &str, right: &str) {
     let c = ui.c;
     let mut h = a.cut_top(22.0);
@@ -528,19 +572,20 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             }
         }
         "audio-mixer" => {
+            if !st.board_edit {
+                ui.spot(r, tr("Audio mixer"), 18.0, Act::Open(What::Quick(Quick::Sound))).glow = None;
+            }
             let out_name = st.sound.devices.iter().find(|d| d.id == st.sound.device).map_or(tr("Sound"), |d| d.name.as_str());
             header(ui, &mut a, g::SPEAKER, tr("Audio mixer"), out_name);
             ui.slider(a.cut_top(34.0), if st.sound.muted { 0.0 } else { st.sound.volume }, Some(super::bar::volume_glyph(st)), tr("Volume"), Slide::Volume);
             a.cut_top(8.0);
-            let mut devs = a.cut_top(30.0);
-            for d in st.sound.devices.iter().take(3) {
+            let count = st.sound.devices.len().clamp(1, 3);
+            let devs = a.cut_top(30.0);
+            for (d, cell) in st.sound.devices.iter().take(count).zip(devs.columns(count, 6.0)) {
                 let on = d.id == st.sound.device;
-                let w = ((devs.w) / st.sound.devices.len().clamp(1, 3) as f32).max(60.0);
-                let cell = devs.cut_left(w - 4.0);
-                ui.p.fill(cell, 9.0, if on { c.accent.alpha(0.22) } else { c.track });
+                ui.p.fill(cell, 9.0, if on { c.accent.alpha(0.24) } else { c.track });
                 ui.center(&d.name, cell.inset(6.0, 0.0), 11.5, if on { 600 } else { 400 }, c.text);
                 ui.spot(cell, &d.name, 9.0, Act::Output(d.id.clone()));
-                devs.cut_left(4.0);
             }
         }
         "soundscape" => {
@@ -821,6 +866,9 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             }
         }
         "clipboard" => {
+            if !st.board_edit {
+                ui.spot(r, tr("Clipboard"), 18.0, Act::Open(What::Clips)).glow = None;
+            }
             header(ui, &mut a, g::STASH, tr("Clipboard"), &format!("{}", st.stash.items.len()));
             if st.stash.items.is_empty() {
                 ui.text(tr("Nothing here yet"), a, 12.0, 400, c.dim);
@@ -832,7 +880,6 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                     ui.text(&t, row, 12.0, 400, c.text);
                 }
             }
-            ui.spot(r, tr("Clipboard"), 18.0, Act::Open(What::Clips)).glow = None;
         }
         "profiles" => {
             header(ui, &mut a, g::BOLT, tr("Action profiles"), "");
@@ -852,6 +899,9 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
         // 43–50: WINDOWS POWER TOOLS & DAILY PAIN-POINT FIXES
         // ══════════════════════════════════════════════════════════════════════
         "drop-shelf" => {
+            if !st.board_edit {
+                ui.spot(r, tr("Drop Shelf"), 18.0, Act::Open(What::Shelf)).glow = None;
+            }
             let count = st.shelf.items.len();
             header(ui, &mut a, g::STASH, tr("Drop Shelf"), &if count == 0 { tr("Empty").into() } else { format!("{count}") });
             if st.shelf.items.is_empty() {
@@ -872,9 +922,11 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             } else {
                 ui.button(foot, None, tr("Open"), Kind::Normal, Act::Open(What::Shelf));
             }
-            ui.spot(r, tr("Drop Shelf"), 18.0, Act::Open(What::Shelf)).glow = None;
         }
         "beam" => {
+            if !st.board_edit {
+                ui.spot(r, tr("Soul Beam"), 18.0, Act::Open(What::Beam)).glow = None;
+            }
             let on = st.beam_url.is_some();
             header(ui, &mut a, g::CAST, tr("Soul Beam"), if on { tr("Live") } else { tr("Off") });
             let sub = if on { format!("PIN {} · {} {}", st.beam_token, st.beam_received.len(), tr("received")) } else { tr("Zero-app local Wi-Fi phone transfer").into() };
@@ -884,6 +936,9 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             ui.button(cols[1], None, tr("QR"), Kind::Normal, Act::Open(What::Beam));
         }
         "totp" => {
+            if !st.board_edit {
+                ui.spot(r, tr("2FA Vault"), 18.0, Act::Open(What::Totp)).glow = None;
+            }
             header(ui, &mut a, g::KEY, tr("2FA Vault"), &format!("{}", st.totp_accounts.len()));
             let unix = soul_platform::util::now().max(0) as u64;
             if st.totp_accounts.is_empty() {
@@ -912,10 +967,12 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                         ui.spot(rect(row.x, row.y, row.w + 86.0, row.h), &acc.display_name(), 8.0, Act::TotpCopy(acc.id.clone()));
                     }
                 }
-                ui.spot(r, tr("2FA Vault"), 18.0, Act::Open(What::Totp)).glow = None;
             }
         }
         "tweaks" => {
+            if !st.board_edit {
+                ui.spot(r, tr("Annoyance Shield"), 18.0, Act::Open(What::Settings(Page::Tweaks))).glow = None;
+            }
             let on_n = st.tweaks.iter().filter(|t| t.enabled).count();
             let drift = st.tweaks_drifted.len();
             let badge = if drift > 0 { format!("{drift} {}", tr("drifted")) } else { format!("{on_n}/{}", st.tweaks.len()) };
@@ -933,6 +990,9 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             }
         }
         "updates" => {
+            if !st.board_edit {
+                ui.spot(r, tr("App updates"), 18.0, Act::Open(What::AppsMgr)).glow = None;
+            }
             let n = st.app_updates.len();
             header(ui, &mut a, g::DOWNLOAD, tr("App updates"), &if st.updates_busy { "…".into() } else { format!("{n}") });
             let msg = if st.updates_busy {
@@ -954,6 +1014,9 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             );
         }
         "startup" => {
+            if !st.board_edit {
+                ui.spot(r, tr("Startup apps"), 18.0, Act::Open(What::AppsMgr)).glow = None;
+            }
             let enabled_n = st.startup_items.iter().filter(|i| i.enabled).count();
             header(ui, &mut a, g::SPEED, tr("Startup apps"), &format!("{enabled_n}/{}", st.startup_items.len()));
             for (idx, item) in st.startup_items.iter().take(if large { 5 } else { 2 }).enumerate() {
@@ -1012,5 +1075,13 @@ mod tests {
             let pat = format!("\"{}\" =>", spec.id);
             assert!(src.contains(&pat), "widget '{}' missing bespoke renderer in catalog.rs", spec.id);
         }
+    }
+
+    #[test]
+    fn scrolled_views_never_gate_spots_behind_sees_check() {
+        let board = include_str!("board.rs");
+        assert!(!board.contains("ui.p.sees("), "board.rs must not skip spots behind ui.p.sees() across 480px scroll strips");
+        let tools = include_str!("tools.rs");
+        assert!(!tools.contains("ui.p.sees("), "tools.rs must not skip spots behind ui.p.sees() across 480px scroll strips");
     }
 }

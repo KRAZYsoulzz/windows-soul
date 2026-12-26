@@ -102,6 +102,23 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 i(g::COPY, tr("Copy the path"), Act::Copy(path.clone())),
             ]
         }
+        Menu::BarIsland(island) => {
+            let isl = *island;
+            let mut v = vec![
+                i(
+                    g::UNPIN,
+                    tr("Remove from the bar"),
+                    Act::Set(std::rc::Rc::new(move |c| {
+                        if !isl.fixed() {
+                            c.bar.order.retain(|x| *x != isl);
+                        }
+                    })),
+                ),
+                None,
+            ];
+            v.extend(items(st, &Menu::Bar));
+            v
+        }
         Menu::Bar => {
             let mut v = vec![];
             if st.update.newer().is_some() {

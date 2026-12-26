@@ -154,9 +154,6 @@ fn draw_gallery(ui: &mut Ui, mut a: Rect) {
         let strip = a.cut_top(GALLERY_H);
         a.cut_top(GAP);
         for (spec, cell) in row.iter().zip(strip.columns(COLS, GAP)) {
-            if !ui.p.sees(cell) {
-                continue;
-            }
             gallery_card(ui, spec, cell, c);
         }
     }
@@ -167,6 +164,8 @@ fn gallery_card(ui: &mut Ui, spec: &WidgetSpec, r: Rect, c: soul_core::color::Pa
     let pinned = st.cfg.board.widgets.iter().any(|w| w.id == spec.id);
     ui.p.fill(r, 16.0, if pinned { c.accent.alpha(0.11) } else { c.card });
     ui.p.stroke(r.inset(0.5, 0.5), 15.5, 1.0, if pinned { c.accent.alpha(0.45) } else { c.line });
+    // Register card-body click FIRST so the Bar and Add/Pinned buttons sit cleanly on top (`rposition`).
+    ui.spot(r, tr(spec.name), 16.0, Act::Open(catalog::open_target(spec.id)));
     let mut q = r.inset(14.0, 12.0);
     let mut top = q.cut_top(22.0);
     let cat_txt = tr(spec.cat.label());
@@ -185,30 +184,33 @@ fn gallery_card(ui: &mut Ui, spec: &WidgetSpec, r: Rect, c: soul_core::color::Pa
     let btn_l = if pinned { tr("Pinned") } else { tr("Add") };
     let bw = ui.p.measure(btn_l, 13.0, 600) + 48.0;
     ui.button(foot.cut_right(bw), Some(if pinned { g::CHECK } else { g::ADD }), btn_l, if pinned { Kind::Primary } else { Kind::Normal }, act);
-    if let Some(island) = spec.island {
-        foot.cut_right(6.0);
-        let on_bar = st.cfg.bar.order.contains(&island);
-        let bl = tr("Bar");
-        let iw = ui.p.measure(bl, 11.5, 600) + 20.0;
-        let br = foot.cut_right(iw);
-        ui.p.fill(br, 10.0, if on_bar { c.accent2.alpha(0.24) } else { c.track });
-        ui.center(bl, br, 11.5, 600, if on_bar { c.text } else { c.dim });
-        ui.spot(
-            br,
-            bl,
-            10.0,
-            Act::Set(Rc::new(move |cfg| {
-                if cfg.bar.order.contains(&island) {
-                    if !island.fixed() {
-                        cfg.bar.order.retain(|x| *x != island);
-                    }
-                } else {
-                    cfg.bar.order.push(island);
-                }
-            })),
-        )
-        .role = Role::Toggle(on_bar);
+    // Every single one of the 50 widgets can be pinned directly onto the floating bar.
+    let island = spec.bar_island();
+    foot.cut_right(6.0);
+    let on_bar = st.cfg.bar.order.contains(&island);
+    let bl = tr("Bar");
+    let iw = ui.p.measure(bl, 11.5, 600) + 20.0;
+    let br = foot.cut_right(iw);
+    ui.p.fill(br, 10.0, if on_bar { c.accent.alpha(0.32) } else { c.track });
+    if on_bar {
+        ui.p.stroke(br.inset(0.5, 0.5), 9.5, 1.0, c.accent.alpha(0.75));
     }
+    ui.center(bl, br, 11.5, 600, if on_bar { c.text } else { c.dim });
+    ui.spot(
+        br,
+        &format!("{} · {bl}", tr(spec.name)),
+        10.0,
+        Act::Set(Rc::new(move |cfg| {
+            if cfg.bar.order.contains(&island) {
+                if !island.fixed() {
+                    cfg.bar.order.retain(|x| *x != island);
+                }
+            } else {
+                cfg.bar.order.push(island);
+            }
+        })),
+    )
+    .role = Role::Toggle(on_bar);
     let sz_txt = match spec.default_size {
         WidgetSize::Compact => "1×1",
         WidgetSize::Wide => "2×1",
@@ -222,9 +224,6 @@ fn draw_board(ui: &mut Ui, a: Rect) {
     let (rects, _) = pack(&st.cfg.board.widgets, a.w);
     for (pinned, r) in st.cfg.board.widgets.iter().zip(rects) {
         let r = rect(a.x + r.x, a.y + r.y, r.w, r.h);
-        if !ui.p.sees(r) {
-            continue;
-        }
         ui.card(r);
         if st.board_edit {
             ui.p.stroke(r.inset(1.0, 1.0), 17.0, 1.5, c.accent.alpha(0.6));

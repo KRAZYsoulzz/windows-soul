@@ -73,7 +73,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
     if let Some(whole) = whole(st, i) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
-        s.alt = Act::Open(What::Menu(Menu::Bar));
+        s.alt = if i.fixed() { Act::Open(What::Menu(Menu::Bar)) } else { Act::Open(What::Menu(Menu::BarIsland(i))) };
         s.detail = detail(st, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
@@ -149,6 +149,10 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::Board => Some((tr("Widgets").to_string(), Act::Toggle(What::Board))),
+        Island::Card(id) => {
+            let name = soul_core::widgets::find(id).map_or(id, |s| tr(s.name)).to_string();
+            Some((name, Act::Toggle(super::catalog::open_target(id))))
+        }
         Island::Status | Island::Apps => None,
     }
 }
@@ -491,9 +495,217 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.gap(5.0);
             return;
         }
+        Island::Card(id) => {
+            card_island(f, st, id);
+        }
         _ => {}
     }
     f.gap(14.0);
+}
+
+/// Live compact glass bar pill for any of the 50 catalog widgets pinned to the bar.
+fn card_island(f: &mut Flow, st: &State, id: &'static str) {
+    let c = f.c;
+    match id {
+        "audio-mixer" => {
+            f.icon(volume_glyph(st), 14.5, if st.sound.muted { c.dim } else { c.accent });
+            f.gap(6.0);
+            let txt = if st.sound.muted { tr("Muted").to_string() } else { percent(st.sound.volume) };
+            f.sized(&txt, "100%", 12.5, 600, c.text);
+        }
+        "beam" => {
+            let on = st.beam_url.is_some();
+            if on {
+                f.add(9.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.6, c.good));
+                f.gap(5.0);
+            } else {
+                f.icon(g::CAST, 14.0, c.dim);
+                f.gap(6.0);
+            }
+            f.text(if on { tr("Live") } else { tr("Beam") }, 12.5, 600, if on { c.text } else { c.dim });
+        }
+        "drop-shelf" => {
+            let n = st.shelf.items.len();
+            f.icon(g::STASH, 14.0, if n > 0 { c.accent } else { c.dim });
+            f.gap(6.0);
+            let lbl = if n > 0 { format!("{n}") } else { tr("Drop Shelf").to_string() };
+            f.text(&lbl, 12.5, 600, if n > 0 { c.text } else { c.dim });
+        }
+        "totp" => {
+            f.icon(g::KEY, 14.0, c.accent);
+            f.gap(6.0);
+            f.text("2FA", 12.5, 600, c.text);
+        }
+        "updates" => {
+            let n = st.app_updates.len();
+            f.icon(g::DOWNLOAD, 14.0, if n > 0 { c.accent } else { c.dim });
+            f.gap(6.0);
+            let lbl = if st.updates_busy {
+                "…".into()
+            } else if n > 0 {
+                format!("{n}")
+            } else {
+                tr("Up to date").into()
+            };
+            f.text(&lbl, 12.5, 600, if n > 0 { c.text } else { c.dim });
+        }
+        "startup" => {
+            let n = st.startup_items.iter().filter(|i| i.enabled).count();
+            f.icon(g::SPEED, 14.0, c.dim);
+            f.gap(6.0);
+            f.text(&format!("{n}"), 12.5, 600, c.text);
+        }
+        "tweaks" => {
+            let drift = st.tweaks_drifted.len();
+            f.icon(g::SHIELD, 14.0, if drift > 0 { c.warn } else { c.accent });
+            f.gap(6.0);
+            let lbl = if drift > 0 { format!("{drift}!") } else { tr("Windows").into() };
+            f.text(&lbl, 12.5, 600, if drift > 0 { c.warn } else { c.text });
+        }
+        "soundscape" => {
+            let on = st.ambient != soul_platform::ambient::Soundscape::Off;
+            f.icon(g::HEADPHONES, 14.0, if on { c.accent } else { c.dim });
+            f.gap(6.0);
+            f.text(if on { tr(st.ambient.label()) } else { tr("Soundscape") }, 12.5, 600, if on { c.text } else { c.dim });
+        }
+        "caffeine" => {
+            let on = st.keep_awake.is_some();
+            f.icon(g::COFFEE, 14.0, if on { c.accent } else { c.dim });
+            f.gap(6.0);
+            f.text(if on { tr("Active") } else { tr("Keep awake") }, 12.5, 600, if on { c.text } else { c.dim });
+        }
+        "display" => {
+            f.icon(g::MONITOR, 14.0, c.dim);
+            f.gap(6.0);
+            let lbl = st.displays.first().map_or_else(|| tr("Display").into(), |d| format!("{} Hz", d.hz));
+            f.text(&lbl, 12.5, 600, c.text);
+        }
+        "color-studio" => {
+            if let Some(col) = st.vault.colors.colors.first().and_then(|h| soul_core::color::Color::parse(h)) {
+                f.add(16.0, |ui, r| ui.p.fill(r.center(14.0, 14.0), 4.0, col));
+                f.gap(6.0);
+                f.text(&st.vault.colors.colors[0], 12.0, 600, c.text);
+            } else {
+                f.icon(g::PICKER, 14.0, c.dim);
+                f.gap(6.0);
+                f.text(tr("Color studio"), 12.5, 500, c.dim);
+            }
+        }
+        "pomodoro" => {
+            f.icon(g::FOCUS, 14.0, if st.timer.is_some() { c.accent } else { c.dim });
+            f.gap(6.0);
+            let lbl = st.timer.as_ref().map_or_else(|| tr("Focus").into(), |t| soul_core::date::exact(t.left().as_secs() as i64));
+            f.text(&lbl, 12.5, 600, c.text);
+        }
+        "stopwatch" => {
+            let secs = st.stopwatch.total().as_secs();
+            f.icon(g::TIMER, 14.0, if st.stopwatch.started.is_some() { c.accent } else { c.dim });
+            f.gap(6.0);
+            f.text(&format!("{:02}:{:02}", secs / 60, secs % 60), 12.5, 600, c.text);
+        }
+        "weather" => {
+            if let Some(w) = &st.weather {
+                f.text(sky_glyph(w.sky, w.day), 13.5, 400, c.accent);
+                f.gap(5.0);
+                f.text(&degrees(st, w.temp), 12.5, 600, c.text);
+            } else {
+                f.icon(g::SUN, 14.0, c.dim);
+                f.gap(6.0);
+                f.text(tr("Weather"), 12.5, 500, c.dim);
+            }
+        }
+        "clipboard" => {
+            f.icon(g::STASH, 14.0, c.dim);
+            f.gap(6.0);
+            f.text(&format!("{}", st.stash.items.len()), 12.5, 600, c.text);
+        }
+        "recycle-bin" => {
+            f.icon(g::DELETE, 14.0, if st.recycle_bin.items > 0 { c.accent } else { c.dim });
+            f.gap(6.0);
+            f.text(&format!("{}", st.recycle_bin.items), 12.5, 600, c.text);
+        }
+        "usb-eject" => {
+            f.icon(g::EJECT, 14.0, if !st.removable.is_empty() { c.accent } else { c.dim });
+            f.gap(6.0);
+            f.text(&format!("{} USB", st.removable.len()), 12.5, 600, c.text);
+        }
+        "desktops" => {
+            f.icon(g::APPS, 14.0, c.dim);
+            f.gap(6.0);
+            f.text(&format!("{}/{}", st.desktops.current + 1, st.desktops.count.max(1)), 12.5, 600, c.text);
+        }
+        "privacy" => {
+            let live = !st.in_use.microphone.is_empty() || !st.in_use.camera.is_empty();
+            f.icon(
+                if st.sound.mic_muted { g::MIC_OFF } else { g::MIC },
+                14.0,
+                if live {
+                    c.warn
+                } else if st.sound.mic_muted {
+                    c.accent
+                } else {
+                    c.dim
+                },
+            );
+            f.gap(5.0);
+            f.text(if st.sound.mic_muted { tr("Muted") } else { tr("Mic") }, 12.0, 600, c.text);
+        }
+        "dev-ports" => {
+            f.icon(g::CODE, 14.0, if !st.dev_ports.is_empty() { c.accent } else { c.dim });
+            f.gap(6.0);
+            f.text(&format!(":{}", st.dev_ports.len()), 12.5, 600, c.text);
+        }
+        "ai-agents" => {
+            let n = st.busy_agents().len();
+            f.icon(g::BOLT, 14.0, if n > 0 { c.accent } else { c.dim });
+            f.gap(6.0);
+            f.text(&format!("{n}"), 12.5, 600, c.text);
+        }
+        "battery" => {
+            if let Some(b) = &st.battery {
+                f.icon(battery_glyph(b), 14.5, c.text);
+                f.gap(5.0);
+                f.text(&format!("{}%", b.percent), 12.5, 600, c.text);
+            } else {
+                f.icon(g::BOLT, 14.0, c.dim);
+                f.gap(5.0);
+                f.text(tr("Power"), 12.5, 500, c.dim);
+            }
+        }
+        "media" => {
+            let playing = st.track.as_ref().is_some_and(|t| t.playing);
+            f.icon(if playing { g::PAUSE } else { g::PLAY }, 13.0, if playing { c.accent } else { c.dim });
+            f.gap(6.0);
+            let t: String = st.track.as_ref().map_or_else(|| tr("Media").into(), |t| t.title.chars().take(16).collect());
+            f.text(&t, 12.5, 600, c.text);
+        }
+        "todo" => {
+            let left = st.todos.iter().filter(|t| !t.done).count();
+            f.icon(g::TODO, 14.0, if left > 0 { c.accent } else { c.dim });
+            f.gap(6.0);
+            f.text(&format!("{left}"), 12.5, 600, c.text);
+        }
+        other => {
+            let (gl, lbl) = match other {
+                "quick-toggles" => (g::SETTINGS, tr("Quick Toggles")),
+                "workspaces" | "window-rescue" => (g::WINDOW, tr("Window Rescue")),
+                "clock" | "world-clock" => (g::CLOCK, tr("Clock")),
+                "scratchpad" => (g::NOTE, tr("Scratchpad")),
+                "calendar" => (g::CALENDAR, tr("Agenda")),
+                "countdown" => (g::TIMER, tr("Countdown")),
+                "habits" => (g::CHECK, tr("Habits")),
+                "snippets" => (g::TEXT, tr("Snippets")),
+                "bookmarks" => (g::LINK, tr("Bookmarks")),
+                "git-repos" => (g::FOLDER, tr("Repos")),
+                "profiles" => (g::BOLT, tr("Profiles")),
+                "uptime" | "top-procs" => (g::SPEED, tr("System")),
+                _ => (g::BOARD, soul_core::widgets::find(other).map_or(other, |w| tr(w.name))),
+            };
+            f.icon(gl, 14.0, c.accent);
+            f.gap(6.0);
+            f.text(lbl, 12.5, 600, c.text);
+        }
+    }
 }
 
 /// Seconds since 1970 in UTC; the state keeps local time.

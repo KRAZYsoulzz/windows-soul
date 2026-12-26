@@ -66,9 +66,6 @@ pub fn shelf_body(ui: &mut Ui) {
     for item in &st.shelf.items {
         let row = a.cut_top(52.0);
         a.cut_top(4.0);
-        if !ui.p.sees(row) {
-            continue;
-        }
         ui.p.fill(row, 13.0, c.card);
         let mut q = row.inset(10.0, 0.0);
         ui.icon_button(q.cut_right(28.0).center(26.0, 26.0), g::CLOSE, tr("Remove"), Act::ShelfRemove(item.path.clone()));
@@ -334,9 +331,6 @@ pub fn totp_body(ui: &mut Ui) {
     for acc in &st.totp_accounts {
         let row = a.cut_top(58.0);
         a.cut_top(6.0);
-        if !ui.p.sees(row) {
-            continue;
-        }
         ui.p.fill(row, 14.0, c.card);
         let Some((code, rem)) = acc.code_at(unix) else { continue };
         let period = acc.period.max(1) as f32;
@@ -418,9 +412,6 @@ pub fn apps_mgr_body(ui: &mut Ui) {
         for u in &st.app_updates {
             let row = a.cut_top(52.0);
             a.cut_top(4.0);
-            if !ui.p.sees(row) {
-                continue;
-            }
             ui.p.fill(row, 13.0, c.card);
             let mut q = row.inset(12.0, 0.0);
             let bw = ui.p.measure(tr("Update"), 12.0, 600) + 22.0;
@@ -433,9 +424,6 @@ pub fn apps_mgr_body(ui: &mut Ui) {
         for (idx, item) in st.startup_items.iter().enumerate() {
             let row = a.cut_top(52.0);
             a.cut_top(4.0);
-            if !ui.p.sees(row) {
-                continue;
-            }
             ui.p.fill(row, 13.0, c.card);
             let q = row.inset(12.0, 0.0);
             let w = q.w - 58.0;

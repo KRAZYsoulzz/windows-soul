@@ -265,7 +265,7 @@ impl App {
         match act? {
             Act::App(id) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| What::Windows(t.id.clone())),
             Act::Open(What::Shot) => Some(What::Shot),
-            Act::Toggle(w) if self.st.cfg.bar.hover_open && matches!(w, What::Home | What::Weather | What::Quick(_) | What::Widget(_)) => Some(w.clone()),
+            Act::Toggle(w) if self.st.cfg.bar.hover_open && matches!(w, What::Home | What::Weather | What::Quick(_) | What::Widget(_) | What::Card(_)) => Some(w.clone()),
             _ => None,
         }
     }

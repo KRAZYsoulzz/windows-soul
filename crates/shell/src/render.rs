@@ -161,6 +161,16 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "agents" => What::Agents,
         "board" => What::Board,
+        "board-gallery" => {
+            st.board_gallery = true;
+            st.cfg.bar.order.push(Island::Card("audio-mixer"));
+            st.cfg.bar.order.push(Island::Card("beam"));
+            What::Board
+        }
+        "bar-cards" => {
+            st.cfg.bar.order = vec![Island::Status, Island::Card("audio-mixer"), Island::Card("beam"), Island::Card("drop-shelf"), Island::Pill, Island::Apps, Island::Card("totp"), Island::Board];
+            return Some(vec![]);
+        }
         "board-showcase" => {
             use soul_core::config::{PinnedWidget, WidgetSize};
             let p = |id: &str, size: WidgetSize| PinnedWidget { id: id.into(), size };

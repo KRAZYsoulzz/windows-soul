@@ -39,6 +39,16 @@ pub struct WidgetSpec {
     pub island: Option<Island>,
 }
 
+impl WidgetSpec {
+    /// Every widget in the 50-widget catalog can be pinned straight onto the floating bar.
+    pub const fn bar_island(&self) -> Island {
+        match self.island {
+            Some(i) => i,
+            None => Island::Card(self.id),
+        }
+    }
+}
+
 pub fn next_size(s: WidgetSize) -> WidgetSize {
     match s {
         WidgetSize::Compact => WidgetSize::Wide,
@@ -202,5 +212,17 @@ mod tests {
         assert_eq!(next_size(WidgetSize::Compact), WidgetSize::Wide);
         assert_eq!(next_size(WidgetSize::Wide), WidgetSize::Large);
         assert_eq!(next_size(WidgetSize::Large), WidgetSize::Compact);
+        // Every single widget must have a unique bar_island that round-trips through TOML.
+        let islands: HashSet<Island> = CATALOG.iter().map(WidgetSpec::bar_island).collect();
+        assert_eq!(islands.len(), CATALOG.len(), "every widget must map to a unique bar island");
+        for spec in CATALOG {
+            let mut cfg = crate::config::Config::default();
+            let isl = spec.bar_island();
+            if !cfg.bar.order.contains(&isl) {
+                cfg.bar.order.push(isl);
+            }
+            let back = crate::config::Config::parse(&toml::to_string_pretty(&cfg).unwrap());
+            assert!(back.bar.order.contains(&isl), "island {isl:?} failed TOML round-trip");
+        }
     }
 }

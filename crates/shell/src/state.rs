@@ -51,6 +51,8 @@ pub enum What {
     Switcher,
     Quick(Quick),
     Widget(Island),
+    /// Interactive floating glass popover for any pinned catalog widget on the bar.
+    Card(&'static str),
     Weather,
     /// The windows of one app.
     Windows(String),
@@ -80,6 +82,8 @@ pub enum Menu {
     Uninstall(String),
     File(String),
     Bar,
+    /// Right-click menu on a specific removable bar island (offers 1-click Remove from bar).
+    BarIsland(Island),
     Power,
     /// Native Win+X Power User menu.
     WinX,
