@@ -154,7 +154,7 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             i(g::APPS, tr("Installed apps"), Act::Url("ms-settings:appsfeatures".into())),
             i(g::BOLT, tr("Power options"), Act::Open(What::Quick(Quick::Power))),
             i(g::RESTART, tr("Flush DNS"), Act::FlushDns),
-            i(g::PIN, tr("Save window layout"), Act::WorkspaceSave(String::new())),
+            i(g::MONITOR, tr("Save current layout"), Act::RescueSnapshot),
             None,
             i(g::BOARD, tr("Widgets"), Act::Open(What::Board)),
             i(g::STASH, tr("Drop Shelf"), Act::Open(What::Shelf)),

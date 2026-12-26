@@ -38,8 +38,9 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Sound => {
+            let guard = if !st.in_use.microphone.is_empty() || !st.in_use.camera.is_empty() { 44.0 } else { 0.0 };
             let mics = if st.sound.mic_devices.is_empty() { 0.0 } else { 32.0 + 46.0 + st.sound.mic_devices.len() as f32 * 44.0 };
-            (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + mics + 44.0 + st.sound.sessions.len().max(1) as f32 * 56.0).min(640.0)
+            (PAD * 2.0 + 48.0 + guard + 28.0 + st.sound.devices.len() as f32 * 44.0 + mics + 44.0 + st.sound.sessions.len().max(1) as f32 * 56.0).min(640.0)
         }
         Quick::Power => PAD * 2.0 + 48.0 + 78.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
         Quick::Display => {

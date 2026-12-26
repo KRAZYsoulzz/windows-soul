@@ -47,10 +47,30 @@ pub struct Cargo {
 /// Which island a panel grows out of, if it does.
 pub fn grows_from(w: &What) -> Option<Island> {
     match w {
-        What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update | What::Agents => Some(Island::Pill),
+        What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
         What::Quick(_) => Some(Island::Status),
-        What::Card(id) => Some(Island::Card(id)),
         _ => None,
+    }
+}
+
+/// Whether bar island `i` owns or opened panel `w` (used for hover-open persistence and menu closing).
+pub fn owns_panel(w: &What, i: Island) -> bool {
+    if grows_from(w) == Some(i) {
+        return true;
+    }
+    match (w, i) {
+        (What::Widget(a), b) => *a == b,
+        (What::Card(a), Island::Card(b)) => *a == b,
+        (What::Agents, Island::Pill | Island::Card("ai-agents")) => true,
+        (What::Beam, Island::Card("beam")) => true,
+        (What::Shelf, Island::Card("drop-shelf")) => true,
+        (What::Totp, Island::Card("totp")) => true,
+        (What::Clips, Island::Card("clipboard")) => true,
+        (What::Weather, Island::Status | Island::Card("weather")) => true,
+        (What::Quick(Quick::Sound), Island::Card("audio-mixer")) => true,
+        (What::Quick(Quick::Display), Island::Card("display")) => true,
+        (What::Quick(Quick::Power), Island::Card("battery")) => true,
+        _ => false,
     }
 }
 pub fn in_the_middle(w: &What) -> bool {
@@ -868,5 +888,21 @@ mod tests {
         assert_eq!(Side::of(Scene { news: true, middle: true, ..away }), Side::Pill);
         assert_eq!(Side::of(Scene { middle: true, ..away }), Side::Panel);
         assert!(Side::Pill.shows(Island::Pill) && !Side::Pill.shows(Island::Apps));
+    }
+    #[test]
+    fn floating_cards_and_agents_never_become_ghosts_and_keep_hover_ownership() {
+        // Gallery-opened What::Card panels must float (not claim grows_from a possibly unpinned bar card).
+        assert_eq!(grows_from(&What::Card("dev-ports")), None);
+        assert_eq!(grows_from(&What::Agents), None);
+        // Hover ownership still links every bar card to the panel it opens.
+        assert!(owns_panel(&What::Card("dev-ports"), Island::Card("dev-ports")));
+        assert!(owns_panel(&What::Agents, Island::Card("ai-agents")));
+        assert!(owns_panel(&What::Agents, Island::Pill));
+        assert!(owns_panel(&What::Beam, Island::Card("beam")));
+        assert!(owns_panel(&What::Shelf, Island::Card("drop-shelf")));
+        assert!(owns_panel(&What::Totp, Island::Card("totp")));
+        assert!(owns_panel(&What::Quick(Quick::Sound), Island::Card("audio-mixer")));
+        assert!(owns_panel(&What::Quick(Quick::Sound), Island::Status));
+        assert!(!owns_panel(&What::Beam, Island::Card("totp")));
     }
 }

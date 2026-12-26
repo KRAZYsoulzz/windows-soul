@@ -499,17 +499,17 @@ impl App {
         } else if !stats {
             self.cancel(Tick::Stats);
         }
-        // The second hand: a running timer, a live stopwatch, or a song that is being looked at.
+        // The second hand: a running timer, a live TOTP/clock view, a transient copy badge, or a song being looked at.
         let home = self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Home | What::Board));
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
-        let sw_running = self.st.stopwatch.started.is_some();
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
-        let totp_live = matches!(self.panel(), Some(What::Totp | What::Card("totp" | "pomodoro" | "stopwatch" | "clock" | "world-clock")))
-            || (matches!(self.panel(), Some(What::Board)) && !self.st.totp_accounts.is_empty());
+        let totp_live = matches!(self.panel(), Some(What::Totp | What::Card("totp" | "pomodoro" | "clock")))
+            || (matches!(self.panel(), Some(What::Board)) && !self.st.totp_accounts.is_empty())
+            || self.st.totp_copied_id.is_some();
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
-        } else if (home && (playing || sw_running)) || totp_live {
+        } else if (home && playing) || totp_live {
             self.after(Tick::Second, 1000);
         }
         let want_ping = self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Widget(Island::Network) | What::Board));
@@ -558,8 +558,13 @@ impl App {
                 if self.st.timer.as_ref().is_some_and(|t| t.paused.is_none() && t.left().is_zero()) {
                     self.timer_done();
                 }
-                let need_clock = matches!(self.panel(), Some(What::Totp | What::Board));
-                self.dirty |= topic::TIMER | if need_clock { topic::CLOCK } else { 0 } | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
+                let mut extra = 0;
+                if self.st.totp_copied_id.as_ref().is_some_and(|(_, until)| *until <= Instant::now()) {
+                    self.st.totp_copied_id = None;
+                    extra |= topic::VIEW | topic::CLOCK;
+                }
+                let need_clock = matches!(self.panel(), Some(What::Totp | What::Board | What::Card("totp" | "pomodoro" | "clock")));
+                self.dirty |= extra | topic::TIMER | if need_clock { topic::CLOCK } else { 0 } | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
             }
             Tick::Stats => {
                 let top = match self.shown.panel.as_ref().map(|p| &p.what) {
@@ -1229,22 +1234,15 @@ impl App {
                 st.dev_ports = list;
                 self.dirty |= topic::VIEW;
             }
-            Msg::Repos(list) => {
-                st.repos = list;
-                self.dirty |= topic::VIEW;
-            }
             Msg::ConfigReloaded => {
                 if self.last_config_save.elapsed() < Duration::from_millis(900) {
                     return;
                 }
-                let loaded = Config::load(&file("config.toml"));
+                let mut loaded = Config::load(&file("config.toml"));
+                loaded.repair();
                 if loaded != self.st.cfg {
-                    self.st.cfg = loaded;
-                    self.st.cfg.repair();
-                    self.gfx.shared.set_family(&self.st.cfg.look.font);
-                    self.look();
-                    self.take_over();
-                    self.restyle();
+                    let was = std::mem::replace(&mut self.st.cfg, loaded);
+                    self.apply_config_change(was);
                     self.say(tr("Settings reloaded"), "config.toml");
                 }
             }
@@ -1296,7 +1294,7 @@ impl App {
                     let name = rcv.name.clone();
                     let at = rcv.at;
                     self.st.beam_received.insert(0, rcv);
-                    self.st.beam_received.truncate(12);
+                    self.st.beam_received.truncate(50);
                     if let Some(p) = path_opt {
                         self.st.shelf.add_paths(&[p], at);
                         self.unsaved.shelf = true;
@@ -1772,8 +1770,11 @@ impl App {
             What::Shelf if self.st.cfg.bar.order.contains(&Island::Card("drop-shelf")) => Island::Card("drop-shelf"),
             What::Beam if self.st.cfg.bar.order.contains(&Island::Card("beam")) => Island::Card("beam"),
             What::Totp if self.st.cfg.bar.order.contains(&Island::Card("totp")) => Island::Card("totp"),
+            What::Agents if self.st.cfg.bar.order.contains(&Island::Card("ai-agents")) => Island::Card("ai-agents"),
+            What::Clips if self.st.cfg.bar.order.contains(&Island::Card("clipboard")) => Island::Card("clipboard"),
             What::Quick(Quick::Sound) if self.st.cfg.bar.order.contains(&Island::Card("audio-mixer")) => Island::Card("audio-mixer"),
             What::Quick(Quick::Display) if self.st.cfg.bar.order.contains(&Island::Card("display")) => Island::Card("display"),
+            What::Quick(Quick::Power) if self.st.cfg.bar.order.contains(&Island::Card("battery")) => Island::Card("battery"),
             What::Weather if self.st.cfg.bar.order.contains(&Island::Card("weather")) => Island::Card("weather"),
             What::Weather | What::Quick(_) => Island::Status,
             What::Windows(_) => Island::Apps,
@@ -1861,9 +1862,7 @@ impl App {
                 jobs::storage(&self.link);
                 jobs::desktops(&self.link);
                 jobs::dev_ports(&self.link);
-                if !self.st.vault.repos.is_empty() {
-                    jobs::repos(&self.link, self.st.vault.repos.clone());
-                }
+                jobs::refresh_startup(&self.link);
                 if self.st.board_gallery {
                     self.set_field(Some(Field::BoardSearch));
                 }
@@ -1928,17 +1927,13 @@ impl App {
                 self.st.now = util::local_now();
                 match *id {
                     "display" | "window-rescue" => jobs::displays(&self.link),
-                    "recycle-bin" | "usb-eject" => jobs::storage(&self.link),
                     "desktops" => jobs::desktops(&self.link),
                     "dev-ports" => jobs::dev_ports(&self.link),
-                    "git-repos" if !self.st.vault.repos.is_empty() => jobs::repos(&self.link, self.st.vault.repos.clone()),
                     "tweaks" => jobs::refresh_tweaks(&self.link, self.st.cfg.tweaks.guarded.clone()),
-                    "startup" => jobs::refresh_startup(&self.link),
                     "battery" => {
                         self.st.mode = power::mode();
                         self.st.plans = power::plans();
                     }
-                    "top-procs" | "uptime" => self.later(Tick::Stats, 0),
                     _ => {}
                 }
             }
@@ -2276,12 +2271,17 @@ impl App {
         let was = self.st.cfg.clone();
         f(&mut self.st.cfg);
         self.st.cfg.repair();
-        let now = self.st.cfg.clone();
-        if was == now {
+        if was == self.st.cfg {
             return;
         }
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
+        self.apply_config_change(was);
+    }
+
+    /// Apply side effects of moving from `was` to `self.st.cfg` (shared by UI edits and config.toml hot-reload).
+    fn apply_config_change(&mut self, was: Config) {
+        let now = self.st.cfg.clone();
         if was.look != now.look || was.general.language != now.general.language {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);

@@ -334,23 +334,12 @@ pub enum Act {
     OcrImage(String),
     StashTransform(u64, soul_core::stash::Transform),
     SetProfile(soul_core::config::Profile),
-    StopwatchToggle,
-    StopwatchLap,
-    StopwatchReset,
     NoteAdd(String),
     NoteRemove(u64),
     NoteCopy(u64),
     FlushDns,
-    WorkspaceSave(String),
-    WorkspaceRestore(usize),
-    WorkspaceDelete(usize),
     Soundscape(os::ambient::Soundscape),
     ExportBackup,
-    HabitToggle(usize),
-    HabitAdd(String),
-    MilestoneDelete(usize),
-    BookmarkDelete(usize),
-    WorldClockDelete(usize),
     Quit,
     RestartExplorer,
 }
@@ -469,18 +458,6 @@ pub enum Pill {
     Idle,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct Stopwatch {
-    pub started: Option<Instant>,
-    pub elapsed: Duration,
-    pub laps: Vec<Duration>,
-}
-impl Stopwatch {
-    pub fn total(&self) -> Duration {
-        self.elapsed + self.started.map_or(Duration::ZERO, |s| s.elapsed())
-    }
-}
-
 pub struct State {
     pub cfg: Config,
     pub look: os::util::SystemLook,
@@ -533,8 +510,6 @@ pub struct State {
     pub pings: VecDeque<u32>,
     pub top: Vec<os::stats::Process>,
     pub dev_ports: Vec<os::dev::DevPort>,
-    pub repos: Vec<os::dev::RepoStatus>,
-    pub stopwatch: Stopwatch,
     pub pomo_round: u8,
     pub pomo_break: bool,
     pub ambient: os::ambient::Soundscape,
@@ -624,7 +599,7 @@ pub struct State {
     /// DPAPI-encrypted local 2FA TOTP accounts.
     pub totp_accounts: Vec<soul_core::totp::TotpAccount>,
     pub totp_error: String,
-    pub totp_copied_id: Option<String>,
+    pub totp_copied_id: Option<(String, Instant)>,
     pub monitor: isize,
     pub claude_ready: bool,
     pub autostart: bool,
@@ -678,8 +653,6 @@ impl State {
             pings: Default::default(),
             top: vec![],
             dev_ports: vec![],
-            repos: vec![],
-            stopwatch: Default::default(),
             pomo_round: 0,
             pomo_break: false,
             ambient: os::ambient::Soundscape::Off,
@@ -760,6 +733,9 @@ impl State {
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)
+    }
+    pub fn is_totp_copied(&self, id: &str) -> bool {
+        self.totp_copied_id.as_ref().is_some_and(|(cur, until)| cur == id && *until > Instant::now())
     }
     pub fn h24(&self) -> bool {
         use soul_core::config::Clock;

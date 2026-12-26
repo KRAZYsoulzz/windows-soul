@@ -1,7 +1,7 @@
 //! Doing what was asked for.
 use crate::app::{App, Tick};
 use crate::jobs;
-use crate::overlay::{grows_from, Slot};
+use crate::overlay::{owns_panel, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
@@ -34,7 +34,7 @@ impl App {
             Act::None | Act::Slide(_) => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
-                if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(p) != Some(i))) {
+                if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| !owns_panel(p, i))) {
                     self.close(false);
                 }
                 self.open_menu(What::Menu(m), at.monitor, at.x, at.y)
@@ -49,7 +49,13 @@ impl App {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = matches!(w, What::Widget(soul_core::config::Island::Apps)).then_some(at.from);
+                    let from = if matches!(w, What::Widget(soul_core::config::Island::Apps)) {
+                        Some(at.from)
+                    } else if let Slot::Bar(clicked) = at.slot {
+                        self.screen(at.monitor).and_then(|s| s.island(clicked))
+                    } else {
+                        None
+                    };
                     self.open(w, Some(at.monitor), from)
                 }
             }
@@ -755,7 +761,7 @@ impl App {
                 let unix = util::now().max(0) as u64;
                 if let Some((name, code)) = self.st.totp_accounts.iter().find(|a| a.id == id).and_then(|a| Some((a.display_name(), a.code_at(unix)?.0))) {
                     if self.copy(&code) {
-                        self.st.totp_copied_id = Some(id);
+                        self.st.totp_copied_id = Some((id, Instant::now() + Duration::from_secs(2)));
                         self.say(&format!("{name}: {code}"), tr("Copied to clipboard"));
                         self.dirty |= topic::VIEW | topic::CLOCK;
                         if self.panel() == Some(&What::Start) {
@@ -938,26 +944,6 @@ impl App {
                 self.say(tr("Profile active"), &format!("{prof:?}"));
                 self.dirty |= topic::POWER | topic::VIEW;
             }
-            Act::StopwatchToggle => {
-                if let Some(s) = self.st.stopwatch.started.take() {
-                    self.st.stopwatch.elapsed += s.elapsed();
-                } else {
-                    self.st.stopwatch.started = Some(Instant::now());
-                }
-                self.dirty |= topic::TIMER | topic::VIEW;
-            }
-            Act::StopwatchLap => {
-                let t = self.st.stopwatch.total();
-                if !t.is_zero() {
-                    self.st.stopwatch.laps.insert(0, t);
-                    self.st.stopwatch.laps.truncate(8);
-                    self.dirty |= topic::TIMER | topic::VIEW;
-                }
-            }
-            Act::StopwatchReset => {
-                self.st.stopwatch = Default::default();
-                self.dirty |= topic::TIMER | topic::VIEW;
-            }
             Act::NoteAdd(body) => {
                 let body = body.trim().to_string();
                 if !body.is_empty() {
@@ -987,61 +973,6 @@ impl App {
             Act::FlushDns => {
                 jobs::flush_dns(&self.link);
             }
-            Act::WorkspaceSave(name) => {
-                let name = if name.trim().is_empty() { format!("Workspace {}", self.st.vault.workspaces.len() + 1) } else { name.trim().to_string() };
-                let mut windows = vec![];
-                for w in &self.st.wins {
-                    if w.minimized {
-                        continue;
-                    }
-                    if let Some((x, y, ww, wh, maximized)) = wins::window_rect(w.hwnd) {
-                        let app_id = self.st.owner.get(&w.hwnd).cloned().unwrap_or_default();
-                        windows.push(soul_core::store::SavedWindow { app_id, exe: w.exe.clone(), x, y, w: ww, h: wh, maximized });
-                    }
-                }
-                if windows.is_empty() {
-                    self.say(tr("No open windows to save"), "");
-                } else {
-                    let count = windows.len();
-                    self.st.vault.workspaces.retain(|ws| !ws.name.eq_ignore_ascii_case(&name));
-                    self.st.vault.workspaces.insert(0, soul_core::store::Workspace { name: name.clone(), windows });
-                    self.st.vault.workspaces.truncate(12);
-                    self.unsaved.vault = true;
-                    self.after(Tick::Save, 500);
-                    self.say(&format!("{} ({count})", tr("Workspace saved")), &name);
-                    self.dirty |= topic::VIEW;
-                }
-            }
-            Act::WorkspaceRestore(idx) => {
-                if let Some(ws) = self.st.vault.workspaces.get(idx).cloned() {
-                    self.close(false);
-                    let mut moved = 0usize;
-                    let mut used = std::collections::HashSet::new();
-                    for sw in &ws.windows {
-                        if let Some(w) = self.st.wins.iter().find(|w| !used.contains(&w.hwnd) && (w.exe.eq_ignore_ascii_case(&sw.exe) || self.st.owner.get(&w.hwnd) == Some(&sw.app_id))) {
-                            used.insert(w.hwnd);
-                            if wins::apply_rect(w.hwnd, sw.x, sw.y, sw.w, sw.h, sw.maximized) {
-                                moved += 1;
-                            }
-                        } else if !sw.app_id.is_empty() {
-                            let id = sw.app_id.clone();
-                            util::thread("ws-launch", move || {
-                                apps::launch(&id, false);
-                            });
-                        }
-                    }
-                    self.say(&ws.name, &format!("{moved} {}", tr("windows restored")));
-                    self.after(Tick::Windows, 250);
-                }
-            }
-            Act::WorkspaceDelete(idx) => {
-                if idx < self.st.vault.workspaces.len() {
-                    self.st.vault.workspaces.remove(idx);
-                    self.unsaved.vault = true;
-                    self.after(Tick::Save, 500);
-                    self.dirty |= topic::VIEW;
-                }
-            }
             Act::Soundscape(mode) => {
                 let next = if self.st.ambient == mode { soul_platform::ambient::Soundscape::Off } else { mode };
                 self.st.ambient = next;
@@ -1058,48 +989,6 @@ impl App {
                     self.say(tr("Backup exported"), &format!("backup-{date}.toml"));
                 } else {
                     self.say(tr("That did not work"), "");
-                }
-            }
-            Act::HabitToggle(idx) => {
-                let today = self.st.today();
-                if let Some(h) = self.st.vault.habits.get_mut(idx) {
-                    h.toggle(today);
-                    self.unsaved.vault = true;
-                    self.after(Tick::Save, 500);
-                    self.dirty |= topic::VIEW;
-                }
-            }
-            Act::HabitAdd(name) => {
-                let name = name.trim().to_string();
-                if !name.is_empty() {
-                    self.st.vault.habits.push(soul_core::store::Habit { name, days: vec![] });
-                    self.unsaved.vault = true;
-                    self.after(Tick::Save, 500);
-                    self.dirty |= topic::VIEW;
-                }
-            }
-            Act::MilestoneDelete(idx) => {
-                if idx < self.st.vault.milestones.len() {
-                    self.st.vault.milestones.remove(idx);
-                    self.unsaved.vault = true;
-                    self.after(Tick::Save, 500);
-                    self.dirty |= topic::VIEW;
-                }
-            }
-            Act::BookmarkDelete(idx) => {
-                if idx < self.st.vault.bookmarks.len() {
-                    self.st.vault.bookmarks.remove(idx);
-                    self.unsaved.vault = true;
-                    self.after(Tick::Save, 500);
-                    self.dirty |= topic::VIEW;
-                }
-            }
-            Act::WorldClockDelete(idx) => {
-                if idx < self.st.vault.clocks.len() {
-                    self.st.vault.clocks.remove(idx);
-                    self.unsaved.vault = true;
-                    self.after(Tick::Save, 500);
-                    self.dirty |= topic::VIEW;
                 }
             }
             Act::Quit => {

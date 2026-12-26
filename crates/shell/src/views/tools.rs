@@ -363,7 +363,7 @@ pub fn totp_body(ui: &mut Ui) {
         let mut q = row.inset(12.0, 4.0);
         ui.icon_button(q.cut_right(28.0).center(26.0, 26.0), g::DELETE, tr("Delete"), Act::TotpDelete(acc.id.clone()));
         q.cut_right(4.0);
-        let copied = st.totp_copied_id.as_deref() == Some(acc.id.as_str());
+        let copied = st.is_totp_copied(&acc.id);
         let formatted = if code.len() == 6 { format!("{} {}", &code[..3], &code[3..]) } else { code.clone() };
         let cw = 112.0;
         let code_r = q.cut_right(cw);

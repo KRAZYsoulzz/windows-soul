@@ -503,7 +503,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     f.gap(14.0);
 }
 
-/// Live compact glass bar pill for any of the 50 catalog widgets pinned to the bar.
+/// Live compact glass bar pill for any of the curated catalog widgets pinned to the bar.
 fn card_island(f: &mut Flow, st: &State, id: &'static str) {
     let c = f.c;
     match id {
@@ -549,12 +549,6 @@ fn card_island(f: &mut Flow, st: &State, id: &'static str) {
             };
             f.text(&lbl, 12.5, 600, if n > 0 { c.text } else { c.dim });
         }
-        "startup" => {
-            let n = st.startup_items.iter().filter(|i| i.enabled).count();
-            f.icon(g::SPEED, 14.0, c.dim);
-            f.gap(6.0);
-            f.text(&format!("{n}"), 12.5, 600, c.text);
-        }
         "tweaks" => {
             let drift = st.tweaks_drifted.len();
             f.icon(g::SHIELD, 14.0, if drift > 0 { c.warn } else { c.accent });
@@ -567,12 +561,6 @@ fn card_island(f: &mut Flow, st: &State, id: &'static str) {
             f.icon(g::HEADPHONES, 14.0, if on { c.accent } else { c.dim });
             f.gap(6.0);
             f.text(if on { tr(st.ambient.label()) } else { tr("Soundscape") }, 12.5, 600, if on { c.text } else { c.dim });
-        }
-        "caffeine" => {
-            let on = st.keep_awake.is_some();
-            f.icon(g::COFFEE, 14.0, if on { c.accent } else { c.dim });
-            f.gap(6.0);
-            f.text(if on { tr("Active") } else { tr("Keep awake") }, 12.5, 600, if on { c.text } else { c.dim });
         }
         "display" => {
             f.icon(g::MONITOR, 14.0, c.dim);
@@ -597,12 +585,6 @@ fn card_island(f: &mut Flow, st: &State, id: &'static str) {
             let lbl = st.timer.as_ref().map_or_else(|| tr("Focus").into(), |t| soul_core::date::exact(t.left().as_secs() as i64));
             f.text(&lbl, 12.5, 600, c.text);
         }
-        "stopwatch" => {
-            let secs = st.stopwatch.total().as_secs();
-            f.icon(g::TIMER, 14.0, if st.stopwatch.started.is_some() { c.accent } else { c.dim });
-            f.gap(6.0);
-            f.text(&format!("{:02}:{:02}", secs / 60, secs % 60), 12.5, 600, c.text);
-        }
         "weather" => {
             if let Some(w) = &st.weather {
                 f.text(sky_glyph(w.sky, w.day), 13.5, 400, c.accent);
@@ -619,36 +601,10 @@ fn card_island(f: &mut Flow, st: &State, id: &'static str) {
             f.gap(6.0);
             f.text(&format!("{}", st.stash.items.len()), 12.5, 600, c.text);
         }
-        "recycle-bin" => {
-            f.icon(g::DELETE, 14.0, if st.recycle_bin.items > 0 { c.accent } else { c.dim });
-            f.gap(6.0);
-            f.text(&format!("{}", st.recycle_bin.items), 12.5, 600, c.text);
-        }
-        "usb-eject" => {
-            f.icon(g::EJECT, 14.0, if !st.removable.is_empty() { c.accent } else { c.dim });
-            f.gap(6.0);
-            f.text(&format!("{} USB", st.removable.len()), 12.5, 600, c.text);
-        }
         "desktops" => {
             f.icon(g::APPS, 14.0, c.dim);
             f.gap(6.0);
             f.text(&format!("{}/{}", st.desktops.current + 1, st.desktops.count.max(1)), 12.5, 600, c.text);
-        }
-        "privacy" => {
-            let live = !st.in_use.microphone.is_empty() || !st.in_use.camera.is_empty();
-            f.icon(
-                if st.sound.mic_muted { g::MIC_OFF } else { g::MIC },
-                14.0,
-                if live {
-                    c.warn
-                } else if st.sound.mic_muted {
-                    c.accent
-                } else {
-                    c.dim
-                },
-            );
-            f.gap(5.0);
-            f.text(if st.sound.mic_muted { tr("Muted") } else { tr("Mic") }, 12.0, 600, c.text);
         }
         "dev-ports" => {
             f.icon(g::CODE, 14.0, if !st.dev_ports.is_empty() { c.accent } else { c.dim });
@@ -755,17 +711,11 @@ fn card_island(f: &mut Flow, st: &State, id: &'static str) {
         other => {
             let (gl, lbl) = match other {
                 "quick-toggles" => (g::SETTINGS, tr("Quick Toggles")),
-                "workspaces" | "window-rescue" => (g::WINDOW, tr("Window Rescue")),
-                "clock" | "world-clock" => (g::CLOCK, tr("Clock")),
+                "window-rescue" => (g::WINDOW, tr("Window Rescue")),
+                "clock" => (g::CLOCK, tr("Clock")),
                 "scratchpad" => (g::NOTE, tr("Scratchpad")),
                 "calendar" => (g::CALENDAR, tr("Agenda")),
-                "countdown" => (g::TIMER, tr("Countdown")),
-                "habits" => (g::CHECK, tr("Habits")),
                 "snippets" => (g::TEXT, tr("Snippets")),
-                "bookmarks" => (g::LINK, tr("Bookmarks")),
-                "git-repos" => (g::FOLDER, tr("Repos")),
-                "profiles" => (g::BOLT, tr("Profiles")),
-                "uptime" | "top-procs" => (g::SPEED, tr("System")),
                 _ => (g::BOARD, soul_core::widgets::find(other).map_or(other, |w| tr(w.name))),
             };
             f.icon(gl, 14.0, c.accent);

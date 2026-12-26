@@ -83,7 +83,6 @@ pub enum Msg {
     Ping(Option<u32>),
     DnsFlushed(bool),
     DevPorts(Vec<os::dev::DevPort>),
-    Repos(Vec<os::dev::RepoStatus>),
     ConfigReloaded,
     PeekLoaded(Option<os::peek::PeekData>),
     ShelfZipped(Result<(String, usize), String>),
@@ -854,14 +853,6 @@ pub fn dev_ports(link: &Link) {
     let link = link.clone();
     thread("dev-ports", move || {
         link.send(Msg::DevPorts(os::dev::dev_ports()));
-    });
-}
-
-pub fn repos(link: &Link, paths: Vec<String>) {
-    let link = link.clone();
-    thread("git-repos", move || {
-        let out: Vec<_> = paths.iter().filter_map(|p| os::dev::repo_status(p)).collect();
-        link.send(Msg::Repos(out));
     });
 }
 

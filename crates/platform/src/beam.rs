@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const MAX_UPLOAD_BYTES: usize = 100 * 1024 * 1024;
+const MAX_UPLOAD_BYTES: u64 = 512 * 1024 * 1024;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,8 +112,8 @@ pub fn start(initial: SharedBeamData, post: Post<BeamEvent>) -> Option<BeamHandl
                     }
                     last_hit = Instant::now();
                     let _ = stream.set_nonblocking(false);
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-                    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(120)));
                     let tok2 = tok.clone();
                     let s2 = s_ref.clone();
                     let cb2 = p_cb.clone();
@@ -145,7 +145,7 @@ fn handle_client(mut stream: TcpStream, token: &str, shared: &Arc<Mutex<SharedBe
         return;
     }
     let (method, target) = (parts[0], parts[1]);
-    let mut content_len = 0usize;
+    let mut content_len = 0u64;
     let mut line = String::new();
     loop {
         line.clear();
@@ -181,50 +181,63 @@ fn handle_client(mut stream: TcpStream, token: &str, shared: &Arc<Mutex<SharedBe
             let idx = p.trim_start_matches("/file/").parse::<usize>().ok();
             let entry = idx.and_then(|i| shared.lock().ok()?.shelf.get(i).cloned());
             if let Some((fpath, fname, _)) = entry {
-                if let Ok(bytes) = std::fs::read(&fpath) {
-                    let safe = sanitize_filename(&fname);
-                    let hdr = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"{safe}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        bytes.len()
-                    );
-                    let _ = stream.write_all(hdr.as_bytes());
-                    let _ = stream.write_all(&bytes);
-                    return;
+                if let Ok(mut file) = std::fs::File::open(&fpath) {
+                    if let Ok(meta) = file.metadata() {
+                        if meta.is_file() {
+                            let safe = sanitize_filename(&fname);
+                            let hdr = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"{safe}\"\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                                meta.len()
+                            );
+                            if stream.write_all(hdr.as_bytes()).is_ok() {
+                                let _ = std::io::copy(&mut file, &mut stream);
+                            }
+                            return;
+                        }
+                    }
                 }
             }
             send_resp(&mut stream, "404 Not Found", "text/plain", b"File not found");
         }
         ("POST", "/upload") => {
             if content_len == 0 || content_len > MAX_UPLOAD_BYTES {
-                send_resp(&mut stream, "413 Payload Too Large", "text/plain", b"File must be 1 B - 100 MB");
+                send_resp(&mut stream, "413 Payload Too Large", "text/plain", b"File must be 1 B - 512 MB");
                 return;
             }
             let raw_name = query_param(query, "name").unwrap_or_else(|| "beam-file.bin".into());
             let safe_name = sanitize_filename(&raw_name);
-            let mut body = vec![0u8; content_len];
-            if reader.read_exact(&mut body).is_err() {
-                send_resp(&mut stream, "400 Bad Request", "text/plain", b"Incomplete upload");
-                return;
-            }
             let dest = unique_beam_path(&safe_name);
             if let Some(parent) = dest.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            if std::fs::write(&dest, &body).is_err() {
+            let Ok(mut out) = std::fs::File::create(&dest) else {
                 send_resp(&mut stream, "500 Internal Server Error", "text/plain", b"Failed to save file");
                 return;
+            };
+            let copied = {
+                let mut limited = (&mut reader).take(content_len);
+                std::io::copy(&mut limited, &mut out)
+            };
+            drop(out);
+            match copied {
+                Ok(n) if n == content_len => {
+                    let final_name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(safe_name);
+                    let path_str = dest.to_string_lossy().into_owned();
+                    post(BeamEvent::Received(BeamReceived { name: final_name, path: Some(path_str), text: None, size: n, at: crate::util::now() }));
+                    send_resp(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
+                }
+                _ => {
+                    let _ = std::fs::remove_file(&dest);
+                    send_resp(&mut stream, "400 Bad Request", "text/plain", b"Incomplete upload");
+                }
             }
-            let final_name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(safe_name);
-            let path_str = dest.to_string_lossy().into_owned();
-            post(BeamEvent::Received(BeamReceived { name: final_name, path: Some(path_str), text: None, size: body.len() as u64, at: crate::util::now() }));
-            send_resp(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
         }
         ("POST", "/text") => {
             if content_len == 0 || content_len > 256 * 1024 {
                 send_resp(&mut stream, "400 Bad Request", "text/plain", b"Empty or oversized text");
                 return;
             }
-            let mut body = vec![0u8; content_len];
+            let mut body = vec![0u8; content_len as usize];
             if reader.read_exact(&mut body).is_err() {
                 return;
             }
@@ -279,12 +292,24 @@ fn pct_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn is_reserved_windows_name(stem: &str) -> bool {
+    let up = stem.to_ascii_uppercase();
+    matches!(
+        up.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    )
+}
+
 pub fn sanitize_filename(raw: &str) -> String {
     let leaf = raw.rsplit(['/', '\\']).next().unwrap_or("file.bin");
     let clean: String = leaf.chars().filter(|c| !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') && !c.is_control()).take(120).collect();
     let trimmed = clean.trim().trim_matches('.');
     if trimmed.is_empty() {
-        "beam-file.bin".into()
+        return "beam-file.bin".into();
+    }
+    let stem = trimmed.split('.').next().unwrap_or(trimmed).trim();
+    if is_reserved_windows_name(stem) {
+        format!("_{trimmed}")
     } else {
         trimmed.to_string()
     }
@@ -372,20 +397,67 @@ async function sendText() {{
   const r = await fetch('/text?t=' + encodeURIComponent(T), {{ method:'POST', body: el.value }});
   if (r.ok) {{ st.textContent = 'Copied to PC clipboard!'; el.value = ''; }}
 }}
+async function copyText(str) {{
+  if (navigator.clipboard && window.isSecureContext) {{
+    try {{ await navigator.clipboard.writeText(str); return true; }} catch (_) {{}}
+  }}
+  const ta = document.createElement('textarea');
+  ta.value = str;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {{ ok = document.execCommand('copy'); }} catch (_) {{}}
+  document.body.removeChild(ta);
+  return ok;
+}}
 async function loadPc() {{
   const r = await fetch('/shelf?t=' + encodeURIComponent(T));
   if (!r.ok) return;
   const d = await r.json();
   const box = document.getElementById('pc');
-  let html = '';
+  box.textContent = '';
+  let count = 0;
   if (d.clipboard) {{
-    const esc = d.clipboard.replace(/</g,'&lt;').slice(0,180);
-    html += '<div class="item"><span style="font-size:13px;color:#cfd6e4">' + esc + '</span><a href="#" onclick="navigator.clipboard.writeText(' + JSON.stringify(d.clipboard) + ');this.textContent=\'Copied\';return false;">Copy</a></div>';
+    count++;
+    const row = document.createElement('div');
+    row.className = 'item';
+    const sp = document.createElement('span');
+    sp.style.cssText = 'font-size:13px;color:#cfd6e4;word-break:break-word';
+    sp.textContent = d.clipboard.slice(0, 180);
+    const a = document.createElement('a');
+    a.href = '#';
+    a.textContent = 'Copy';
+    a.addEventListener('click', async (ev) => {{
+      ev.preventDefault();
+      const ok = await copyText(d.clipboard);
+      a.textContent = ok ? 'Copied' : 'Select';
+    }});
+    row.appendChild(sp);
+    row.appendChild(a);
+    box.appendChild(row);
   }}
   (d.shelf || []).forEach(f => {{
-    html += '<div class="item"><span>' + f.name.replace(/</g,'&lt;') + '</span><a href="/file/' + f.idx + '?t=' + encodeURIComponent(T) + '">Download</a></div>';
+    count++;
+    const row = document.createElement('div');
+    row.className = 'item';
+    const sp = document.createElement('span');
+    sp.textContent = f.name;
+    const a = document.createElement('a');
+    a.href = '/file/' + f.idx + '?t=' + encodeURIComponent(T);
+    a.textContent = 'Download';
+    row.appendChild(sp);
+    row.appendChild(a);
+    box.appendChild(row);
   }});
-  box.innerHTML = html || '<div style="color:#8b95a7;font-size:13px">Park files in Windows Soul Drop Shelf to download them here.</div>';
+  if (count === 0) {{
+    const empty = document.createElement('div');
+    empty.style.cssText = 'color:#8b95a7;font-size:13px';
+    empty.textContent = 'Park files in Windows Soul Drop Shelf to download them here.';
+    box.appendChild(empty);
+  }}
 }}
 loadPc();
 </script>
@@ -403,5 +475,17 @@ mod tests {
         assert_eq!(sanitize_filename(r"..\..\evil<file>:name?.png"), "evilfilename.png");
         assert_eq!(sanitize_filename("..."), "beam-file.bin");
         assert_eq!(sanitize_filename("IMG_2048.JPG"), "IMG_2048.JPG");
+        assert_eq!(sanitize_filename("CON"), "_CON");
+        assert_eq!(sanitize_filename("nul.txt"), "_nul.txt");
+        assert_eq!(sanitize_filename("com1.log"), "_com1.log");
+        assert_eq!(sanitize_filename("LPT9"), "_LPT9");
+    }
+
+    #[test]
+    fn page_html_uses_safe_dom_and_lan_copy_fallback() {
+        let html = page_html("ABCDEF");
+        assert!(!html.contains("box.innerHTML"), "must build DOM safely without innerHTML XSS");
+        assert!(!html.contains("JSON.stringify(d.clipboard)"), "must not embed clipboard text in inline onclick");
+        assert!(html.contains("execCommand('copy')"), "must provide HTTP LAN clipboard fallback");
     }
 }

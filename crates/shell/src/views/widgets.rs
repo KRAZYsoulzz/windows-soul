@@ -20,7 +20,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Weather => (400.0, 376.0),
         What::Agents => {
             let n = st.agents.as_ref().map_or(0, Vec::len);
-            (416.0, (PAD * 2.0 + 38.0 + if n == 0 { 140.0 } else { (n.min(6) as f32 * 56.0) + 12.0 }).min(max))
+            (416.0, (PAD * 2.0 + 38.0 + if n == 0 { 140.0 } else { (n.min(6) as f32 * 52.0) + 8.0 }).min(max))
         }
         What::Windows(id) => {
             let n = windows(st, id).len().max(1);
@@ -31,10 +31,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Gpu => (360.0, PAD * 2.0 + 34.0 + 88.0 + 78.0 + 34.0 + 4.0 * 38.0),
             Island::Network => (368.0, PAD * 2.0 + 30.0 + 150.0 + 70.0 + 52.0 + 40.0),
-            Island::Disk => {
-                let rem = if st.removable.is_empty() { 0.0 } else { 26.0 + st.removable.len() as f32 * 44.0 + 6.0 };
-                (344.0, (PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + rem + 64.0 + 44.0).min(max))
-            }
+            Island::Disk => (344.0, (PAD * 2.0 + 34.0 + disk_body_height(st) + 42.0).min(max).min(560.0)),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Hearth => {
                 let h = if st.hearth.is_none() { 230.0 } else { hearth_content_height(st).clamp(320.0, 560.0) };
@@ -201,49 +198,10 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::Disk => {
             title(ui, &mut a, tr("Disks"), "");
             a.cut_top(4.0);
-            for d in &st.stats.disks {
-                let r = a.cut_top(72.0).inset(0.0, 4.0);
-                ui.card(r);
-                let mut q = r.inset(14.0, 11.0);
-                let name = if d.label.is_empty() { format!("{} {}:", tr("Disk"), d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
-                let mut t = q.cut_top(20.0);
-                ui.right(&format!("{} {}", bytes(d.free), tr("free")), t.cut_right(110.0), 12.0, 400, c.dim);
-                ui.text(&name, t, 13.0, 600, c.text);
-                let b = rect(q.x, q.bottom() - 10.0, q.w, 7.0);
-                let v = 1.0 - d.free as f32 / d.total.max(1) as f32;
-                ui.p.fill(b, 3.5, c.track);
-                ui.p.fill(rect(b.x, b.y, (b.w * v).max(7.0), b.h), 3.5, load_color(&c, v));
-                ui.spot(r, &name, 16.0, Act::Url(format!("{}:\\", d.letter)));
-            }
-            if !st.removable.is_empty() {
-                a.cut_top(6.0);
-                ui.text(tr("Removable drives"), a.cut_top(22.0), 12.0, 600, c.dim);
-                for u in &st.removable {
-                    let row = a.cut_top(40.0).inset(0.0, 2.0);
-                    ui.card(row);
-                    let mut rq = row.inset(12.0, 0.0);
-                    let bw = ui.p.measure(tr("Eject"), 13.0, 600) + 52.0;
-                    ui.button(rq.cut_right(bw).center(bw, 26.0), Some(g::EJECT), tr("Eject"), Kind::Normal, Act::EjectDrive(u.letter));
-                    let lbl = if u.label.is_empty() { format!("USB ({}:)", u.letter) } else { format!("{} ({}:)", u.label, u.letter) };
-                    ui.text(&lbl, rq, 12.5, 600, c.text);
-                }
-            }
-            a.cut_top(8.0);
-            let bin = a.cut_top(52.0);
-            ui.card(bin);
-            let mut bq = bin.inset(12.0, 8.0);
-            if st.recycle_bin.items > 0 {
-                let bw = ui.p.measure(tr("Empty"), 12.0, 600) + 26.0;
-                ui.button(bq.cut_right(bw).center(bw, 28.0), None, tr("Empty"), Kind::Normal, Act::EmptyRecycleBin);
-                bq.cut_right(8.0);
-            }
-            ui.p.icon(g::DELETE, bq.cut_left(20.0), 15.0, if st.recycle_bin.items > 0 { c.accent } else { c.dim });
-            bq.cut_left(8.0);
-            ui.text(tr("Recycle Bin"), bq.cut_top(18.0), 12.5, 600, c.text);
-            let bsub = if st.recycle_bin.items > 0 { format!("{} {} · {}", st.recycle_bin.items, tr("items"), bytes(st.recycle_bin.bytes)) } else { tr("Already clean").into() };
-            ui.text(&bsub, bq, 11.5, 400, c.dim);
-            a.cut_top(8.0);
-            ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
+            let foot = a.cut_bottom(34.0);
+            a.cut_bottom(8.0);
+            ui.button(foot, None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
+            ui.out.body = Some((a, disk_body_height(st)));
         }
         Island::Ai => limits(ui, a),
         Island::Hearth => hearth(ui, a),
@@ -627,7 +585,13 @@ fn agents_panel(ui: &mut Ui, mut a: Rect) {
         ui.empty(a, g::BOLT, tr("No active agents"), tr("Antigravity and T3 Code sessions appear here automatically"));
         return;
     }
-    for ag in list.iter().take(6) {
+    ui.out.body = Some((a, list.len() as f32 * 52.0 + 4.0));
+}
+
+fn agents_body(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let list = st.agents.as_deref().unwrap_or(&[]);
+    for ag in list {
         let r = a.cut_top(52.0).inset(0.0, 3.0);
         ui.card(r);
         ui.spot(r, &ag.title, 14.0, Act::Agent(ag.id.clone()));
@@ -658,6 +622,57 @@ fn agents_panel(ui: &mut Ui, mut a: Rect) {
         let sub = if ag.project.is_empty() { doing(ag.phase).to_string() } else { format!("{} · {}", doing(ag.phase), ag.project) };
         ui.text(&sub, rect(q.x, q.y + 19.0, q.w, 16.0), 11.5, 400, if ag.phase.waits() { c.warn } else { c.dim });
     }
+}
+
+fn disk_body_height(st: &State) -> f32 {
+    let drives = st.stats.disks.len() as f32 * 72.0;
+    let rem = if st.removable.is_empty() { 0.0 } else { 6.0 + 22.0 + st.removable.len() as f32 * 40.0 };
+    drives + rem + 8.0 + 52.0 + 4.0
+}
+
+fn disk_body(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    for d in &st.stats.disks {
+        let r = a.cut_top(72.0).inset(0.0, 4.0);
+        ui.card(r);
+        let mut q = r.inset(14.0, 11.0);
+        let name = if d.label.is_empty() { format!("{} {}:", tr("Disk"), d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
+        let mut t = q.cut_top(20.0);
+        ui.right(&format!("{} {}", bytes(d.free), tr("free")), t.cut_right(110.0), 12.0, 400, c.dim);
+        ui.text(&name, t, 13.0, 600, c.text);
+        let b = rect(q.x, q.bottom() - 10.0, q.w, 7.0);
+        let v = 1.0 - d.free as f32 / d.total.max(1) as f32;
+        ui.p.fill(b, 3.5, c.track);
+        ui.p.fill(rect(b.x, b.y, (b.w * v).max(7.0), b.h), 3.5, load_color(&c, v));
+        ui.spot(r, &name, 16.0, Act::Url(format!("{}:\\", d.letter)));
+    }
+    if !st.removable.is_empty() {
+        a.cut_top(6.0);
+        ui.text(tr("Removable drives"), a.cut_top(22.0), 12.0, 600, c.dim);
+        for u in &st.removable {
+            let row = a.cut_top(40.0).inset(0.0, 2.0);
+            ui.card(row);
+            let mut rq = row.inset(12.0, 0.0);
+            let bw = ui.p.measure(tr("Eject"), 13.0, 600) + 52.0;
+            ui.button(rq.cut_right(bw).center(bw, 26.0), Some(g::EJECT), tr("Eject"), Kind::Normal, Act::EjectDrive(u.letter));
+            let lbl = if u.label.is_empty() { format!("USB ({}:)", u.letter) } else { format!("{} ({}:)", u.label, u.letter) };
+            ui.text(&lbl, rq, 12.5, 600, c.text);
+        }
+    }
+    a.cut_top(8.0);
+    let bin = a.cut_top(52.0);
+    ui.card(bin);
+    let mut bq = bin.inset(12.0, 8.0);
+    if st.recycle_bin.items > 0 {
+        let bw = ui.p.measure(tr("Empty"), 12.0, 600) + 26.0;
+        ui.button(bq.cut_right(bw).center(bw, 28.0), None, tr("Empty"), Kind::Normal, Act::EmptyRecycleBin);
+        bq.cut_right(8.0);
+    }
+    ui.p.icon(g::DELETE, bq.cut_left(20.0), 15.0, if st.recycle_bin.items > 0 { c.accent } else { c.dim });
+    bq.cut_left(8.0);
+    ui.text(tr("Recycle Bin"), bq.cut_top(18.0), 12.5, 600, c.text);
+    let bsub = if st.recycle_bin.items > 0 { format!("{} {} · {}", st.recycle_bin.items, tr("items"), bytes(st.recycle_bin.bytes)) } else { tr("Already clean").into() };
+    ui.text(&bsub, bq, 11.5, 400, c.dim);
 }
 
 /// Multi-league Game Day scoreboard popover.
@@ -849,6 +864,14 @@ fn hearth_body(ui: &mut Ui, mut a: Rect) {
 pub fn body(ui: &mut Ui, w: &What) {
     let st = ui.st;
     let mut a = ui.p.area();
+    if *w == What::Agents {
+        agents_body(ui, a);
+        return;
+    }
+    if *w == What::Widget(Island::Disk) {
+        disk_body(ui, a);
+        return;
+    }
     if *w == What::Widget(Island::Hearth) {
         hearth_body(ui, a);
         return;

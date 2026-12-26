@@ -111,7 +111,7 @@ pub enum Island {
     ScreenTime,
     Wallpaper,
     Board,
-    /// Any widget from the 50-widget catalog pinned directly onto the floating bar (`"card:<id>"`).
+    /// Any widget from the curated catalog pinned directly onto the floating bar (`"card:<id>"`).
     Card(&'static str),
 }
 
@@ -139,32 +139,45 @@ impl Serialize for Island {
     }
 }
 
+impl Island {
+    /// Parse a serialized island name, migrating merged legacy widget cards cleanly.
+    pub fn parse_migrated(raw: &str) -> Option<Self> {
+        match raw {
+            "status" => Some(Island::Status),
+            "pill" => Some(Island::Pill),
+            "apps" => Some(Island::Apps),
+            "memory" => Some(Island::Memory),
+            "cpu" => Some(Island::Cpu),
+            "gpu" => Some(Island::Gpu),
+            "disk" => Some(Island::Disk),
+            "network" => Some(Island::Network),
+            "ai" => Some(Island::Ai),
+            "hearth" => Some(Island::Hearth),
+            "sports" => Some(Island::Sports),
+            "github" => Some(Island::Github),
+            "screen-time" => Some(Island::ScreenTime),
+            "wallpaper" => Some(Island::Wallpaper),
+            "board" => Some(Island::Board),
+            "card:startup" => Some(Island::Card("updates")),
+            "card:workspaces" => Some(Island::Card("window-rescue")),
+            "card:recycle-bin" | "card:usb-eject" => Some(Island::Disk),
+            s if s.starts_with("card:") => crate::widgets::find(&s[5..]).map(|w| Island::Card(w.id)),
+            _ => None,
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for Island {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let raw = String::deserialize(d)?;
-        match raw.as_str() {
-            "status" => Ok(Island::Status),
-            "pill" => Ok(Island::Pill),
-            "apps" => Ok(Island::Apps),
-            "memory" => Ok(Island::Memory),
-            "cpu" => Ok(Island::Cpu),
-            "gpu" => Ok(Island::Gpu),
-            "disk" => Ok(Island::Disk),
-            "network" => Ok(Island::Network),
-            "ai" => Ok(Island::Ai),
-            "hearth" => Ok(Island::Hearth),
-            "sports" => Ok(Island::Sports),
-            "github" => Ok(Island::Github),
-            "screen-time" => Ok(Island::ScreenTime),
-            "wallpaper" => Ok(Island::Wallpaper),
-            "board" => Ok(Island::Board),
-            s if s.starts_with("card:") => {
-                let id = &s[5..];
-                crate::widgets::find(id).map(|w| Island::Card(w.id)).ok_or_else(|| serde::de::Error::custom("unknown widget card island"))
-            }
-            _ => Err(serde::de::Error::custom("unknown island")),
-        }
+        Island::parse_migrated(&raw).ok_or_else(|| serde::de::Error::custom("unknown island"))
     }
+}
+
+/// Deserialize `bar.order` leniently so a single removed or unknown card ID never wipes the user's bar layout.
+fn deserialize_order<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Island>, D::Error> {
+    let raw = Vec::<String>::deserialize(d)?;
+    Ok(raw.iter().filter_map(|s| Island::parse_migrated(s)).collect())
 }
 
 impl Island {
@@ -315,6 +328,7 @@ pub struct Bar {
     pub edge: Edge,
     /// Continuous bar scale multiplier (0.65 – 1.30).
     pub scale: f32,
+    #[serde(deserialize_with = "deserialize_order")]
     pub order: Vec<Island>,
     pub all_screens: bool,
     pub hide: Hide,
@@ -645,6 +659,17 @@ impl Config {
         if self.quick.tiles.is_empty() {
             self.quick.tiles = QuickCfg::default().tiles;
         }
+        // Migrate merged legacy board widgets and drop removed/duplicate IDs cleanly.
+        for w in &mut self.board.widgets {
+            match w.id.as_str() {
+                "startup" => w.id = "updates".into(),
+                "workspaces" => w.id = "window-rescue".into(),
+                "recycle-bin" | "usb-eject" => w.id = "disks".into(),
+                _ => {}
+            }
+        }
+        let mut wseen = std::collections::HashSet::new();
+        self.board.widgets.retain(|w| crate::widgets::find(&w.id).is_some() && wseen.insert(w.id.clone()));
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
@@ -710,5 +735,27 @@ mod tests {
     fn values_are_clamped() {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
+    }
+    #[test]
+    fn removed_bar_and_board_widgets_migrate_without_reset() {
+        let toml = r#"
+[bar]
+order = ["status", "pill", "apps", "hearth", "card:habits", "card:startup", "card:workspaces", "card:recycle-bin", "card:beam", "card:nonexistent"]
+
+[board]
+widgets = [
+  { id = "clock", size = "compact" },
+  { id = "habits", size = "wide" },
+  { id = "startup", size = "wide" },
+  { id = "workspaces", size = "wide" },
+  { id = "recycle-bin", size = "compact" },
+  { id = "usb-eject", size = "compact" },
+  { id = "beam", size = "wide" },
+]
+"#;
+        let c = Config::parse(toml);
+        assert_eq!(c.bar.order, vec![Island::Status, Island::Pill, Island::Apps, Island::Hearth, Island::Card("updates"), Island::Card("window-rescue"), Island::Disk, Island::Card("beam"),]);
+        let ids: Vec<&str> = c.board.widgets.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(ids, vec!["clock", "updates", "window-rescue", "disks", "beam"]);
     }
 }

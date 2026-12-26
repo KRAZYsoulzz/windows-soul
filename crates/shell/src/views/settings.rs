@@ -412,7 +412,7 @@ fn rows(l: &mut List, p: Page) {
                 cfg.general.clips_key,
                 |c| c.general.clips_key ^= true,
             );
-            l.toggle("Win+W", tr("Open the Glass Widgets Board and 50-widget gallery"), cfg.board.win_w, |c| c.board.win_w ^= true);
+            l.toggle("Win+W", tr("Open the Glass Widgets Board and widgets gallery"), cfg.board.win_w, |c| c.board.win_w ^= true);
             l.toggle("Win+N", tr("Open Notifications directly"), cfg.board.win_n, |c| c.board.win_n ^= true);
             l.toggle("Win+X", tr("Open the Power User menu"), cfg.board.win_x, |c| c.board.win_x ^= true);
             l.toggle("Win+Alt+Arrows", tr("Snap, center, pin on top and move windows across screens"), cfg.board.snap_keys, |c| c.board.snap_keys ^= true);

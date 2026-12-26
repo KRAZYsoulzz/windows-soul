@@ -1,9 +1,9 @@
-//! All 50 hand-curated, natively integrated Windows Soul widgets rendered inside the `Win+W`
+//! All 35 hand-curated, natively integrated Windows Soul widgets rendered inside the `Win+W`
 //! Glass Widgets Board (supporting `Compact` 1×1, `Wide` 2×1, and `Large` 2×2 layouts).
 use super::bar::{degrees, greeting, level_color, limit, load_color, music_color, percent, sky_glyph, speed, utc, wind_speed};
 use crate::state::*;
 use crate::ui::*;
-use soul_core::config::{Island, Profile, WidgetSize};
+use soul_core::config::{Island, WidgetSize};
 use soul_core::date::{countdown, minutes, span, Date};
 use soul_core::i18n::{capital, long_date, tr};
 use soul_core::widgets;
@@ -35,7 +35,7 @@ pub fn open_target(id: &'static str) -> What {
         "drop-shelf" => What::Shelf,
         "beam" => What::Beam,
         "totp" => What::Totp,
-        "updates" | "startup" => What::AppsMgr,
+        "updates" => What::AppsMgr,
         "tweaks" => What::Settings(Page::Tweaks),
         "media" | "todo" | "calendar" => What::Home,
         _ => What::Card(id),
@@ -45,7 +45,7 @@ pub fn open_target(id: &'static str) -> What {
 /// Floating glass popover dimensions when a `What::Card` widget opens from the bar or gallery.
 pub fn card_size(id: &str) -> (f32, f32) {
     match id {
-        "quick-toggles" | "scratchpad" | "dev-ports" | "git-repos" | "snippets" | "habits" | "world-clock" | "workspaces" | "top-procs" | "bookmarks" | "color-studio" => (420.0, 240.0),
+        "quick-toggles" | "scratchpad" | "dev-ports" | "snippets" | "color-studio" => (420.0, 240.0),
         _ => (380.0, 196.0),
     }
 }
@@ -149,6 +149,9 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             ui.spot(r, tr("Network"), 18.0, Act::Open(What::Widget(Island::Network))).glow = None;
         }
         "battery" => {
+            if !st.board_edit {
+                ui.spot(r, tr("Power"), 18.0, Act::Open(What::Quick(Quick::Power))).glow = None;
+            }
             let mode_lbl = st.mode.map(super::quick::mode_name).unwrap_or("");
             header(ui, &mut a, g::BOLT, tr("Power"), mode_lbl);
             if let Some(b) = &st.battery {
@@ -172,36 +175,9 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             ];
             ui.segments(a.cut_top(32.0), &segs);
         }
-        "uptime" => {
-            header(ui, &mut a, g::SPEED, tr("System uptime"), "");
-            let up = span(soul_platform::stats::uptime_secs() as i64);
-            ui.text(&up, a.cut_top(34.0), 22.0, 600, c.text);
-            let ram = if st.own_ram > 0 { format!(" · {} {}", soul_core::APP, bytes(st.own_ram)) } else { String::new() };
-            ui.text(&format!("{} {}{ram}", soul_platform::stats::cpu_cores(), tr("cores")), a.cut_top(20.0), 11.5, 400, c.dim);
-        }
-        "top-procs" => {
-            header(ui, &mut a, g::APPS, tr("Top processes"), "");
-            if st.top.is_empty() {
-                ui.text(tr("Sampling active processes…"), a, 12.0, 400, c.dim);
-            } else {
-                for p in st.top.iter().take(if large { 7 } else { 3 }) {
-                    let mut row = a.cut_top(28.0);
-                    let name = soul_platform::util::file_stem(&p.exe);
-                    let icon = row.cut_left(22.0).center(18.0, 18.0);
-                    ui.picture(&IconRef::File(p.exe.clone()), icon);
-                    row.cut_left(6.0);
-                    let val = if p.cpu >= 0.01 { format!("{} · {}", percent(p.cpu), bytes(p.memory)) } else { bytes(p.memory) };
-                    ui.right(&val, row.cut_right(112.0), 11.5, 600, c.dim);
-                    ui.text(&name, row, 12.5, 400, c.text);
-                    if let Some(w) = st.wins.iter().find(|w| w.exe.eq_ignore_ascii_case(&p.exe)) {
-                        ui.spot(rect(row.x - 28.0, row.y, row.w + 140.0, row.h), &name, 8.0, Act::Window(w.hwnd));
-                    }
-                }
-            }
-        }
 
         // ══════════════════════════════════════════════════════════════════════
-        // 9–16: WINDOWS NATIVE CONTROL
+        // 7–11: WINDOWS NATIVE CONTROL
         // ══════════════════════════════════════════════════════════════════════
         "quick-toggles" => {
             header(ui, &mut a, g::BOLT, tr("Quick toggles"), "");
@@ -237,6 +213,9 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             }
         }
         "display" => {
+            if !st.board_edit {
+                ui.spot(r, tr("Display & HDR"), 18.0, Act::Open(What::Quick(Quick::Display))).glow = None;
+            }
             header(ui, &mut a, g::MONITOR, tr("Display & HDR"), if st.night_light == Some(true) { tr("Night light") } else { "" });
             if let Some(d) = st.displays.first() {
                 ui.text(&format!("{} · {}×{} · {} Hz", d.name, d.width, d.height, d.hz), a.cut_top(20.0), 12.0, 600, c.text);
@@ -266,46 +245,6 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 ui.button(a.cut_top(34.0), Some(g::MONITOR), tr("Display"), Kind::Normal, Act::Open(What::Quick(Quick::Display)));
             }
         }
-        "caffeine" => {
-            let on = st.keep_awake.is_some();
-            header(ui, &mut a, g::COFFEE, tr("Keep awake"), if on { tr("Active") } else { tr("Off") });
-            let sub = match st.keep_awake {
-                None => tr("Screen sleeps normally").to_string(),
-                Some(None) => tr("Indefinite").to_string(),
-                Some(Some(until)) => format!("{} {}", span(until.saturating_duration_since(std::time::Instant::now()).as_secs() as i64), tr("left")),
-            };
-            ui.text(&sub, a.cut_top(24.0), 12.5, 400, if on { c.accent } else { c.dim });
-            a.cut_top(10.0);
-            let cols = a.cut_top(32.0).columns(4, 5.0);
-            for ((lbl, mins), cr) in [(tr("Off"), None), ("30m", Some(30)), ("1h", Some(60)), ("∞", Some(0))].into_iter().zip(cols) {
-                ui.button(cr, None, lbl, if (mins.is_none() && !on) || (mins == Some(0) && matches!(st.keep_awake, Some(None))) { Kind::Primary } else { Kind::Normal }, Act::KeepAwake(mins));
-            }
-        }
-        "recycle-bin" => {
-            header(ui, &mut a, g::DELETE, tr("Recycle Bin"), &bytes(st.recycle_bin.bytes));
-            ui.text(&format!("{} {}", st.recycle_bin.items, tr("items")), a.cut_top(24.0), 15.0, 600, c.text);
-            a.cut_top(12.0);
-            if st.recycle_bin.items > 0 {
-                ui.button(a.cut_top(32.0), Some(g::DELETE), tr("Empty Recycle Bin"), Kind::Normal, Act::EmptyRecycleBin);
-            } else {
-                ui.text(tr("Already clean"), a.cut_top(24.0), 12.0, 400, c.good);
-            }
-        }
-        "usb-eject" => {
-            header(ui, &mut a, g::EJECT, tr("Removable drives"), "");
-            if st.removable.is_empty() {
-                ui.text(tr("No USB drives attached"), a.cut_top(28.0), 12.0, 400, c.dim);
-            } else {
-                for d in st.removable.iter().take(if large { 5 } else { 2 }) {
-                    let mut row = a.cut_top(34.0);
-                    let name = if d.label.is_empty() { format!("USB ({}:)", d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
-                    let ew = ui.p.measure(tr("Eject"), 13.0, 600) + 48.0;
-                    ui.button(row.cut_right(ew), Some(g::EJECT), tr("Eject"), Kind::Normal, Act::EjectDrive(d.letter));
-                    ui.text(&name, row, 12.5, 600, c.text);
-                    a.cut_top(4.0);
-                }
-            }
-        }
         "desktops" => {
             header(ui, &mut a, g::APPS, tr("Virtual desktops"), &format!("{} / {}", st.desktops.current + 1, st.desktops.count.max(1)));
             let mut strip = a.cut_top(34.0);
@@ -329,38 +268,9 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             ui.button(cols[0], Some(g::BACK), tr("Previous"), Kind::Normal, Act::DesktopPrev);
             ui.button(cols[1], Some(g::RIGHT), tr("Next"), Kind::Normal, Act::DesktopNext);
         }
-        "workspaces" => {
-            header(ui, &mut a, g::WINDOW, tr("Window layouts"), "");
-            let foot = a.cut_bottom(30.0);
-            a.cut_bottom(6.0);
-            ui.button(foot, Some(g::PIN), tr("Save window layout"), Kind::Normal, Act::WorkspaceSave(String::new()));
-            if st.vault.workspaces.is_empty() {
-                ui.text(tr("Save open window arrangements for 1-click restore"), a, 11.5, 400, c.dim);
-            } else {
-                for (idx, ws) in st.vault.workspaces.iter().take(if large { 5 } else { 2 }).enumerate() {
-                    let mut row = a.cut_top(28.0);
-                    ui.icon_button(row.cut_right(26.0), g::DELETE, tr("Delete"), Act::WorkspaceDelete(idx));
-                    let rw = ui.p.measure(tr("Restore"), 12.0, 600) + 18.0;
-                    ui.button(row.cut_right(rw).center(rw, 24.0), None, tr("Restore"), Kind::Quiet, Act::WorkspaceRestore(idx));
-                    ui.text(&format!("{} ({})", ws.name, ws.windows.len()), row, 12.0, 600, c.text);
-                }
-            }
-        }
-        "privacy" => {
-            header(ui, &mut a, g::SHIELD, tr("Mic & Cam guard"), if st.sound.mic_muted { tr("Muted") } else { tr("Active") });
-            let mic_app = st.in_use.microphone.first().map(|m| st.app_name(m));
-            let cam_app = st.in_use.camera.first().map(|m| st.app_name(m));
-            let line = match (mic_app, cam_app) {
-                (Some(m), _) => format!("{m} {}", tr("is listening")),
-                (None, Some(cam)) => format!("{cam} ({})", tr("Camera")),
-                (None, None) => tr("No apps using mic or camera").into(),
-            };
-            ui.text(&line, a.cut_top(24.0), 12.0, 400, c.dim);
-            ui.button(a.cut_bottom(32.0), Some(if st.sound.mic_muted { g::MIC_OFF } else { g::MIC }), tr("Mic mute"), if st.sound.mic_muted { Kind::Primary } else { Kind::Normal }, Act::MicMute);
-        }
 
         // ══════════════════════════════════════════════════════════════════════
-        // 17–25: PRODUCTIVITY & TIME
+        // 12–18: PRODUCTIVITY & TIME
         // ══════════════════════════════════════════════════════════════════════
         "clock" => {
             ui.text(&greeting(st), a.cut_top(18.0), 12.0, 600, c.accent);
@@ -370,32 +280,6 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             if let Some(t) = &st.timer {
                 let left = countdown(t.left().as_secs_f32().ceil() as i64);
                 ui.text(&format!("{} · {left}", if t.focus { tr("Focus") } else { tr("Timer") }), a.cut_bottom(18.0), 11.5, 600, c.accent);
-            }
-        }
-        "world-clock" => {
-            header(ui, &mut a, g::GLOBE, tr("World clocks"), "");
-            let now_utc = utc(st);
-            let default_clocks = [("Tokyo", 9 * 60), ("London", 0), ("New York", -5 * 60)];
-            if st.vault.clocks.is_empty() {
-                let cols = a.cut_top(74.0).columns(3, 8.0);
-                for ((city, off), cr) in default_clocks.into_iter().zip(cols) {
-                    let local_s = now_utc + off as i64 * 60;
-                    ui.p.fill(cr, 12.0, c.track);
-                    ui.text(city, rect(cr.x + 10.0, cr.y + 10.0, cr.w - 16.0, 18.0), 12.0, 600, c.dim);
-                    ui.text(&st.clock(minutes(local_s)), rect(cr.x + 10.0, cr.y + 32.0, cr.w - 16.0, 28.0), 20.0, 600, c.text);
-                }
-            } else {
-                let n = st.vault.clocks.len().clamp(1, 3);
-                let cols = a.cut_top(74.0).columns(n, 8.0);
-                for ((idx, (city, off)), cr) in st.vault.clocks.iter().take(3).enumerate().zip(cols) {
-                    let local_s = now_utc + *off as i64 * 60;
-                    ui.p.fill(cr, 12.0, c.track);
-                    if st.board_edit {
-                        ui.icon_button(rect(cr.right() - 24.0, cr.y + 4.0, 20.0, 20.0), g::CLOSE, tr("Delete"), Act::WorldClockDelete(idx));
-                    }
-                    ui.text(city, rect(cr.x + 10.0, cr.y + 10.0, cr.w - 28.0, 18.0), 12.0, 600, c.dim);
-                    ui.text(&st.clock(minutes(local_s)), rect(cr.x + 10.0, cr.y + 32.0, cr.w - 16.0, 28.0), 20.0, 600, c.text);
-                }
             }
         }
         "pomodoro" => {
@@ -420,23 +304,10 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 ui.button(cols[2], None, "45m", Kind::Normal, Act::Timer(45 * 60));
             }
         }
-        "stopwatch" => {
-            let total = st.stopwatch.total();
-            let running = st.stopwatch.started.is_some();
-            header(ui, &mut a, g::TIMER, tr("Stopwatch"), if running { tr("Active") } else { "" });
-            let secs = total.as_secs();
-            let display = format!("{:02}:{:02}", secs / 60, secs % 60);
-            ui.text(&display, a.cut_top(36.0), 26.0, 600, c.text);
-            if let Some(lap) = st.stopwatch.laps.first() {
-                let ls = lap.as_secs();
-                ui.text(&format!("Lap {}: {:02}:{:02}", st.stopwatch.laps.len(), ls / 60, ls % 60), a.cut_top(18.0), 11.0, 400, c.dim);
-            }
-            let cols = a.cut_bottom(30.0).columns(3, 5.0);
-            ui.button(cols[0], None, if running { tr("Pause") } else { tr("Start") }, Kind::Primary, Act::StopwatchToggle);
-            ui.button(cols[1], None, tr("Lap"), Kind::Normal, Act::StopwatchLap);
-            ui.button(cols[2], None, tr("Reset"), Kind::Normal, Act::StopwatchReset);
-        }
         "todo" => {
+            if !st.board_edit {
+                ui.spot(r, tr("To do"), 18.0, Act::Open(What::Home)).glow = None;
+            }
             let left = st.todos.iter().filter(|t| !t.done).count();
             header(ui, &mut a, g::TODO, tr("To do"), &format!("{left} {}", tr("left")));
             if st.todos.is_empty() {
@@ -477,6 +348,9 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             }
         }
         "calendar" => {
+            if !st.board_edit {
+                ui.spot(r, tr("Today's agenda"), 18.0, Act::Open(What::Home)).glow = None;
+            }
             let today = st.today();
             let evs = st.agenda(today);
             header(ui, &mut a, g::CALENDAR, tr("Today's agenda"), &format!("{}", evs.len()));
@@ -494,59 +368,14 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 }
             }
         }
-        "countdown" => {
-            header(ui, &mut a, g::CALENDAR, tr("Milestones"), "");
-            let today = st.today();
-            if st.vault.milestones.is_empty() {
-                ui.text(tr("Track upcoming birthdays & deadlines"), a, 12.0, 400, c.dim);
-            } else {
-                for (idx, m) in st.vault.milestones.iter().take(if large { 6 } else { 3 }).enumerate() {
-                    let mut row = a.cut_top(28.0);
-                    let days = m.date.days() - today.days();
-                    let badge = if days == 0 {
-                        tr("Today").to_string()
-                    } else if days > 0 {
-                        format!("{days}d")
-                    } else {
-                        format!("{}d ago", -days)
-                    };
-                    if st.board_edit {
-                        ui.icon_button(row.cut_right(24.0), g::CLOSE, tr("Delete"), Act::MilestoneDelete(idx));
-                    }
-                    ui.right(&badge, row.cut_right(54.0), 12.0, 600, if (0..=7).contains(&days) { c.accent } else { c.dim });
-                    ui.text(&m.title, row, 12.5, 600, c.text);
-                }
-            }
-        }
-        "habits" => {
-            let today = st.today();
-            header(ui, &mut a, g::CHECK, tr("Daily habits"), "");
-            if st.vault.habits.is_empty() {
-                ui.text(tr("Type 'habit Hydrate' in Start to track streaks"), a, 12.0, 400, c.dim);
-            } else {
-                for (idx, h) in st.vault.habits.iter().take(if large { 6 } else { 3 }).enumerate() {
-                    let mut row = a.cut_top(28.0);
-                    let done = h.done_on(today);
-                    let box_r = row.cut_left(20.0).center(16.0, 16.0);
-                    if done {
-                        ui.p.fill(box_r, 5.0, c.good);
-                        ui.p.icon(g::CHECK, box_r, 9.5, c.on_accent);
-                    } else {
-                        ui.p.stroke(box_r, 5.0, 1.4, c.dim);
-                    }
-                    let streak = h.streak(today);
-                    ui.right(&format!("{streak}d"), row.cut_right(38.0), 11.5, 600, if streak > 0 { c.accent } else { c.faint });
-                    ui.spot(rect(row.x - 20.0, row.y, row.w + 58.0, row.h), &h.name, 6.0, Act::HabitToggle(idx));
-                    row.cut_left(6.0);
-                    ui.text(&h.name, row, 12.5, if done { 400 } else { 600 }, if done { c.dim } else { c.text });
-                }
-            }
-        }
 
         // ══════════════════════════════════════════════════════════════════════
-        // 26–30: MEDIA, AUDIO & VISUAL CRAFT
+        // 19–23: MEDIA, AUDIO & VISUAL CRAFT
         // ══════════════════════════════════════════════════════════════════════
         "media" => {
+            if !st.board_edit {
+                ui.spot(r, tr("Now playing"), 18.0, Act::Open(What::Home)).glow = None;
+            }
             if let Some(t) = &st.track {
                 let tint = music_color(st);
                 ui.p.fill_gradient(r, 18.0, &[(0.0, tint.alpha(0.24)), (1.0, c.accent2.alpha(0.08))], true);
@@ -650,6 +479,9 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
         // 31–35: HOME, WEATHER & LIFE
         // ══════════════════════════════════════════════════════════════════════
         "hearth" => {
+            if !st.board_edit {
+                ui.spot(r, "Hearth", 18.0, Act::Open(What::Widget(Island::Hearth))).glow = None;
+            }
             let heading = st.hearth.as_ref().map_or("Hearth", |h| if h.household.is_empty() { "Hearth" } else { &h.household });
             header(ui, &mut a, g::HOME, heading, "");
             if let Some(h) = &st.hearth {
@@ -742,33 +574,9 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             }
             ui.spot(r, tr("Screen time"), 18.0, Act::Open(What::Widget(Island::ScreenTime))).glow = None;
         }
-        "bookmarks" => {
-            header(ui, &mut a, g::LINK, tr("Quick launchers"), "");
-            if st.vault.bookmarks.is_empty() {
-                ui.text(tr("Pin favourite URLs and folders in vault.json"), a, 12.0, 400, c.dim);
-            } else {
-                let cols = if compact { 1 } else { 2 };
-                for (row_idx, chunk) in st.vault.bookmarks.chunks(cols).take(if large { 4 } else { 2 }).enumerate() {
-                    let strip = a.cut_top(36.0);
-                    a.cut_top(6.0);
-                    for ((col_idx, (label, url)), cell) in chunk.iter().enumerate().zip(strip.columns(cols, 8.0)) {
-                        let idx = row_idx * cols + col_idx;
-                        ui.p.fill(cell, 10.0, c.track);
-                        let mut q = cell.inset(10.0, 0.0);
-                        if st.board_edit {
-                            ui.icon_button(q.cut_right(22.0), g::CLOSE, tr("Delete"), Act::BookmarkDelete(idx));
-                        }
-                        ui.p.icon(g::GLOBE, q.cut_left(16.0), 13.0, c.accent);
-                        q.cut_left(6.0);
-                        ui.text(label, q, 12.0, 600, c.text);
-                        ui.spot(cell, label, 10.0, Act::Url(url.clone()));
-                    }
-                }
-            }
-        }
 
         // ══════════════════════════════════════════════════════════════════════
-        // 36–42: DEVELOPER & AI POWER TOOLS
+        // 29–35: DEVELOPER & AI POWER TOOLS
         // ══════════════════════════════════════════════════════════════════════
         "ai-agents" => {
             let count = st.agents.as_ref().map_or(0, Vec::len);
@@ -846,25 +654,6 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 }
             }
         }
-        "git-repos" => {
-            header(ui, &mut a, g::FOLDER, tr("Git repositories"), "");
-            if st.repos.is_empty() {
-                ui.text(tr("Add repo paths to vault.json to watch branches"), a, 12.0, 400, c.dim);
-            } else {
-                for repo in st.repos.iter().take(if large { 6 } else { 3 }) {
-                    let mut row = a.cut_top(28.0);
-                    let dirty_txt = if repo.dirty > 0 { format!("{} {}", repo.dirty, tr("changed")) } else { tr("Clean").into() };
-                    ui.right(&dirty_txt, row.cut_right(74.0), 11.0, 600, if repo.dirty > 0 { c.warn } else { c.good });
-                    let bw = ui.p.measure(&repo.branch, 10.5, 600) + 12.0;
-                    let bp = row.cut_right(bw.min(90.0)).center(bw.min(90.0), 20.0);
-                    ui.p.fill(bp, 6.0, c.track);
-                    ui.center(&repo.branch, bp, 10.5, 600, c.dim);
-                    row.cut_right(6.0);
-                    ui.text(&repo.name, row, 12.5, 600, c.text);
-                    ui.spot(rect(row.x, row.y, row.w + bw, row.h), &repo.name, 6.0, Act::Reveal(repo.path.clone()));
-                }
-            }
-        }
         "clipboard" => {
             if !st.board_edit {
                 ui.spot(r, tr("Clipboard"), 18.0, Act::Open(What::Clips)).glow = None;
@@ -881,22 +670,8 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 }
             }
         }
-        "profiles" => {
-            header(ui, &mut a, g::BOLT, tr("Action profiles"), "");
-            let items = [(Profile::Default, tr("Default")), (Profile::Work, tr("Work")), (Profile::Gaming, tr("Gaming")), (Profile::Chill, tr("Chill"))];
-            for pair in items.chunks(2) {
-                let strip = a.cut_top(38.0);
-                a.cut_top(6.0);
-                for ((prof, lbl), cr) in pair.iter().zip(strip.columns(2, 6.0)) {
-                    let on = st.cfg.quick.profile == *prof;
-                    ui.p.fill(cr, 10.0, if on { c.accent } else { c.track });
-                    ui.center(lbl, cr, 12.0, 600, if on { c.on_accent } else { c.text });
-                    ui.spot(cr, lbl, 10.0, Act::SetProfile(*prof)).role = Role::Radio(on);
-                }
-            }
-        }
         // ══════════════════════════════════════════════════════════════════════
-        // 43–50: WINDOWS POWER TOOLS & DAILY PAIN-POINT FIXES
+        // POWER TOOLS & DAILY PAIN-POINT FIXES
         // ══════════════════════════════════════════════════════════════════════
         "drop-shelf" => {
             if !st.board_edit {
@@ -949,7 +724,7 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                     let mut row = a.cut_top(30.0);
                     if let Some((code, rem)) = acc.code_at(unix) {
                         let pretty = if code.len() == 6 { format!("{} {}", &code[..3], &code[3..]) } else { code };
-                        let copied = st.totp_copied_id.as_deref() == Some(acc.id.as_str());
+                        let copied = st.is_totp_copied(&acc.id);
                         ui.right(
                             if copied { tr("Copied") } else { &pretty },
                             row.cut_right(86.0),
@@ -991,18 +766,19 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
         }
         "updates" => {
             if !st.board_edit {
-                ui.spot(r, tr("App updates"), 18.0, Act::Open(What::AppsMgr)).glow = None;
+                ui.spot(r, tr("Updates & Startup"), 18.0, Act::Open(What::AppsMgr)).glow = None;
             }
             let n = st.app_updates.len();
-            header(ui, &mut a, g::DOWNLOAD, tr("App updates"), &if st.updates_busy { "…".into() } else { format!("{n}") });
+            let startup_on = st.startup_items.iter().filter(|i| i.enabled).count();
+            header(ui, &mut a, g::DOWNLOAD, tr("Updates & Startup"), &if st.updates_busy { "…".into() } else { format!("{n}") });
             let msg = if st.updates_busy {
                 tr("Checking WinGet packages…").into()
             } else if n == 0 {
-                tr("All apps up to date").into()
+                format!("{} · {startup_on} {}", tr("All apps up to date"), tr("Startup apps").to_lowercase())
             } else {
-                format!("{n} {}", tr("updates available"))
+                format!("{n} {} · {startup_on} {}", tr("updates available"), tr("Startup apps").to_lowercase())
             };
-            ui.text(&msg, a.cut_top(26.0), 12.5, 600, if n > 0 { c.accent } else { c.dim });
+            ui.text(&msg, a.cut_top(26.0), 12.0, 600, if n > 0 { c.accent } else { c.dim });
             let cols = a.cut_bottom(30.0).columns(2, 6.0);
             ui.button(cols[0], None, tr("Check"), Kind::Normal, Act::CheckAppUpdates);
             ui.button(
@@ -1013,20 +789,6 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 if n > 0 { Act::UpgradeAllApps } else { Act::Open(What::AppsMgr) },
             );
         }
-        "startup" => {
-            if !st.board_edit {
-                ui.spot(r, tr("Startup apps"), 18.0, Act::Open(What::AppsMgr)).glow = None;
-            }
-            let enabled_n = st.startup_items.iter().filter(|i| i.enabled).count();
-            header(ui, &mut a, g::SPEED, tr("Startup apps"), &format!("{enabled_n}/{}", st.startup_items.len()));
-            for (idx, item) in st.startup_items.iter().take(if large { 5 } else { 2 }).enumerate() {
-                let mut row = a.cut_top(26.0);
-                ui.right(if item.enabled { tr("On") } else { tr("Off") }, row.cut_right(38.0), 11.5, 600, if item.enabled { c.accent } else { c.faint });
-                ui.text(&item.name, row, 12.0, 500, c.text);
-                ui.spot(rect(row.x, row.y, row.w + 38.0, row.h), &item.name, 7.0, Act::ToggleStartup(idx));
-            }
-            ui.button(a.cut_bottom(28.0), None, tr("Manage"), Kind::Quiet, Act::Open(What::AppsMgr));
-        }
         "snippets" => {
             header(ui, &mut a, g::TEXT, tr("Quick Snippets"), &format!("{}", st.snippets.items.len()));
             let now_s = soul_platform::util::local_now();
@@ -1034,16 +796,30 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             let date_str = format!("{:04}-{:02}-{:02}", d.y, d.m, d.d);
             let time_str = format!("{:02}:{:02}", now_s.rem_euclid(86_400) / 3600, now_s.rem_euclid(3600) / 60);
             let iso_str = format!("{date_str}T{time_str}");
-            for sn in st.snippets.items.iter().take(if large { 5 } else { 3 }) {
-                let mut row = a.cut_top(26.0);
-                let expanded = soul_core::snippets::expand(&sn.body, &date_str, &time_str, &iso_str, "");
-                let tw = ui.p.measure(&sn.trigger, 11.5, 600) + 12.0;
-                let pill = row.cut_left(tw.min(72.0)).center(tw.min(72.0), 20.0);
-                ui.p.fill(pill, 6.0, c.track);
-                ui.center(&sn.trigger, pill, 11.0, 600, c.accent);
-                row.cut_left(8.0);
-                ui.text(&sn.title, row, 12.0, 400, c.text);
-                ui.spot(rect(pill.x, row.y, pill.w + 8.0 + row.w, row.h), &sn.title, 7.0, Act::PasteSnippet(expanded));
+            let clip_str = st
+                .stash
+                .items
+                .first()
+                .and_then(|i| match &i.kind {
+                    soul_core::stash::StashKind::Text(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .unwrap_or("");
+            if st.snippets.items.is_empty() {
+                ui.text(tr("Add a snippet"), a.cut_top(24.0), 12.0, 400, c.dim);
+                ui.button(a.cut_bottom(30.0), None, tr("Manage"), Kind::Normal, Act::Open(What::Settings(Page::Tweaks)));
+            } else {
+                for sn in st.snippets.items.iter().take(if large { 5 } else { 3 }) {
+                    let mut row = a.cut_top(26.0);
+                    let expanded = soul_core::snippets::expand(&sn.body, &date_str, &time_str, &iso_str, clip_str);
+                    let tw = ui.p.measure(&sn.trigger, 11.5, 600) + 12.0;
+                    let pill = row.cut_left(tw.min(72.0)).center(tw.min(72.0), 20.0);
+                    ui.p.fill(pill, 6.0, c.track);
+                    ui.center(&sn.trigger, pill, 11.0, 600, c.accent);
+                    row.cut_left(8.0);
+                    ui.text(&sn.title, row, 12.0, 400, c.text);
+                    ui.spot(rect(pill.x, row.y, pill.w + 8.0 + row.w, row.h), &sn.title, 7.0, Act::PasteSnippet(expanded));
+                }
             }
         }
         "window-rescue" => {
@@ -1083,5 +859,7 @@ mod tests {
         assert!(!board.contains("ui.p.sees("), "board.rs must not skip spots behind ui.p.sees() across 480px scroll strips");
         let tools = include_str!("tools.rs");
         assert!(!tools.contains("ui.p.sees("), "tools.rs must not skip spots behind ui.p.sees() across 480px scroll strips");
+        let widgets = include_str!("widgets.rs");
+        assert!(!widgets.contains("ui.p.sees("), "widgets.rs must not skip spots behind ui.p.sees() across 480px scroll strips");
     }
 }

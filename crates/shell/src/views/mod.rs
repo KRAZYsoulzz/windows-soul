@@ -269,7 +269,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Beam => tools::beam_body(ui),
         What::Totp => tools::totp_body(ui),
         What::AppsMgr => tools::apps_mgr_body(ui),
-        What::Widget(_) | What::Weather | What::Windows(_) => widgets::body(ui, w),
+        What::Widget(_) | What::Weather | What::Windows(_) | What::Agents => widgets::body(ui, w),
         _ => {}
     }
 }

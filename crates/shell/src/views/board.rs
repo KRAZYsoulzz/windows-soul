@@ -184,7 +184,7 @@ fn gallery_card(ui: &mut Ui, spec: &WidgetSpec, r: Rect, c: soul_core::color::Pa
     let btn_l = if pinned { tr("Pinned") } else { tr("Add") };
     let bw = ui.p.measure(btn_l, 13.0, 600) + 48.0;
     ui.button(foot.cut_right(bw), Some(if pinned { g::CHECK } else { g::ADD }), btn_l, if pinned { Kind::Primary } else { Kind::Normal }, act);
-    // Every single one of the 50 widgets can be pinned directly onto the floating bar.
+    // Every single one of the curated widgets can be pinned directly onto the floating bar.
     let island = spec.bar_island();
     foot.cut_right(6.0);
     let on_bar = st.cfg.bar.order.contains(&island);

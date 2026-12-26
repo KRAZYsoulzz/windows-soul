@@ -176,14 +176,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             let p = |id: &str, size: WidgetSize| PinnedWidget { id: id.into(), size };
             st.cfg.board.widgets = vec![
                 p("soundscape", WidgetSize::Wide),
-                p("profiles", WidgetSize::Compact),
                 p("dev-ports", WidgetSize::Compact),
-                p("git-repos", WidgetSize::Wide),
-                p("habits", WidgetSize::Wide),
-                p("stopwatch", WidgetSize::Compact),
-                p("world-clock", WidgetSize::Wide),
-                p("countdown", WidgetSize::Compact),
-                p("workspaces", WidgetSize::Wide),
+                p("beam", WidgetSize::Compact),
+                p("totp", WidgetSize::Wide),
+                p("drop-shelf", WidgetSize::Wide),
+                p("snippets", WidgetSize::Wide),
+                p("updates", WidgetSize::Compact),
+                p("tweaks", WidgetSize::Compact),
+                p("window-rescue", WidgetSize::Compact),
                 p("desktops", WidgetSize::Wide),
                 p("color-studio", WidgetSize::Compact),
             ];
@@ -778,10 +778,6 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         os::dev::DevPort { port: 5173, pid: 5210, process: "vite".into() },
         os::dev::DevPort { port: 5432, pid: 6300, process: "postgres".into() },
     ];
-    st.repos = vec![
-        os::dev::RepoStatus { path: r"C:\dev\windows-soul".into(), name: "windows-soul".into(), branch: "main".into(), dirty: 3 },
-        os::dev::RepoStatus { path: r"C:\dev\hearth".into(), name: "hearth".into(), branch: "main".into(), dirty: 0 },
-    ];
     st.vault.notes.push(soul_core::store::StickyNote {
         id: 1,
         title: "Sunday Kroger Pickup".into(),
@@ -789,19 +785,6 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         pinned: true,
         updated: st.now,
     });
-    st.vault.habits.push(soul_core::store::Habit { name: "Hydrate 100oz".into(), days: vec![day.add(-2).key(), day.add(-1).key(), day.key()] });
-    st.vault.habits.push(soul_core::store::Habit { name: "Putt practice 15m".into(), days: vec![day.add(-1).key()] });
-    st.vault.milestones.push(soul_core::store::Milestone { title: "Anniversary".into(), date: day.add(24) });
-    st.vault.milestones.push(soul_core::store::Milestone { title: "Putt Night League".into(), date: day.add(5) });
-    st.vault.workspaces.push(soul_core::store::Workspace {
-        name: "Deep Code".into(),
-        windows: vec![soul_core::store::SavedWindow { app_id: "Terminal".into(), exe: "wt.exe".into(), x: 0, y: 0, w: 1280, h: 1440, maximized: false }],
-    });
-    st.vault.bookmarks.push(("Hilltop Hearth".into(), "https://hilltop.hearth.local".into()));
-    st.vault.bookmarks.push(("GitHub".into(), "https://github.com".into()));
-    st.vault.clocks.push(("Tokyo".into(), 9 * 60));
-    st.vault.clocks.push(("London".into(), 0));
-    st.vault.clocks.push(("New York".into(), -5 * 60));
     st.own_ram = 28 * 1024 * 1024;
     st.surface_count = 2;
     st.timer_count = 7;

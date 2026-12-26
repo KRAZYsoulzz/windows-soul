@@ -265,7 +265,12 @@ impl App {
         match act? {
             Act::App(id) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| What::Windows(t.id.clone())),
             Act::Open(What::Shot) => Some(What::Shot),
-            Act::Toggle(w) if self.st.cfg.bar.hover_open && matches!(w, What::Home | What::Weather | What::Quick(_) | What::Widget(_) | What::Card(_)) => Some(w.clone()),
+            Act::Toggle(w)
+                if self.st.cfg.bar.hover_open
+                    && matches!(w, What::Home | What::Weather | What::Quick(_) | What::Widget(_) | What::Card(_) | What::Agents | What::Beam | What::Shelf | What::Totp | What::Clips) =>
+            {
+                Some(w.clone())
+            }
             _ => None,
         }
     }
@@ -278,7 +283,7 @@ impl App {
         let rest = if calling { 300 } else { 160 };
         let target = self.hover_panel(hit.map(|h| h.1), spot.as_ref().map(|s| &s.0));
         if self.soft {
-            let over_it = matches!(hit, Some((_, s, _)) if s == Slot::Pop || matches!(s, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&p.what) == Some(i) || matches!(p.what, What::Widget(w) if w == i))));
+            let over_it = matches!(hit, Some((_, s, _)) if s == Slot::Pop || matches!(s, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| crate::overlay::owns_panel(&p.what, i))));
             // Diagonal hover safe-corridor: while gliding from an island into its open popover,
             // briefly brushing a neighbouring bar island must not snap the popover away.
             let in_safe_corridor = if let (Some((w, px, py)), Some(anchor), Some(panel)) = (self.pointer, self.soft_anchor, &self.shown.panel) {
@@ -336,7 +341,7 @@ impl App {
             return;
         }
         if let Some(t) = s.tip.filter(|t| !t.is_empty()) {
-            let in_open = slot == Slot::Pop || matches!(slot, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&p.what) == Some(i)));
+            let in_open = slot == Slot::Pop || matches!(slot, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| crate::overlay::owns_panel(&p.what, i)));
             if self.soft && !in_open {
                 self.close(false);
             }
