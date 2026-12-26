@@ -736,6 +736,22 @@ impl Page {
             None => Ok(()),
         }
     }
+    /// Current vertical scroll position of the scrolled body (0.0 if none).
+    pub fn scroll_pos(&self) -> f32 {
+        self.body.as_ref().map_or(0.0, |b| b.scroll)
+    }
+    /// Restore a saved scroll position immediately (used across restyles so Settings never jumps to top).
+    pub fn set_scroll(&mut self, cx: &Cx, w: &What, to: f32) -> Result<()> {
+        let Some(b) = self.body.as_mut() else { return Ok(()) };
+        let clamped = to.clamp(0.0, b.limit());
+        if (clamped - b.scroll).abs() < 0.5 {
+            return Ok(());
+        }
+        b.scroll = clamped;
+        b.paint(cx, w, true)?;
+        glide(&b.scroller, 0.0, -(b.scroll * cx.scale).round(), None)?;
+        b.mark(cx.scale, None)
+    }
     /// Returns whether there was anything to scroll. The pointer may be anywhere on the page.
     pub fn scroll(&mut self, cx: &Cx, w: &What, by: f32) -> Result<bool> {
         let spring = cx.motion.follow().map(|s| Spring::new(s.omega, 1.0));
@@ -843,14 +859,18 @@ impl Surface {
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
     }
-    /// Colours or sizes changed: start over, without a transition.
+    /// Colours or sizes changed: start over, without a transition, keeping the current scroll offset.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {
+        let saved_scroll = self.page.scroll_pos();
         self.glass.style(style, &cx.st.pal)?;
         for (p, _) in self.old.drain(..) {
             p.remove(&self.glass);
         }
         let mut next = Page::new(cx, &self.glass)?;
         next.paint(cx, &self.glass, &self.what, self.rect, false)?;
+        if saved_scroll > 0.0 {
+            next.set_scroll(cx, &self.what, saved_scroll)?;
+        }
         std::mem::replace(&mut self.page, next).remove(&self.glass);
         Ok(())
     }
