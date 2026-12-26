@@ -38,6 +38,8 @@ type Key = (u32, u16, Align, bool, bool);
 /// Fonts; the same for every device.
 pub struct Shared {
     dwrite: IDWriteFactory,
+    /// Grid-fitted, contrast-enhanced grayscale text parameters for razor-sharp text on glass.
+    text_params: IDWriteRenderingParams,
     formats: RefCell<HashMap<Key, IDWriteTextFormat>>,
     family: RefCell<(HSTRING, HSTRING)>,
     round: ID2D1StrokeStyle,
@@ -54,10 +56,16 @@ impl Shared {
         unsafe {
             let cap = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 1.0, ..Default::default() };
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let text_params: IDWriteRenderingParams = if let Ok(f2) = dwrite.cast::<IDWriteFactory2>() {
+                f2.CreateCustomRenderingParams(1.8, 1.0, 1.0, 0.0, DWRITE_PIXEL_GEOMETRY_FLAT, DWRITE_RENDERING_MODE_NATURAL, DWRITE_GRID_FIT_MODE_ENABLED)?.cast()?
+            } else {
+                dwrite.CreateCustomRenderingParams(1.8, 1.0, 0.0, DWRITE_PIXEL_GEOMETRY_FLAT, DWRITE_RENDERING_MODE_NATURAL)?
+            };
             let tabular = dwrite.CreateTypography()?;
             tabular.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
             Ok(Self {
                 dwrite,
+                text_params,
                 tabular,
                 widths: Default::default(),
                 formats: Default::default(),
@@ -198,6 +206,7 @@ impl<'a> Painter<'a> {
         unsafe {
             dc.SetTransform(&base);
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            dc.SetTextRenderingParams(&gfx.shared.text_params);
         }
         Self { dc, gfx, base, scale, size, seen: rect(0.0, 0.0, size.0, size.1), clips: vec![] }
     }
@@ -338,11 +347,14 @@ impl<'a> Painter<'a> {
         let Some(b) = self.brush(t.color) else { return };
         unsafe {
             let sh = &self.gfx.shared;
-            let Ok(f) = sh.format(t.size, t.weight, t.align, t.wrap, false) else { return };
+            // Optical stem reinforcement for small regular text on compact / 100%-DPI scales.
+            let weight = if t.weight == 400 && t.size * self.scale < 12.5 { 450 } else { t.weight };
+            let Ok(f) = sh.format(t.size, weight, t.align, t.wrap, false) else { return };
             let utf: Vec<u16> = s.encode_utf16().collect();
             let Ok(l) = sh.dwrite.CreateTextLayout(&utf, &f, a.w, a.h) else { return };
             let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
-            self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            let snap = |v: f32| (v * self.scale).round() / self.scale;
+            self.dc.DrawTextLayout(v2(snap(a.x), snap(a.y)), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
     }
     pub fn measure(&self, s: &str, size: f32, weight: u16) -> f32 {
@@ -361,7 +373,9 @@ impl<'a> Painter<'a> {
         unsafe {
             let Ok(f) = self.gfx.shared.format(size, 400, Align::Center, false, true) else { return };
             let mut buf = [0u16; 2];
-            let grow = a.inset(-size, -size);
+            let snap = |v: f32| (v * self.scale).round() / self.scale;
+            let snapped = rect(snap(a.x), snap(a.y), a.w, a.h);
+            let grow = snapped.inset(-size, -size);
             self.dc.DrawText(glyph.encode_utf16(&mut buf), &f, &r(grow), &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
         }
     }
@@ -418,7 +432,8 @@ impl<'a> Painter<'a> {
     }
     /// Draw inside `r` as if it were a painter of its own.
     pub fn inner(&mut self, r: Rect, draw: impl FnOnce(&mut Painter)) {
-        let base = Matrix3x2 { M31: self.base.M31 + r.x * self.scale, M32: self.base.M32 + r.y * self.scale, ..self.base };
+        let snap = |v: f32| (v * self.scale).round() / self.scale;
+        let base = Matrix3x2 { M31: snap(self.base.M31 + r.x), M32: snap(self.base.M32 + r.y), ..self.base };
         let mut p = Painter::new(self.dc, self.gfx, base, self.scale, (r.w, r.h));
         // Things may stick out of `r`, so only the outer limits count.
         p.seen = self.seen.offset(-r.x, -r.y);

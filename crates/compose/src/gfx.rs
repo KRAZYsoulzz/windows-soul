@@ -107,15 +107,17 @@ impl Gfx {
         unsafe {
             let dc = self.device.borrow().CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
-            let mut props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
+            let dpi = 96.0 * scale;
+            let mut props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, dpiX: dpi, dpiY: dpi, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
             let size = D2D_SIZE_U { width: w, height: h };
             let target = dc.CreateBitmap(size, None, 0, &props)?;
             props.bitmapOptions = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
             let read = dc.CreateBitmap(size, None, 0, &props)?;
             dc.SetTarget(&target);
+            dc.SetDpi(dpi, dpi);
             dc.BeginDraw();
             dc.Clear(None);
-            let base = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: 0.0, M32: 0.0 };
+            let base = Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: 0.0, M32: 0.0 };
             draw(&mut Painter::new(&dc, self, base, scale, (w as f32 / scale, h as f32 / scale)));
             dc.EndDraw(None, None)?;
             read.CopyFromBitmap(None, &target, None)?;
@@ -164,8 +166,9 @@ impl Layer {
             self.visual.SetSize(Vector2 { X: px.0 as f32, Y: px.1 as f32 })?;
             let mut at = POINT::default();
             let dc: ID2D1DeviceContext = interop.BeginDraw(None, &mut at)?;
-            dc.SetDpi(96.0, 96.0);
-            let base = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: at.x as f32, M32: at.y as f32 };
+            let dpi = 96.0 * scale;
+            dc.SetDpi(dpi, dpi);
+            let base = Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: at.x as f32 / scale, M32: at.y as f32 / scale };
             dc.SetTransform(&base);
             dc.Clear(None);
             draw(&mut Painter::new(&dc, &self.gfx, base, scale, (w, h)));

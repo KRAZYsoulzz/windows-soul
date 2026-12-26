@@ -199,9 +199,9 @@ impl Palette {
             let bot_a = (top_a + 0.08).min(0.97);
             Self {
                 dark,
-                text: rgb(0xf6f6f8),
-                dim: Color::WHITE.alpha(0.68),
-                faint: Color::WHITE.alpha(0.44),
+                text: rgb(0xfafafc),
+                dim: Color::WHITE.alpha(0.76),
+                faint: Color::WHITE.alpha(0.52),
                 card: rim_tint.alpha(if material == Material::Obsidian { 0.058 } else { 0.068 }),
                 track: rim_tint.alpha(0.125),
                 well: rim_tint.alpha(0.065),
@@ -244,9 +244,9 @@ impl Palette {
             }
             Self {
                 dark,
-                text: rgb(0x16161a),
-                dim: Color::BLACK.alpha(0.62),
-                faint: Color::BLACK.alpha(0.44),
+                text: rgb(0x111115),
+                dim: Color::BLACK.alpha(0.72),
+                faint: Color::BLACK.alpha(0.52),
                 card: Color::WHITE.alpha(0.48),
                 track: Color::BLACK.alpha(0.085),
                 well: Color::BLACK.alpha(0.058),

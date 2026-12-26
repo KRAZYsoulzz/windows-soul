@@ -193,50 +193,95 @@ pub fn set_hdr(adapter_low: u32, adapter_high: i32, target_id: u32, enable: bool
 }
 
 const NIGHT_LIGHT_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate\windows.data.bluelightreduction.bluelightreductionstate";
+const NIGHT_LIGHT_MARKER: [u8; 3] = [0x2A, 0x2B, 0x0E];
+const NIGHT_LIGHT_HEADER: [u8; 4] = [0x43, 0x42, 0x01, 0x00];
+const NIGHT_LIGHT_ON_FLAG: [u8; 2] = [0x10, 0x00];
 
-fn decode_night_light(data: &[u8]) -> Option<bool> {
-    if data.len() < 20 {
+/// Locate `(marker_idx, len_idx, inner_start)` inside a Windows 10/11 CloudStore Night Light blob.
+fn find_night_light_inner(data: &[u8]) -> Option<(usize, usize, usize)> {
+    let marker = data.windows(3).position(|w| w == NIGHT_LIGHT_MARKER)?;
+    let len_idx = marker + 3;
+    let inner_start = len_idx + 1;
+    if data.len() < inner_start + 4 + 3 {
         return None;
     }
-    Some(data.get(18) == Some(&0x15))
+    Some((marker, len_idx, inner_start))
 }
 
-fn toggle_night_light_blob(data: &[u8], enable: bool) -> Option<Vec<u8>> {
-    let currently_on = decode_night_light(data)?;
-    if currently_on == enable {
-        return Some(data.to_vec());
-    }
-    let mut out = if enable {
-        let mut v = Vec::with_capacity(data.len() + 2);
-        v.extend_from_slice(&data[..18]);
-        v.push(0x15);
-        v.push(data[19]);
-        v.extend_from_slice(&[0x43, 0x42, 0x01, 0x10, 0x00]);
-        if data.len() > 23 {
-            v.extend_from_slice(&data[23..]);
-        }
-        v
-    } else {
-        let mut v = Vec::with_capacity(data.len().saturating_sub(2));
-        v.extend_from_slice(&data[..18]);
-        v.push(0x13);
-        v.push(data[19]);
-        if data.len() > 25 {
-            v.extend_from_slice(&data[20..23]);
-            v.extend_from_slice(&data[25..]);
-        } else if data.len() > 20 {
-            v.extend_from_slice(&data[20..]);
-        }
-        v
-    };
-    // Increment the Windows CloudStore timestamp bytes (10..15) so ShellExperienceHost notices the flip.
-    for b in out.iter_mut().skip(10).take(5) {
-        if *b != 0xff {
-            *b = b.wrapping_add(1);
+fn decode_leb128(bytes: &[u8]) -> u64 {
+    let mut val = 0u64;
+    for (i, &b) in bytes.iter().enumerate() {
+        val |= u64::from(b & 0x7F) << (i * 7);
+        if b & 0x80 == 0 {
             break;
         }
     }
+    val
+}
+
+fn encode_leb128(mut val: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(6);
+    loop {
+        let mut byte = (val & 0x7F) as u8;
+        val >>= 7;
+        if val != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if val == 0 {
+            break;
+        }
+    }
+    out
+}
+
+fn decode_night_light(data: &[u8]) -> Option<bool> {
+    let (_, _, inner_start) = find_night_light_inner(data)?;
+    let valid_hdr = data[inner_start..inner_start + 4] == NIGHT_LIGHT_HEADER;
+    let has_flag = data[inner_start + 4..].starts_with(&NIGHT_LIGHT_ON_FLAG);
+    Some(valid_hdr && has_flag)
+}
+
+fn toggle_night_light_blob_at(data: &[u8], enable: bool, now_unix: u64) -> Option<Vec<u8>> {
+    let (marker, len_idx, inner_start) = find_night_light_inner(data)?;
+    let body_start = inner_start + 4;
+    let has_valid_hdr = data[inner_start..body_start] == NIGHT_LIGHT_HEADER;
+    let has_flag = data[body_start..].starts_with(&NIGHT_LIGHT_ON_FLAG);
+    if has_valid_hdr && has_flag == enable {
+        return Some(data.to_vec());
+    }
+    // Strip any existing `10 00` flag (also self-heals blobs whose inner header was corrupted to `43 43 42 01`).
+    let rest = if has_flag { &data[body_start + 2..] } else { &data[body_start..] };
+    if rest.len() < 3 {
+        return None;
+    }
+
+    let mut out = Vec::with_capacity(data.len() + 4);
+    if marker >= 11 && data.get(8..10) == Some(&[0x2A, 0x06]) {
+        out.extend_from_slice(&data[..10]);
+        let prev_ts = decode_leb128(&data[10..marker]);
+        // Windows Settings advances CloudStore's modified stamp by >=2s so explorer.exe applies rapid toggles.
+        let next_ts = now_unix.max(prev_ts.saturating_add(2));
+        out.extend_from_slice(&encode_leb128(next_ts));
+        out.extend_from_slice(&NIGHT_LIGHT_MARKER);
+    } else {
+        out.extend_from_slice(&data[..len_idx]);
+    }
+
+    // Inner Bond payload length excludes the 3 trailing outer CloudStore stop bytes (`00 00 00`).
+    let inner_len = u8::try_from(4 + if enable { 2 } else { 0 } + rest.len().saturating_sub(3)).ok()?;
+    out.push(inner_len);
+    out.extend_from_slice(&NIGHT_LIGHT_HEADER);
+    if enable {
+        out.extend_from_slice(&NIGHT_LIGHT_ON_FLAG);
+    }
+    out.extend_from_slice(rest);
     Some(out)
+}
+
+fn toggle_night_light_blob(data: &[u8], enable: bool) -> Option<Vec<u8>> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    toggle_night_light_blob_at(data, enable, now)
 }
 
 pub fn night_light_enabled() -> Option<bool> {
@@ -420,19 +465,48 @@ mod tests {
         assert_eq!(got[3].name, "USB-C");
     }
     #[test]
-    fn night_light_blob_round_trips() {
-        let mut off = vec![0u8; 41];
-        off[10] = 0x20;
-        off[18] = 0x13;
-        off[19] = 0x01;
-        off[20..23].copy_from_slice(&[0x43, 0x42, 0x01]);
+    fn night_light_blob_round_trips_real_win11_format() {
+        // Real Windows 11 CloudStore OFF blob (41 bytes) with canonical `43 42 01 00` inner header.
+        let off: Vec<u8> = vec![
+            0x43, 0x42, 0x01, 0x00, 0x0A, 0x02, 0x01, 0x00, 0x2A, 0x06, 0xD9, 0x95, 0xB8, 0xD9, 0x06, 0x2A, 0x2B, 0x0E, 0x13, 0x43, 0x42, 0x01, 0x00, 0xD0, 0x0A, 0x02, 0xC6, 0x14, 0xBF, 0xE1, 0xCC,
+            0xC4, 0xCB, 0xDB, 0x9E, 0xEE, 0x01, 0x00, 0x00, 0x00, 0x00,
+        ];
+        assert_eq!(off.len(), 41);
         assert_eq!(decode_night_light(&off), Some(false));
-        let on = toggle_night_light_blob(&off, true).unwrap();
+
+        let on = toggle_night_light_blob_at(&off, true, 1_798_200_000).unwrap();
         assert_eq!(decode_night_light(&on), Some(true));
-        assert_eq!(on.len(), off.len() + 2);
-        assert_eq!(on[10], 0x21);
-        let back = toggle_night_light_blob(&on, false).unwrap();
+        assert_eq!(on.len(), 43);
+        assert_eq!(on[18], 0x15);
+        assert_eq!(&on[19..25], &[0x43, 0x42, 0x01, 0x00, 0x10, 0x00]);
+        assert_eq!(&on[25..], &off[23..]);
+        assert_eq!(decode_leb128(&on[10..15]), 1_798_200_000);
+
+        let back = toggle_night_light_blob_at(&on, false, 1_798_200_000).unwrap();
         assert_eq!(decode_night_light(&back), Some(false));
-        assert_eq!(back.len(), off.len());
+        assert_eq!(back.len(), 41);
+        assert_eq!(back[18], 0x13);
+        assert_eq!(&back[19..23], &[0x43, 0x42, 0x01, 0x00]);
+        assert_eq!(&back[23..], &off[23..]);
+        // Timestamp strictly advances by at least 2s even within the same second so explorer.exe applies rapid toggles.
+        assert_eq!(decode_leb128(&back[10..15]), 1_798_200_002);
+    }
+
+    #[test]
+    fn night_light_self_heals_corrupted_header_and_varint_carry() {
+        // Corrupted OFF blob (`43 43 42 01` at [19..23]) with a timestamp ending in 0xFF.
+        let corrupted: Vec<u8> = vec![
+            0x43, 0x42, 0x01, 0x00, 0x0A, 0x02, 0x01, 0x00, 0x2A, 0x06, 0xFF, 0xFF, 0xB8, 0xD9, 0x06, 0x2A, 0x2B, 0x0E, 0x13, 0x43, 0x43, 0x42, 0x01, 0xD0, 0x0A, 0x02, 0xC6, 0x14, 0xBF, 0xE1, 0xCC,
+            0xC4, 0xCB, 0xDB, 0x9E, 0xEE, 0x01, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let prev = decode_leb128(&corrupted[10..15]);
+        assert_eq!(decode_night_light(&corrupted), Some(false));
+        let healed_on = toggle_night_light_blob_at(&corrupted, true, 0).unwrap();
+        assert_eq!(decode_night_light(&healed_on), Some(true));
+        assert_eq!(&healed_on[19..25], &[0x43, 0x42, 0x01, 0x00, 0x10, 0x00]);
+        assert_eq!(decode_leb128(&healed_on[10..15]), prev + 2);
+        // Ensure every LEB128 continuation byte has MSB set and the final byte has MSB clear.
+        assert!(healed_on[10..14].iter().all(|b| b & 0x80 != 0));
+        assert_eq!(healed_on[14] & 0x80, 0);
     }
 }

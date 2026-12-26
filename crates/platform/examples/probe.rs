@@ -140,6 +140,21 @@ fn main() {
                 privacy::watch(show("in use"));
                 wait(200);
             }
+            "nightlight" => {
+                let initial = display::night_light_enabled();
+                println!("initial={initial:?}");
+                let ok_on = display::set_night_light(true);
+                wait(800);
+                let after_on = display::night_light_enabled();
+                println!("set_on={ok_on} after_on={after_on:?}");
+                let ok_off = display::set_night_light(false);
+                wait(800);
+                let after_off = display::night_light_enabled();
+                println!("set_off={ok_off} after_off={after_off:?}");
+                if initial == Some(true) {
+                    let _ = display::set_night_light(true);
+                }
+            }
             _ => println!("unknown"),
         }
         println!("   {:?}", t.elapsed());
