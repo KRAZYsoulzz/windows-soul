@@ -93,7 +93,14 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::File(path) => {
-            vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
+            vec![
+                i(g::SEARCH, tr("Quick preview"), Act::Peek(path.clone())),
+                i(g::STASH, tr("Park in shelf"), Act::ShelfAdd(vec![path.clone()])),
+                None,
+                i(g::WINDOW, tr("Open"), Act::Url(path.clone())),
+                i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())),
+                i(g::COPY, tr("Copy the path"), Act::Copy(path.clone())),
+            ]
         }
         Menu::Bar => {
             let mut v = vec![];
@@ -133,6 +140,11 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             i(g::PIN, tr("Save window layout"), Act::WorkspaceSave(String::new())),
             None,
             i(g::BOARD, tr("Widgets"), Act::Open(What::Board)),
+            i(g::STASH, tr("Drop Shelf"), Act::Open(What::Shelf)),
+            i(g::CAST, tr("Soul Beam"), Act::Open(What::Beam)),
+            i(g::KEY, tr("2FA Vault"), Act::Open(What::Totp)),
+            i(g::DOWNLOAD, tr("Updates & Startup"), Act::Open(What::AppsMgr)),
+            i(g::SHIELD, tr("Annoyance Shield"), Act::Open(What::Settings(Page::Tweaks))),
             i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
         ],
         Menu::Tray(pid) => vec![bad(g::STOP, tr("End task"), Act::EndProcess(*pid))],
@@ -151,6 +163,29 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
+        Menu::SessionDevice(pid, name) => {
+            let cur = st.sound.sessions.iter().find(|s| s.pid == *pid).map(|s| s.output.as_str()).unwrap_or("");
+            let mut v = vec![
+                Some(Item { glyph: QUESTION, label: format!("{name} · {}", tr("Output device")), act: Act::None, bad: false }),
+                None,
+                i(if cur.is_empty() { g::CHECK } else { g::SPEAKER }, tr("System default"), Act::SessionDevice(*pid, String::new())),
+            ];
+            for d in &st.sound.devices {
+                let on = d.id == cur;
+                v.push(i(
+                    if on {
+                        g::CHECK
+                    } else if d.headphones {
+                        g::HEADPHONES
+                    } else {
+                        g::SPEAKER
+                    },
+                    &d.name,
+                    Act::SessionDevice(*pid, d.id.clone()),
+                ));
+            }
+            v
+        }
         Menu::Stash(id) => {
             let Some(x) = st.stash.items.iter().find(|i| i.id == *id) else { return vec![] };
             let mut v = vec![
@@ -161,9 +196,11 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             ];
             match &x.kind {
                 StashKind::Files(f) => {
-                    if let Some(f) = f.first() {
-                        v.push(i(g::WINDOW, tr("Open"), Act::Url(f.clone())));
-                        v.push(i(g::FOLDER, tr("Show in folder"), Act::Reveal(f.clone())));
+                    if let Some(first) = f.first() {
+                        v.push(i(g::SEARCH, tr("Quick preview"), Act::Peek(first.clone())));
+                        v.push(i(g::STASH, tr("Park in shelf"), Act::ShelfAdd(f.clone())));
+                        v.push(i(g::WINDOW, tr("Open"), Act::Url(first.clone())));
+                        v.push(i(g::FOLDER, tr("Show in folder"), Act::Reveal(first.clone())));
                     }
                 }
                 StashKind::Text(t) => {

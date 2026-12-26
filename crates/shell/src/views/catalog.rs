@@ -1,4 +1,4 @@
-//! All 42 hand-curated, natively integrated Windows Soul widgets rendered inside the `Win+W`
+//! All 50 hand-curated, natively integrated Windows Soul widgets rendered inside the `Win+W`
 //! Glass Widgets Board (supporting `Compact` 1×1, `Wide` 2×1, and `Large` 2×2 layouts).
 use super::bar::{degrees, greeting, level_color, limit, load_color, music_color, percent, sky_glyph, speed, utc, wind_speed};
 use crate::state::*;
@@ -847,6 +847,150 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                     ui.spot(cr, lbl, 10.0, Act::SetProfile(*prof)).role = Role::Radio(on);
                 }
             }
+        }
+        // ══════════════════════════════════════════════════════════════════════
+        // 43–50: WINDOWS POWER TOOLS & DAILY PAIN-POINT FIXES
+        // ══════════════════════════════════════════════════════════════════════
+        "drop-shelf" => {
+            let count = st.shelf.items.len();
+            header(ui, &mut a, g::STASH, tr("Drop Shelf"), &if count == 0 { tr("Empty").into() } else { format!("{count}") });
+            if st.shelf.items.is_empty() {
+                ui.text(tr("Drop files onto the pill to hold them between apps"), a.cut_top(42.0), 12.0, 400, c.dim);
+            } else {
+                for item in st.shelf.items.iter().take(if large { 5 } else { 2 }) {
+                    let mut row = a.cut_top(24.0);
+                    ui.p.icon(if item.is_dir { g::FOLDER } else { g::FILE }, row.cut_left(16.0), 12.0, c.accent);
+                    row.cut_left(6.0);
+                    ui.text(&item.name, row, 12.0, 500, c.text);
+                }
+            }
+            let foot = a.cut_bottom(30.0);
+            if count > 0 {
+                let cols = foot.columns(2, 6.0);
+                ui.button(cols[0], None, tr("Drag all"), Kind::Primary, Act::ShelfDragAll);
+                ui.button(cols[1], None, tr("Zip all"), Kind::Normal, Act::ShelfZip);
+            } else {
+                ui.button(foot, None, tr("Open"), Kind::Normal, Act::Open(What::Shelf));
+            }
+            ui.spot(r, tr("Drop Shelf"), 18.0, Act::Open(What::Shelf)).glow = None;
+        }
+        "beam" => {
+            let on = st.beam_url.is_some();
+            header(ui, &mut a, g::CAST, tr("Soul Beam"), if on { tr("Live") } else { tr("Off") });
+            let sub = if on { format!("PIN {} · {} {}", st.beam_token, st.beam_received.len(), tr("received")) } else { tr("Zero-app local Wi-Fi phone transfer").into() };
+            ui.text(&sub, a.cut_top(24.0), 12.0, if on { 600 } else { 400 }, if on { c.good } else { c.dim });
+            let cols = a.cut_bottom(30.0).columns(2, 6.0);
+            ui.button(cols[0], None, if on { tr("Stop") } else { tr("Start") }, if on { Kind::Normal } else { Kind::Primary }, Act::BeamToggle);
+            ui.button(cols[1], None, tr("QR"), Kind::Normal, Act::Open(What::Beam));
+        }
+        "totp" => {
+            header(ui, &mut a, g::KEY, tr("2FA Vault"), &format!("{}", st.totp_accounts.len()));
+            let unix = soul_platform::util::now().max(0) as u64;
+            if st.totp_accounts.is_empty() {
+                ui.text(tr("No 2FA accounts yet"), a.cut_top(26.0), 12.0, 400, c.dim);
+                ui.button(a.cut_bottom(30.0), Some(g::ADD), tr("Open"), Kind::Normal, Act::Open(What::Totp));
+            } else {
+                for acc in st.totp_accounts.iter().take(if large { 5 } else { 2 }) {
+                    let mut row = a.cut_top(30.0);
+                    if let Some((code, rem)) = acc.code_at(unix) {
+                        let pretty = if code.len() == 6 { format!("{} {}", &code[..3], &code[3..]) } else { code };
+                        let copied = st.totp_copied_id.as_deref() == Some(acc.id.as_str());
+                        ui.right(
+                            if copied { tr("Copied") } else { &pretty },
+                            row.cut_right(86.0),
+                            13.5,
+                            700,
+                            if copied {
+                                c.good
+                            } else if rem <= 5 {
+                                c.warn
+                            } else {
+                                c.accent
+                            },
+                        );
+                        ui.text(&acc.display_name(), row, 12.0, 500, c.text);
+                        ui.spot(rect(row.x, row.y, row.w + 86.0, row.h), &acc.display_name(), 8.0, Act::TotpCopy(acc.id.clone()));
+                    }
+                }
+                ui.spot(r, tr("2FA Vault"), 18.0, Act::Open(What::Totp)).glow = None;
+            }
+        }
+        "tweaks" => {
+            let on_n = st.tweaks.iter().filter(|t| t.enabled).count();
+            let drift = st.tweaks_drifted.len();
+            let badge = if drift > 0 { format!("{drift} {}", tr("drifted")) } else { format!("{on_n}/{}", st.tweaks.len()) };
+            header(ui, &mut a, g::SHIELD, tr("Annoyance Shield"), &badge);
+            if drift > 0 {
+                ui.text(tr("Windows Update changed guarded tweaks"), a.cut_top(24.0), 12.0, 600, c.warn);
+                ui.button(a.cut_bottom(30.0), None, tr("Restore all"), Kind::Primary, Act::RestoreDriftedTweaks);
+            } else {
+                for t in st.tweaks.iter().take(if large { 5 } else { 2 }) {
+                    let mut row = a.cut_top(24.0);
+                    ui.right(if t.enabled { tr("On") } else { tr("Off") }, row.cut_right(36.0), 11.5, 600, if t.enabled { c.good } else { c.faint });
+                    ui.text(tr(t.name), row, 12.0, 400, c.text);
+                }
+                ui.button(a.cut_bottom(30.0), None, tr("Manage"), Kind::Normal, Act::Open(What::Settings(Page::Tweaks)));
+            }
+        }
+        "updates" => {
+            let n = st.app_updates.len();
+            header(ui, &mut a, g::DOWNLOAD, tr("App updates"), &if st.updates_busy { "…".into() } else { format!("{n}") });
+            let msg = if st.updates_busy {
+                tr("Checking WinGet packages…").into()
+            } else if n == 0 {
+                tr("All apps up to date").into()
+            } else {
+                format!("{n} {}", tr("updates available"))
+            };
+            ui.text(&msg, a.cut_top(26.0), 12.5, 600, if n > 0 { c.accent } else { c.dim });
+            let cols = a.cut_bottom(30.0).columns(2, 6.0);
+            ui.button(cols[0], None, tr("Check"), Kind::Normal, Act::CheckAppUpdates);
+            ui.button(
+                cols[1],
+                None,
+                if n > 0 { tr("Update all") } else { tr("Open") },
+                if n > 0 { Kind::Primary } else { Kind::Quiet },
+                if n > 0 { Act::UpgradeAllApps } else { Act::Open(What::AppsMgr) },
+            );
+        }
+        "startup" => {
+            let enabled_n = st.startup_items.iter().filter(|i| i.enabled).count();
+            header(ui, &mut a, g::SPEED, tr("Startup apps"), &format!("{enabled_n}/{}", st.startup_items.len()));
+            for (idx, item) in st.startup_items.iter().take(if large { 5 } else { 2 }).enumerate() {
+                let mut row = a.cut_top(26.0);
+                ui.right(if item.enabled { tr("On") } else { tr("Off") }, row.cut_right(38.0), 11.5, 600, if item.enabled { c.accent } else { c.faint });
+                ui.text(&item.name, row, 12.0, 500, c.text);
+                ui.spot(rect(row.x, row.y, row.w + 38.0, row.h), &item.name, 7.0, Act::ToggleStartup(idx));
+            }
+            ui.button(a.cut_bottom(28.0), None, tr("Manage"), Kind::Quiet, Act::Open(What::AppsMgr));
+        }
+        "snippets" => {
+            header(ui, &mut a, g::TEXT, tr("Quick Snippets"), &format!("{}", st.snippets.items.len()));
+            let now_s = soul_platform::util::local_now();
+            let d = Date::of(now_s);
+            let date_str = format!("{:04}-{:02}-{:02}", d.y, d.m, d.d);
+            let time_str = format!("{:02}:{:02}", now_s.rem_euclid(86_400) / 3600, now_s.rem_euclid(3600) / 60);
+            let iso_str = format!("{date_str}T{time_str}");
+            for sn in st.snippets.items.iter().take(if large { 5 } else { 3 }) {
+                let mut row = a.cut_top(26.0);
+                let expanded = soul_core::snippets::expand(&sn.body, &date_str, &time_str, &iso_str, "");
+                let tw = ui.p.measure(&sn.trigger, 11.5, 600) + 12.0;
+                let pill = row.cut_left(tw.min(72.0)).center(tw.min(72.0), 20.0);
+                ui.p.fill(pill, 6.0, c.track);
+                ui.center(&sn.trigger, pill, 11.0, 600, c.accent);
+                row.cut_left(8.0);
+                ui.text(&sn.title, row, 12.0, 400, c.text);
+                ui.spot(rect(pill.x, row.y, pill.w + 8.0 + row.w, row.h), &sn.title, 7.0, Act::PasteSnippet(expanded));
+            }
+        }
+        "window-rescue" => {
+            let saved = st.rescue.snapshots.len();
+            header(ui, &mut a, g::MONITOR, tr("Window Rescue"), &format!("{saved}"));
+            let msg = if st.last_rescue_count > 0 { format!("{} {}", st.last_rescue_count, tr("windows rescued")) } else { tr("Auto-restores after sleep").into() };
+            ui.text(&msg, a.cut_top(24.0), 12.0, 400, c.dim);
+            let cols = a.cut_bottom(30.0).columns(2, 6.0);
+            ui.button(cols[0], None, tr("Snapshot"), Kind::Normal, Act::RescueSnapshot);
+            ui.button(cols[1], None, tr("Restore"), Kind::Primary, Act::RescueRestore);
         }
         _ => {
             let spec = widgets::find(id);

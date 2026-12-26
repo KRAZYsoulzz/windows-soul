@@ -418,6 +418,14 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::SessionMute(exe, on));
                 self.dirty |= topic::SOUND;
             }
+            Act::SessionDevice(pid, dev_id) => {
+                for s in self.st.sound.sessions.iter_mut().filter(|s| s.pid == pid) {
+                    s.output = dev_id.clone();
+                }
+                let _ = self.to.audio.send(audio::Cmd::SessionDevice(pid, dev_id));
+                self.shown.menu = None;
+                self.dirty |= topic::SOUND | topic::VIEW;
+            }
             Act::Mode(m) => {
                 power::set_mode(m);
                 self.st.mode = power::mode();
@@ -539,6 +547,233 @@ impl App {
                     let _ = soul_platform::display::set_hdr(low, high, tgt, on);
                     jobs::displays(&link);
                 });
+            }
+            Act::SetMonitorInput(mon, code) => {
+                let link = self.link.clone();
+                let label = soul_platform::display::input_label(code);
+                self.say(tr("Switching input"), &label);
+                util::thread("ddc-input", move || {
+                    let _ = soul_platform::display::set_input(mon, code);
+                    std::thread::sleep(Duration::from_millis(400));
+                    jobs::displays(&link);
+                });
+            }
+            Act::RescueSnapshot => {
+                let count = self.snapshot_rescue_now();
+                self.say(tr("Window layout saved"), &format!("{count} {}", tr("windows")));
+            }
+            Act::RescueRestore => {
+                let n = self.restore_rescue_now();
+                if n > 0 {
+                    self.say(tr("Window Rescue"), &format!("{n} {}", tr("windows restored")));
+                } else {
+                    self.say(tr("Window Rescue"), tr("All windows are already in place"));
+                }
+            }
+            Act::RescueUndo => {
+                let moves = self.st.rescue.take_undo();
+                let n = wins::apply_rescue(&moves);
+                if n > 0 {
+                    self.say(tr("Undone"), &format!("{n} {}", tr("windows moved back")));
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::ShelfAdd(paths) => {
+                let added = self.st.shelf.add_paths(&paths, util::now());
+                self.shown.menu = None;
+                if added > 0 {
+                    self.unsaved.shelf = true;
+                    self.after(Tick::Save, 500);
+                    self.sync_beam_shared();
+                    self.say(tr("Parked in Drop Shelf"), &format!("{added} {}", if added == 1 { tr("item") } else { tr("items") }));
+                }
+                self.dirty |= topic::LISTS | topic::VIEW | topic::PILL;
+            }
+            Act::ShelfRemove(path) => {
+                if self.st.shelf.remove(&path) {
+                    self.unsaved.shelf = true;
+                    self.after(Tick::Save, 500);
+                    self.sync_beam_shared();
+                    self.dirty |= topic::LISTS | topic::VIEW | topic::PILL;
+                }
+            }
+            Act::ShelfClear => {
+                self.st.shelf.clear();
+                self.st.shelf_zip_status.clear();
+                self.unsaved.shelf = true;
+                self.after(Tick::Save, 500);
+                self.sync_beam_shared();
+                self.dirty |= topic::LISTS | topic::VIEW | topic::PILL;
+            }
+            Act::ShelfZip => {
+                let paths = self.st.shelf.paths();
+                if !paths.is_empty() {
+                    self.st.shelf_zip_status = tr("Creating ZIP archive…").into();
+                    self.dirty |= topic::VIEW;
+                    jobs::zip_shelf(&self.link, paths);
+                }
+            }
+            Act::ShelfCopyPaths => {
+                let joined = self.st.shelf.paths().join("\r\n");
+                if !joined.is_empty() && self.copy(&joined) {
+                    self.say(tr("Copied paths"), &format!("{} {}", self.st.shelf.items.len(), tr("items")));
+                }
+            }
+            Act::ShelfDragAll => {
+                let paths = self.st.shelf.paths();
+                if !paths.is_empty() {
+                    let _ = crate::take::start(&self.link, crate::take::Load::Files(paths));
+                }
+            }
+            Act::ShelfDragOne(path) => {
+                if std::path::Path::new(&path).exists() {
+                    let _ = crate::take::start(&self.link, crate::take::Load::Files(vec![path]));
+                }
+            }
+            Act::Peek(path) => {
+                self.shown.menu = None;
+                jobs::peek_path(&self.link, path);
+            }
+            Act::PlainPaste => {
+                let direct = self.shown.panel.is_none();
+                if let Some(clipboard::Clip::Text(t)) = clipboard::read(self.link_host()) {
+                    self.paste_plain(t, direct);
+                } else {
+                    self.say(tr("Clipboard has no text"), "");
+                }
+            }
+            Act::PasteSnippet(text) => {
+                self.paste_plain(text, false);
+            }
+            Act::DeleteSnippet(trig) => {
+                if self.st.snippets.remove(&trig) {
+                    self.unsaved.snippets = true;
+                    self.after(Tick::Save, 500);
+                    self.dirty |= topic::VIEW | topic::SEARCH;
+                }
+            }
+            Act::ToggleTweak(id, enable) => {
+                let guarded = self.st.cfg.tweaks.guarded.clone();
+                let link = self.link.clone();
+                util::thread("apply-tweak", move || {
+                    let _ = soul_platform::tweaks::apply(id, enable);
+                    jobs::refresh_tweaks(&link, guarded);
+                });
+                if let Some(t) = self.st.tweaks.iter_mut().find(|x| x.id == id) {
+                    t.enabled = enable;
+                }
+                if self.st.cfg.tweaks.guarded.contains_key(id) {
+                    self.set(|c| {
+                        c.tweaks.guarded.insert(id.into(), enable);
+                    });
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::GuardTweak(id, guard) => {
+                let cur = self.st.tweaks.iter().find(|t| t.id == id).is_some_and(|t| t.enabled);
+                self.set(|c| {
+                    if guard {
+                        c.tweaks.guarded.insert(id.into(), cur);
+                    } else {
+                        c.tweaks.guarded.remove(id);
+                    }
+                });
+                jobs::refresh_tweaks(&self.link, self.st.cfg.tweaks.guarded.clone());
+            }
+            Act::RestoreDriftedTweaks => {
+                let drifted = self.st.tweaks_drifted.clone();
+                let guarded = self.st.cfg.tweaks.guarded.clone();
+                let link = self.link.clone();
+                util::thread("restore-tweaks", move || {
+                    for (id, _, want) in drifted {
+                        let _ = soul_platform::tweaks::apply(&id, want);
+                    }
+                    jobs::refresh_tweaks(&link, guarded);
+                });
+                self.say(tr("Tweaks restored"), "");
+            }
+            Act::BeamToggle => {
+                self.toggle_beam();
+            }
+            Act::BeamCopyUrl => {
+                if let Some(u) = self.st.beam_url.clone() {
+                    if self.copy(&u) {
+                        self.say(tr("Copied link"), &u);
+                    }
+                }
+            }
+            Act::BeamOpenFolder => {
+                let dir = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Downloads").join("Soul Beam");
+                let _ = std::fs::create_dir_all(&dir);
+                util::open(&dir.to_string_lossy());
+            }
+            Act::AppsMgrTab(startup) => {
+                self.st.apps_mgr_startup_tab = startup;
+                if startup {
+                    jobs::refresh_startup(&self.link);
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::CheckAppUpdates => {
+                if !self.st.updates_busy {
+                    self.st.updates_busy = true;
+                    self.st.updates_status = tr("Scanning…").into();
+                    self.dirty |= topic::VIEW;
+                    jobs::check_app_updates(&self.link);
+                }
+            }
+            Act::UpgradeApp(id) => {
+                if !self.st.updates_busy {
+                    self.st.updates_busy = true;
+                    self.st.updates_status = format!("{} {id}…", tr("Updating"));
+                    self.dirty |= topic::VIEW;
+                    jobs::upgrade_app(&self.link, id);
+                }
+            }
+            Act::UpgradeAllApps => {
+                if !self.st.updates_busy {
+                    self.st.updates_busy = true;
+                    self.st.updates_status = tr("Updating all apps…").into();
+                    self.dirty |= topic::VIEW;
+                    jobs::upgrade_all_apps(&self.link);
+                }
+            }
+            Act::ToggleStartup(idx) => {
+                if let Some(item) = self.st.startup_items.get_mut(idx) {
+                    let next = !item.enabled;
+                    item.enabled = next;
+                    let cloned = item.clone();
+                    let link = self.link.clone();
+                    util::thread("startup-toggle", move || {
+                        let _ = soul_platform::apps_mgr::set_startup_enabled(&cloned, next);
+                        jobs::refresh_startup(&link);
+                    });
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::TotpCopy(id) => {
+                let unix = util::now().max(0) as u64;
+                if let Some((name, code)) = self.st.totp_accounts.iter().find(|a| a.id == id).and_then(|a| Some((a.display_name(), a.code_at(unix)?.0))) {
+                    if self.copy(&code) {
+                        self.st.totp_copied_id = Some(id);
+                        self.say(&format!("{name}: {code}"), tr("Copied to clipboard"));
+                        self.dirty |= topic::VIEW | topic::CLOCK;
+                        if self.panel() == Some(&What::Start) {
+                            self.close(true);
+                        }
+                    }
+                }
+            }
+            Act::TotpAdd => {
+                self.submit(Field::TotpAdd);
+            }
+            Act::TotpDelete(id) => {
+                let before = self.st.totp_accounts.len();
+                self.st.totp_accounts.retain(|a| a.id != id);
+                if self.st.totp_accounts.len() != before {
+                    let _ = soul_platform::vault::save(&crate::app::file("vault.bin"), &self.st.totp_accounts);
+                    self.dirty |= topic::VIEW;
+                }
             }
             Act::ToggleNightLight => {
                 let next = !self.st.night_light.unwrap_or(false);
@@ -1084,6 +1319,35 @@ impl App {
                 if !text.is_empty() {
                     clear(self);
                     self.act(Act::NoteAdd(text), self.keyboard());
+                }
+            }
+            Field::TotpAdd => {
+                if !text.is_empty() {
+                    match soul_core::totp::parse_input(&text, util::now().max(1) as u64) {
+                        Ok(acc) => {
+                            self.st.totp_error.clear();
+                            self.st.totp_accounts.push(acc);
+                            let _ = soul_platform::vault::save(&crate::app::file("vault.bin"), &self.st.totp_accounts);
+                            clear(self);
+                            self.set_field(None);
+                            self.dirty |= topic::VIEW;
+                        }
+                        Err(err) => {
+                            self.st.totp_error = tr(err).into();
+                            self.dirty |= topic::VIEW;
+                        }
+                    }
+                }
+            }
+            Field::SnippetAdd => {
+                if let Some((trig, body)) = text.split_once('|') {
+                    if self.st.snippets.add(trig.trim(), "", body.trim()) {
+                        self.unsaved.snippets = true;
+                        self.after(Tick::Save, 500);
+                        clear(self);
+                        self.set_field(None);
+                        self.dirty |= topic::VIEW | topic::SEARCH;
+                    }
                 }
             }
             Field::Name | Field::Font | Field::Github | Field::NflTeam | Field::SportsTeams | Field::AutoQuiet | Field::GlowColor => self.set_field(None),

@@ -43,8 +43,8 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         }
         Quick::Power => PAD * 2.0 + 48.0 + 78.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
         Quick::Display => {
-            let cards: f32 = st.displays.iter().map(|d| if d.hdr_supported { 126.0 } else { 88.0 }).sum();
-            (PAD * 2.0 + 48.0 + 54.0 + cards.max(100.0) + 46.0).min(620.0)
+            let cards: f32 = st.displays.iter().map(|d| 88.0 + if d.hdr_supported { 38.0 } else { 0.0 } + if !d.inputs.is_empty() { 38.0 } else { 0.0 }).sum();
+            (PAD * 2.0 + 48.0 + 56.0 + cards.max(100.0) + 84.0 + 46.0).min(640.0)
         }
     };
     (W, h.min(ctx.h - 24.0))
@@ -342,8 +342,17 @@ fn power(ui: &mut Ui, mut a: Rect) {
 }
 
 fn display(ui: &mut Ui, mut a: Rect) {
-    let (st, c) = (ui.st, ui.c);
+    let st = ui.st;
     head(ui, &mut a, tr("Display & HDR"), None);
+    let foot = a.cut_bottom(36.0);
+    ui.button(foot, None, tr("Display settings"), Kind::Normal, Act::Url("ms-settings:display".into()));
+    a.cut_bottom(10.0);
+    let cards: f32 = st.displays.iter().map(|d| 88.0 + if d.hdr_supported { 38.0 } else { 0.0 } + if !d.inputs.is_empty() { 38.0 } else { 0.0 }).sum();
+    ui.out.body = Some((a, 56.0 + cards.max(100.0) + 84.0));
+}
+
+fn display_body(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
     let nl = st.night_light.unwrap_or(false);
     let nl_row = a.cut_top(46.0);
     a.cut_top(10.0);
@@ -355,10 +364,11 @@ fn display(ui: &mut Ui, mut a: Rect) {
     ui.toggle(nl_row, 14.0, 14.0, nl, tr("Night light"), Act::ToggleNightLight);
 
     if st.displays.is_empty() {
-        ui.empty(a, g::MONITOR, tr("No displays found"), "");
+        ui.empty(a.cut_top(100.0), g::MONITOR, tr("No displays found"), "");
     } else {
         for d in &st.displays {
-            let h = if d.hdr_supported { 118.0 } else { 80.0 };
+            let has_in = !d.inputs.is_empty();
+            let h = 80.0 + if d.hdr_supported { 38.0 } else { 0.0 } + if has_in { 38.0 } else { 0.0 };
             let card = a.cut_top(h);
             a.cut_top(8.0);
             ui.card(card);
@@ -379,6 +389,20 @@ fn display(ui: &mut Ui, mut a: Rect) {
                 ui.spot(pill, &lbl, 9.0, Act::SetRefreshRate(d.device.clone(), hz)).role = Role::Radio(on);
                 rates.cut_left(6.0);
             }
+            if has_in {
+                q.cut_top(8.0);
+                let mut ins = q.cut_top(28.0);
+                ui.text(tr("Input"), ins.cut_left(44.0), 11.5, 600, c.dim);
+                for inp in d.inputs.iter().take(4) {
+                    let w = ui.p.measure(&inp.name, 11.5, 600) + 18.0;
+                    let pill = ins.cut_left(w.min(ins.w));
+                    let on = d.current_input == Some(inp.code);
+                    ui.p.fill(pill, 8.0, if on { c.accent } else { c.track });
+                    ui.center(&inp.name, pill, 11.5, 600, if on { c.on_accent } else { c.text });
+                    ui.spot(pill, &inp.name, 8.0, Act::SetMonitorInput(d.monitor, inp.code)).role = Role::Radio(on);
+                    ins.cut_left(5.0);
+                }
+            }
             if d.hdr_supported {
                 q.cut_top(8.0);
                 let hrow = q.cut_top(28.0);
@@ -387,8 +411,21 @@ fn display(ui: &mut Ui, mut a: Rect) {
             }
         }
     }
-    let foot = a.cut_bottom(36.0);
-    ui.button(foot, None, tr("Display settings"), Kind::Normal, Act::Url("ms-settings:display".into()));
+    // Multi-Monitor Window Rescue quick actions.
+    let rescue_card = a.cut_top(76.0);
+    ui.card(rescue_card);
+    let mut rq = rescue_card.inset(14.0, 10.0);
+    let mut rhead = rq.cut_top(20.0);
+    ui.right(tr("Multi-monitor layout"), rhead.cut_right(140.0), 11.0, 400, c.dim);
+    ui.text(tr("Window Rescue"), rhead, 12.5, 600, c.text);
+    rq.cut_top(8.0);
+    let has_undo = !st.rescue.undo.is_empty();
+    let cols = rq.cut_top(28.0).columns(if has_undo { 3 } else { 2 }, 6.0);
+    ui.button(cols[0], None, tr("Snapshot"), Kind::Normal, Act::RescueSnapshot);
+    ui.button(cols[1], None, tr("Restore"), Kind::Primary, Act::RescueRestore);
+    if has_undo {
+        ui.button(cols[2], None, tr("Undo"), Kind::Quiet, Act::RescueUndo);
+    }
 }
 
 fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {
@@ -507,7 +544,25 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 ui.spot(i, &format!("{} {name}", if s.muted { tr("Unmute") } else { tr("Mute") }), 9.0, Act::MuteApp(s.exe.clone(), !s.muted)).role = Role::Toggle(s.muted);
                 r.cut_left(12.0);
                 let mut top = r.cut_top(24.0);
-                ui.right(&if s.muted { tr("Muted").to_string() } else { percent(s.volume) }, top.cut_right(64.0), 11.5, 400, c.dim);
+                ui.right(&if s.muted { tr("Muted").to_string() } else { percent(s.volume) }, top.cut_right(46.0), 11.5, 400, c.dim);
+                if s.pid != 0 && st.sound.devices.len() > 1 {
+                    let dev_label: String = if s.output.is_empty() {
+                        tr("Default").to_string()
+                    } else {
+                        st.sound
+                            .devices
+                            .iter()
+                            .find(|d| d.id == s.output)
+                            .map(|d| d.name.split('(').next().unwrap_or(&d.name).trim().chars().take(16).collect())
+                            .unwrap_or_else(|| tr("Custom").to_string())
+                    };
+                    let dw = (ui.p.measure(&dev_label, 10.5, 600) + 18.0).min(130.0);
+                    let pill = top.cut_right(dw).center(dw, 20.0);
+                    ui.p.fill(pill, 7.0, if s.output.is_empty() { c.track } else { c.accent.alpha(0.24) });
+                    ui.center(&dev_label, pill, 10.5, 600, if s.output.is_empty() { c.dim } else { c.accent });
+                    ui.spot(pill, &format!("{name} · {}", tr("Output device")), 7.0, Act::Open(What::Menu(Menu::SessionDevice(s.pid, name.clone()))));
+                    top.cut_right(6.0);
+                }
                 ui.text(&name, top, 12.5, 600, c.text);
                 let line = r.cut_top(18.0);
                 let v = if s.muted { 0.0 } else { s.volume };
@@ -521,6 +576,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 s.value = v;
             }
         }
+        Quick::Display => display_body(ui, a),
         _ => {}
     }
 }

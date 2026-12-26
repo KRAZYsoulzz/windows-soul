@@ -38,6 +38,16 @@ pub enum What {
     Agents,
     /// Native Win+W Glass Widgets Board + searchable Gallery.
     Board,
+    /// Floating Drop Shelf (park files between apps, drag all, Zip all).
+    Shelf,
+    /// Instant Spacebar file preview (QuickLook / Peek).
+    Peek,
+    /// Soul Beam local Wi-Fi AirDrop (phone <-> PC).
+    Beam,
+    /// Local DPAPI-encrypted 2FA TOTP Vault.
+    Totp,
+    /// WinGet App Updater & Startup Tamer.
+    AppsMgr,
     Switcher,
     Quick(Quick),
     Widget(Island),
@@ -78,6 +88,8 @@ pub enum Menu {
     Tray(u32),
     /// A running process from the CPU / Memory / GPU top list.
     Process(String),
+    /// Per-app audio output device picker (PID, display name).
+    SessionDevice(u32, String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +101,7 @@ pub enum Page {
     Search,
     Alerts,
     Keys,
+    Tweaks,
     Ai,
     Feeds,
     Privacy,
@@ -96,7 +109,8 @@ pub enum Page {
     About,
 }
 impl Page {
-    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::Diagnostics, Page::About];
+    pub const ALL: [Page; 13] =
+        [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Tweaks, Page::Ai, Page::Feeds, Page::Privacy, Page::Diagnostics, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -141,6 +155,10 @@ pub enum Field {
     AutoQuiet,
     /// Custom `#rrggbb` hex colour for glass backglow.
     GlowColor,
+    /// Add a 2FA TOTP account (`otpauth://` URI or `Name: BASE32SECRET`).
+    TotpAdd,
+    /// Add a quick text snippet (`trigger | body`).
+    SnippetAdd,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -241,6 +259,8 @@ pub enum Act {
     Output(String),
     Mute,
     MuteApp(String, bool),
+    /// Route a specific app PID to an output device ID (empty resets to system default).
+    SessionDevice(u32, String),
     Mode(os::power::Mode),
     Plan(u128),
     Tray(usize),
@@ -262,7 +282,36 @@ pub enum Act {
     KeepAwake(Option<u64>),
     SetRefreshRate(String, u32),
     SetHdr(u32, i32, u32, bool),
+    SetMonitorInput(isize, u8),
     ToggleNightLight,
+    RescueSnapshot,
+    RescueRestore,
+    RescueUndo,
+    ShelfAdd(Vec<String>),
+    ShelfRemove(String),
+    ShelfClear,
+    ShelfZip,
+    ShelfCopyPaths,
+    ShelfDragAll,
+    ShelfDragOne(String),
+    Peek(String),
+    PlainPaste,
+    PasteSnippet(String),
+    DeleteSnippet(String),
+    ToggleTweak(&'static str, bool),
+    GuardTweak(&'static str, bool),
+    RestoreDriftedTweaks,
+    BeamToggle,
+    BeamCopyUrl,
+    BeamOpenFolder,
+    AppsMgrTab(bool),
+    CheckAppUpdates,
+    UpgradeApp(String),
+    UpgradeAllApps,
+    ToggleStartup(usize),
+    TotpCopy(String),
+    TotpAdd,
+    TotpDelete(String),
     EmptyRecycleBin,
     EjectDrive(char),
     DesktopPrev,
@@ -543,6 +592,35 @@ pub struct State {
     pub board_gallery: bool,
     pub board_edit: bool,
     pub board_cat: soul_core::widgets::WidgetCat,
+    /// Floating Drop Shelf parked files.
+    pub shelf: soul_core::shelf::Shelf,
+    pub shelf_zip_status: String,
+    /// Instant Spacebar file preview data + decoded image bitmap.
+    pub peek: Option<os::peek::PeekData>,
+    pub peek_img: Option<Rc<Bitmap>>,
+    /// Multi-Monitor Window Rescue snapshots + undo history.
+    pub rescue: soul_core::rescue::WindowRescue,
+    pub last_rescue_count: usize,
+    /// Windows 11 Annoyance Shield live registry state + drifted guarded tweaks.
+    pub tweaks: Vec<os::tweaks::TweakState>,
+    pub tweaks_drifted: Vec<(String, String, bool)>,
+    /// Quick text snippets book.
+    pub snippets: soul_core::snippets::SnippetBook,
+    /// Soul Beam local LAN transfer server state.
+    pub beam_url: Option<String>,
+    pub beam_token: String,
+    pub beam_received: Vec<os::beam::BeamReceived>,
+    pub beam_status: String,
+    /// WinGet App Updater & Startup Tamer state.
+    pub app_updates: Vec<os::apps_mgr::AppUpdate>,
+    pub updates_busy: bool,
+    pub updates_status: String,
+    pub apps_mgr_startup_tab: bool,
+    pub startup_items: Vec<os::apps_mgr::StartupItem>,
+    /// DPAPI-encrypted local 2FA TOTP accounts.
+    pub totp_accounts: Vec<soul_core::totp::TotpAccount>,
+    pub totp_error: String,
+    pub totp_copied_id: Option<String>,
     pub monitor: isize,
     pub claude_ready: bool,
     pub autostart: bool,
@@ -650,6 +728,27 @@ impl State {
             board_gallery: false,
             board_edit: false,
             board_cat: soul_core::widgets::WidgetCat::All,
+            shelf: Default::default(),
+            shelf_zip_status: String::new(),
+            peek: None,
+            peek_img: None,
+            rescue: Default::default(),
+            last_rescue_count: 0,
+            tweaks: vec![],
+            tweaks_drifted: vec![],
+            snippets: Default::default(),
+            beam_url: None,
+            beam_token: String::new(),
+            beam_received: vec![],
+            beam_status: String::new(),
+            app_updates: vec![],
+            updates_busy: false,
+            updates_status: String::new(),
+            apps_mgr_startup_tab: false,
+            startup_items: vec![],
+            totp_accounts: vec![],
+            totp_error: String::new(),
+            totp_copied_id: None,
             monitor: 0,
             claude_ready: false,
             autostart: false,

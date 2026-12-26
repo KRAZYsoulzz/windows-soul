@@ -232,9 +232,54 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known + freq));
         }
     }
-    let commands: [(&'static str, char, Act); 35] = [
+    // Quick Snippets (`;trigger` or matching title).
+    if q.starts_with(';') || q.len() >= 3 {
+        let now_s = soul_platform::util::local_now();
+        let d = soul_core::date::Date::of(now_s);
+        let date_str = format!("{:04}-{:02}-{:02}", d.y, d.m, d.d);
+        let time_str = format!("{:02}:{:02}", now_s.rem_euclid(86_400) / 3600, now_s.rem_euclid(3600) / 60);
+        let iso_str = format!("{date_str}T{time_str}");
+        let clip_str = st
+            .stash
+            .items
+            .first()
+            .and_then(|i| match &i.kind {
+                soul_core::stash::StashKind::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .unwrap_or("");
+        for sn in st.snippets.find(q).into_iter().take(if q.starts_with(';') { 6 } else { 2 }) {
+            let expanded = soul_core::snippets::expand(&sn.body, &date_str, &time_str, &iso_str, clip_str);
+            let score = if q.starts_with(';') { 975 } else { 240 };
+            v.push(hit(&format!("{} · {}", sn.trigger, sn.title), &expanded, IconRef::Glyph(g::TEXT), tr("Snippet"), Act::PasteSnippet(expanded.clone()), score));
+        }
+    }
+    // Live local 2FA TOTP accounts (search "2fa", "totp", or issuer name; Enter copies live code!).
+    if !st.totp_accounts.is_empty() {
+        let ql = q.to_ascii_lowercase();
+        let unix = soul_platform::util::now().max(0) as u64;
+        for acc in &st.totp_accounts {
+            let name = acc.display_name();
+            let matches_all = matches!(ql.as_str(), "2fa" | "totp" | "otp" | "code" | "codes");
+            let sc = if matches_all { Some(920) } else { search::score(q, &name).map(|s| s + 40) };
+            if let Some(score) = sc {
+                if let Some((code, rem)) = acc.code_at(unix) {
+                    let pretty = if code.len() == 6 { format!("{} {}", &code[..3], &code[3..]) } else { code };
+                    v.push(hit(&format!("{name} · {pretty}"), &format!("{} ({rem}s)", tr("Click to copy code")), IconRef::Glyph(g::KEY), tr("2FA Vault"), Act::TotpCopy(acc.id.clone()), score));
+                }
+            }
+        }
+    }
+    let commands: [(&'static str, char, Act); 42] = [
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Diagnostics", g::SPEED, Act::Open(What::Settings(Page::Diagnostics))),
+        ("Annoyance Shield", g::SHIELD, Act::Open(What::Settings(Page::Tweaks))),
+        ("Drop Shelf", g::STASH, Act::Open(What::Shelf)),
+        ("Soul Beam", g::CAST, Act::Open(What::Beam)),
+        ("2FA Vault", g::KEY, Act::Open(What::Totp)),
+        ("Updates & Startup", g::DOWNLOAD, Act::Open(What::AppsMgr)),
+        ("Window Rescue", g::MONITOR, Act::RescueRestore),
+        ("Paste as plain text", g::PASTE, Act::PlainPaste),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
         ("Restart", g::RESTART, Act::Session(Session::Restart)),

@@ -2,6 +2,22 @@
 
 What is under a version here becomes the text of its release, and what Windows Soul shows before it updates.
 
+## 0.6.0
+
+### New
+
+- **Custom-Color Glass Backglow** — GPU-composited rim-lit halo behind every floating island and glass panel (`Settings → Appearance → Glass backglow`), supporting Auto-Accent, 8 curated presets, custom `#rrggbb` hex, and intensity control.
+- **Floating Drop Shelf (`Win+Shift+D`)** — Drag files onto the pill to hold them between apps and desktops, drag all out as a native Explorer batch, 1-click pure-Rust PKZIP archive, copy paths, or hand straight to Soul Beam.
+- **Instant Spacebar File Preview (QuickLook / Peek)** — Tap `Space` on any selected file in File Explorer or right-click any file inside Windows Soul for an instant frosted preview of images (with 1-click OCR), code/text with line numbers, and folder contents.
+- **Per-App Audio Output Routing** — Route individual running apps directly to Headphones, Speakers, or System Default right beside each app's slider in Quick Sound (`IAudioPolicyConfigFactory`).
+- **Multi-Monitor Window Rescue + DDC/CI Input Switcher** — Automatically snapshots and restores multi-monitor window layouts after sleep/wake (with 1-click Undo), plus 1-click DDC/CI video input switching (`DP 1`, `HDMI 1`, `USB-C`) alongside refresh rate and HDR.
+- **Windows 11 Annoyance Shield & Update Drift Guard** — 8 safe, reversible per-user fixes (`Settings → Windows`: Classic right-click menu, Disable Bing in Search, Block lockscreen/tips ads, Show file extensions, Show hidden files, Disable Aero Shake, Disable Snap Assist, Hide Copilot bloat) with automatic Windows Update drift alerts.
+- **Global Paste as Plain Text (`Win+Shift+V`) & Quick Snippets** — Strip webpage formatting into any app everywhere, plus reusable `;trigger` templates (`{{date}}`, `{{time}}`, `{{iso}}`, `{{clip}}`) right inside Start and Settings.
+- **Soul Beam (Zero-App Local Wi-Fi AirDrop)** — Private PIN-protected LAN transfer with an on-device vector QR code: scan with any phone camera to beam photos/files into your Drop Shelf or pull PC files and clipboard text back to your phone.
+- **1-Click WinGet App Updater & Startup Tamer** — Silent background `winget` update scanner with 1-click per-app or Update All, paired with native Task Manager `StartupApproved` toggles.
+- **Local DPAPI-Encrypted 2FA Vault & Silent OTP Auto-Clear** — Pure-Rust RFC 6238 TOTP authenticator (`SHA-1`/`256`/`512`) encrypted at rest with Windows DPAPI (works even with Windows notifications completely off), plus automatic removal of Windows Action Center code toasts after capture.
+- **Everything-Speed Instant Local File Search & 50-Widget Catalog** — Sub-2ms in-memory profile & workspace file indexer powering Start, plus 8 new widgets bringing the `Win+W` Gallery to 50 hand-curated widgets.
+
 ## 0.5.0
 
 ### New

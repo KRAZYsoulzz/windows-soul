@@ -85,6 +85,13 @@ pub enum Msg {
     DevPorts(Vec<os::dev::DevPort>),
     Repos(Vec<os::dev::RepoStatus>),
     ConfigReloaded,
+    PeekLoaded(Option<os::peek::PeekData>),
+    ShelfZipped(Result<(String, usize), String>),
+    Tweaks(Vec<os::tweaks::TweakState>, Vec<(String, String, bool)>),
+    Beam(os::beam::BeamEvent),
+    AppUpdates(Result<Vec<os::apps_mgr::AppUpdate>, String>),
+    AppUpgraded(Option<String>, Result<(), String>),
+    StartupItems(Vec<os::apps_mgr::StartupItem>),
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -845,5 +852,76 @@ pub fn repos(link: &Link, paths: Vec<String>) {
     thread("git-repos", move || {
         let out: Vec<_> = paths.iter().filter_map(|p| os::dev::repo_status(p)).collect();
         link.send(Msg::Repos(out));
+    });
+}
+
+pub fn peek_path(link: &Link, path: String) {
+    let link = link.clone();
+    thread("peek", move || {
+        link.send(Msg::PeekLoaded(os::peek::inspect(&path)));
+    });
+}
+
+pub fn peek_explorer(link: &Link) {
+    let link = link.clone();
+    thread("peek-explorer", move || {
+        let data = os::peek::explorer_selection().and_then(|p| os::peek::inspect(&p));
+        link.send(Msg::PeekLoaded(data));
+    });
+}
+
+pub fn zip_shelf(link: &Link, paths: Vec<String>) {
+    let link = link.clone();
+    thread("shelf-zip", move || {
+        let base = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Downloads");
+        let ts = os::util::local_now();
+        let d = Date::of(ts);
+        let h = ts.rem_euclid(86_400) / 3600;
+        let m = (ts.rem_euclid(3600)) / 60;
+        let s = ts.rem_euclid(60);
+        let dest = base.join(format!("Soul-Shelf-{:04}{:02}{:02}-{:02}{:02}{:02}.zip", d.y, d.m, d.d, h, m, s));
+        match soul_core::shelf::zip_paths(&paths, &dest) {
+            Ok(count) => link.send(Msg::ShelfZipped(Ok((dest.to_string_lossy().into_owned(), count)))),
+            Err(e) => link.send(Msg::ShelfZipped(Err(e.to_string()))),
+        }
+    });
+}
+
+pub fn refresh_tweaks(link: &Link, guarded: std::collections::BTreeMap<String, bool>) {
+    let link = link.clone();
+    thread("tweaks", move || {
+        let all = os::tweaks::read_all();
+        let drifted = os::tweaks::check_drift(&guarded);
+        link.send(Msg::Tweaks(all, drifted));
+    });
+}
+
+pub fn check_app_updates(link: &Link) {
+    let link = link.clone();
+    thread("winget-check", move || {
+        link.send(Msg::AppUpdates(os::apps_mgr::check_updates()));
+    });
+}
+
+pub fn upgrade_app(link: &Link, id: String) {
+    let link = link.clone();
+    thread("winget-up", move || {
+        let res = os::apps_mgr::upgrade_one(&id);
+        link.send(Msg::AppUpgraded(Some(id), res));
+    });
+}
+
+pub fn upgrade_all_apps(link: &Link) {
+    let link = link.clone();
+    thread("winget-up-all", move || {
+        let res = os::apps_mgr::upgrade_all();
+        link.send(Msg::AppUpgraded(None, res));
+    });
+}
+
+pub fn refresh_startup(link: &Link) {
+    let link = link.clone();
+    thread("startup-list", move || {
+        link.send(Msg::StartupItems(os::apps_mgr::list_startup()));
     });
 }

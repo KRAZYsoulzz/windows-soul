@@ -601,6 +601,33 @@ pub fn watch(post: Post<Change>) {
     });
 }
 
+/// Snapshot all visible, non-minimized top-level windows with their desktop coordinates for Multi-Monitor Window Rescue.
+pub fn snapshot_windows(wins: &[Win]) -> Vec<soul_core::rescue::SavedWindow> {
+    let mut out = Vec::new();
+    for w in wins {
+        if w.minimized {
+            continue;
+        }
+        if let Some((x, y, width, height, maximized)) = window_rect(w.hwnd) {
+            if width >= 120 && height >= 80 {
+                out.push(soul_core::rescue::SavedWindow { hwnd: w.hwnd, exe: w.exe.clone(), title: w.title.clone(), x, y, w: width, h: height, maximized });
+            }
+        }
+    }
+    out
+}
+
+/// Apply planned Window Rescue moves cleanly (restoring position, size, and maximize state).
+pub fn apply_rescue(moves: &[soul_core::rescue::RescueMove]) -> usize {
+    let mut moved = 0usize;
+    for mv in moves {
+        if exists(mv.hwnd) && apply_rect(mv.hwnd, mv.x, mv.y, mv.w, mv.h, mv.maximized) {
+            moved += 1;
+        }
+    }
+    moved
+}
+
 /// A readable name for a program without one: its file description, else the file name.
 pub fn describe(exe: &str) -> String {
     use windows::Win32::Storage::FileSystem::*;

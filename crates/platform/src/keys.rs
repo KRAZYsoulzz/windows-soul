@@ -43,6 +43,12 @@ pub enum Key {
     ColorPicker,
     /// Win+Shift+M: Global microphone mute toggle.
     MicMute,
+    /// Win+Shift+V: Strip formatting and paste plain text anywhere.
+    PlainPaste,
+    /// Win+Shift+D: Open floating Drop Shelf.
+    Shelf,
+    /// Bare Spacebar inside Explorer file list: instant QuickLook preview.
+    SpacePeek,
     /// Win+Alt+Arrow/Enter/C/T/PgUp/PgDn: Native keyboard window tiling.
     Snap(SnapKey),
     /// Alt+Tab pressed; true goes backwards.
@@ -66,6 +72,9 @@ pub static WIN_X: AtomicBool = AtomicBool::new(false);
 pub static SNAP_KEYS: AtomicBool = AtomicBool::new(false);
 pub static MIC_KEY: AtomicBool = AtomicBool::new(false);
 pub static PICKER_KEY: AtomicBool = AtomicBool::new(false);
+pub static PLAIN_PASTE: AtomicBool = AtomicBool::new(false);
+pub static SHELF_KEY: AtomicBool = AtomicBool::new(false);
+pub static SPACE_PEEK: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
@@ -116,6 +125,11 @@ struct On {
     snap_keys: bool,
     mic_key: bool,
     picker_key: bool,
+    plain_paste: bool,
+    shelf_key: bool,
+    space_peek: bool,
+    /// True when the foreground focus is an Explorer/Desktop file list (computed on hook thread).
+    explorer_list: bool,
     switching: bool,
 }
 
@@ -228,11 +242,19 @@ impl Machine {
             self.alt_kept = true;
             return Verdict { swallow: true, mask: false, key: down.then_some(Key::SwitchKey(vk)) };
         }
+        if v == VK_SPACE && on.space_peek && on.explorer_list && !self.win && !self.alt && !self.shift {
+            let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
+            if !ctrl {
+                return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::SpacePeek) };
+            }
+        }
         if self.win {
             let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
             if !self.alt && !ctrl {
                 let k = match vk {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
+                    0x56 if on.plain_paste && self.shift => Some(Key::PlainPaste),
+                    0x44 if on.shelf_key && self.shift => Some(Key::Shelf),
                     0x57 if on.win_w && !self.shift => Some(Key::Widgets),
                     0x4E if on.win_n && !self.shift => Some(Key::Notifications),
                     0x58 if on.win_x && !self.shift => Some(Key::WinX),
@@ -335,6 +357,10 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     snap_keys: SNAP_KEYS.load(Relaxed),
                     mic_key: MIC_KEY.load(Relaxed),
                     picker_key: PICKER_KEY.load(Relaxed),
+                    plain_paste: PLAIN_PASTE.load(Relaxed),
+                    shelf_key: SHELF_KEY.load(Relaxed),
+                    space_peek: SPACE_PEEK.load(Relaxed),
+                    explorer_list: VIRTUAL_KEY(k.vkCode as u16) == VK_SPACE && SPACE_PEEK.load(Relaxed) && crate::peek::is_explorer_file_list(),
                     switching: SWITCHING.load(Relaxed),
                 };
                 let v = STATE.with_borrow_mut(|(m, post)| {
@@ -414,7 +440,23 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, win_w: true, win_n: true, win_x: true, snap_keys: true, mic_key: true, picker_key: true, switching: false };
+    const ALL: On = On {
+        win: true,
+        alt_tab: true,
+        volume: true,
+        clips: true,
+        win_w: true,
+        win_n: true,
+        win_x: true,
+        snap_keys: true,
+        mic_key: true,
+        picker_key: true,
+        plain_paste: true,
+        shelf_key: true,
+        space_peek: true,
+        explorer_list: false,
+        switching: false,
+    };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on)).collect()
     }
@@ -453,8 +495,8 @@ mod tests {
             assert_eq!((v[2].key, v[2].swallow, v[3].swallow), (None, true, true));
             assert_eq!(v[4], Verdict { swallow: false, mask: true, key: None });
         }
-        // Otherwise the list of Windows opens, and Win+Shift+V is somebody else's.
-        for (on, keys) in [(On { clips: false, ..ALL }, &press[..]), (ALL, &[(LWIN, true), (VK_LSHIFT.0, true), (V, true), (V, false)])] {
+        // Otherwise the list of Windows opens, and Win+Shift+V stays untouched when plain_paste is off.
+        for (on, keys) in [(On { clips: false, ..ALL }, &press[..]), (On { plain_paste: false, ..ALL }, &[(LWIN, true), (VK_LSHIFT.0, true), (V, true), (V, false)])] {
             assert!(run(&mut Machine::default(), &on, keys).iter().all(|v| *v == Verdict::default()));
         }
         // Nothing else is touched when only this is on.
@@ -498,7 +540,23 @@ mod tests {
     }
     #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, alt_tab: false, volume: false, clips: false, win_w: false, win_n: false, win_x: false, snap_keys: false, mic_key: false, picker_key: false, switching: false };
+        let off = On {
+            win: false,
+            alt_tab: false,
+            volume: false,
+            clips: false,
+            win_w: false,
+            win_n: false,
+            win_x: false,
+            snap_keys: false,
+            mic_key: false,
+            picker_key: false,
+            plain_paste: false,
+            shelf_key: false,
+            space_peek: false,
+            explorer_list: false,
+            switching: false,
+        };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (0x57, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }
@@ -529,5 +587,17 @@ mod tests {
         // Win+Ctrl+Right stays with Windows (Virtual Desktop switching!)
         let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (VK_LCONTROL.0, true), (VK_RIGHT.0, true), (VK_RIGHT.0, false), (VK_LCONTROL.0, false), (LWIN, false)]);
         assert!(v.iter().all(|x| *x == Verdict::default()));
+        // Win+Shift+V -> PlainPaste, Win+Shift+D -> Shelf
+        for (vk, want) in [(0x56u16, Key::PlainPaste), (0x44u16, Key::Shelf)] {
+            let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (VK_LSHIFT.0, true), (vk, true), (vk, false), (VK_LSHIFT.0, false), (LWIN, false)]);
+            assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(want) });
+        }
+        // Bare Space only fires SpacePeek inside Explorer file list, never while typing elsewhere!
+        let v = run(&mut Machine::default(), &ALL, &[(VK_SPACE.0, true), (VK_SPACE.0, false)]);
+        assert!(v.iter().all(|x| *x == Verdict::default()));
+        let exp = On { explorer_list: true, ..ALL };
+        let v = run(&mut Machine::default(), &exp, &[(VK_SPACE.0, true), (VK_SPACE.0, false)]);
+        assert_eq!(v[0], Verdict { swallow: true, mask: false, key: Some(Key::SpacePeek) });
+        assert!(v[1].swallow);
     }
 }

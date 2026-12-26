@@ -110,6 +110,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Start
         }
         "code" => What::Code,
+        "shelf" => What::Shelf,
+        "peek" => What::Peek,
+        "beam" => What::Beam,
+        "totp" => What::Totp,
+        "apps-mgr" => What::AppsMgr,
+        "apps-startup" => {
+            st.apps_mgr_startup_tab = true;
+            What::AppsMgr
+        }
         "update" | "updating" | "updated" | "stuck" => {
             st.update = new_version(name != "updated");
             match name {
@@ -578,13 +587,13 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         sources: 2,
     });
     let dev = |id: &str, name: &str, h| os::audio::Device { id: id.into(), name: name.into(), headphones: h };
-    let ses = |exe: &str, volume, muted| os::audio::Session { exe: exe.into(), volume, muted, playing: true };
+    let ses = |exe: &str, pid, volume, muted, out: &str| os::audio::Session { exe: exe.into(), pid, volume, muted, playing: true, output: out.into() };
     st.sound = os::audio::Sound {
         volume: 0.62,
         muted: false,
         device: "a".into(),
         devices: vec![dev("a", "Headphones", true), dev("b", "Desk speakers", false)],
-        sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
+        sessions: vec![ses(r"C:\Windows\explorer.exe", 4200, 0.8, false, "b"), ses(r"C:\Windows\notepad.exe", 5100, 0.4, true, ""), ses("", 0, 0.5, false, "")],
         mic_volume: 0.78,
         mic_muted: false,
         mic_device: "m1".into(),
@@ -626,6 +635,12 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             adapter_low: 0,
             adapter_high: 0,
             target_id: 0,
+            current_input: Some(0x0F),
+            inputs: vec![
+                os::display::MonitorInput { code: 0x0F, name: "DP 1".into() },
+                os::display::MonitorInput { code: 0x11, name: "HDMI 1".into() },
+                os::display::MonitorInput { code: 0x1B, name: "USB-C".into() },
+            ],
         },
         os::display::DisplayInfo {
             monitor: 2,
@@ -641,6 +656,98 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             adapter_low: 0,
             adapter_high: 0,
             target_id: 1,
+            current_input: Some(0x1B),
+            inputs: vec![
+                os::display::MonitorInput { code: 0x1B, name: "USB-C".into() },
+                os::display::MonitorInput { code: 0x0F, name: "DP 1".into() },
+                os::display::MonitorInput { code: 0x11, name: "HDMI 1".into() },
+            ],
+        },
+    ];
+    // Demo fixtures for all 10 new Windows Soul power tools.
+    st.shelf = soul_core::shelf::Shelf {
+        items: vec![
+            soul_core::shelf::ShelfItem { path: r"C:\Users\gagee\Downloads\hilltop-hearth-mockup.png".into(), name: "hilltop-hearth-mockup.png".into(), size: 1_840_220, is_dir: false, added_at: 100 },
+            soul_core::shelf::ShelfItem { path: r"C:\Users\gagee\Documents\disc-golf-bag.csv".into(), name: "disc-golf-bag.csv".into(), size: 18_432, is_dir: false, added_at: 99 },
+            soul_core::shelf::ShelfItem { path: r"C:\Users\gagee\Pictures\ReleaseAssets".into(), name: "ReleaseAssets".into(), size: 0, is_dir: true, added_at: 98 },
+        ],
+    };
+    st.peek = Some(os::peek::PeekData {
+        path: r"C:\Users\gagee\scratch\windows-soul\Cargo.toml".into(),
+        name: "Cargo.toml".into(),
+        ext: "toml".into(),
+        size: 2480,
+        modified: 1_766_700_000,
+        is_dir: false,
+        kind: os::peek::PeekKind::Text {
+            lang: "TOML".into(),
+            total_lines: 14,
+            truncated: false,
+            lines: vec![
+                "[workspace]".into(),
+                "resolver = \"2\"".into(),
+                "members = [\"crates/*\"]".into(),
+                "".into(),
+                "[workspace.package]".into(),
+                "version = \"0.6.0\"".into(),
+                "edition = \"2021\"".into(),
+                "license = \"GPL-3.0-only\"".into(),
+                "authors = [\"Windows Soul contributors\"]".into(),
+            ],
+        },
+    });
+    st.beam_url = Some("http://192.168.1.42:54321/?t=A9X3K2".into());
+    st.beam_token = "A9X3K2".into();
+    st.beam_received = vec![
+        os::beam::BeamReceived { name: "IMG_4821.jpg".into(), path: Some(r"C:\Users\gagee\Downloads\Soul Beam\IMG_4821.jpg".into()), text: None, size: 3_120_000, at: 100 },
+        os::beam::BeamReceived { name: "https://github.com/KRAZYsoulzz/windows-soul".into(), path: None, text: Some("https://github.com/KRAZYsoulzz/windows-soul".into()), size: 44, at: 99 },
+    ];
+    st.totp_accounts = vec![
+        soul_core::totp::TotpAccount {
+            id: "1".into(),
+            issuer: "GitHub".into(),
+            label: "KRAZYsoulzz".into(),
+            secret: "JBSWY3DPEHPK3PXP".into(),
+            digits: 6,
+            period: 30,
+            alg: soul_core::totp::TotpAlg::Sha1,
+        },
+        soul_core::totp::TotpAccount {
+            id: "2".into(),
+            issuer: "Supabase".into(),
+            label: "Hilltop Hearth".into(),
+            secret: "GEZDGNBVGY3TQOJQ".into(),
+            digits: 6,
+            period: 30,
+            alg: soul_core::totp::TotpAlg::Sha1,
+        },
+        soul_core::totp::TotpAccount { id: "3".into(), issuer: "Discord".into(), label: "gage".into(), secret: "MFRGGZDFMZTWQ2LK".into(), digits: 6, period: 30, alg: soul_core::totp::TotpAlg::Sha1 },
+    ];
+    st.tweaks = os::tweaks::TWEAKS
+        .iter()
+        .enumerate()
+        .map(|(i, t)| os::tweaks::TweakState { id: t.id, name: t.name, summary: t.summary, enabled: i < 5, needs_explorer_restart: t.needs_explorer_restart })
+        .collect();
+    st.cfg.tweaks.guarded.insert("classic_menu".into(), true);
+    st.cfg.tweaks.guarded.insert("no_bing".into(), true);
+    st.app_updates = vec![
+        os::apps_mgr::AppUpdate { name: "Discord".into(), id: "Discord.Discord".into(), version: "1.0.9163".into(), available: "1.0.9175".into() },
+        os::apps_mgr::AppUpdate { name: "Visual Studio Code".into(), id: "Microsoft.VisualStudioCode".into(), version: "1.95.0".into(), available: "1.96.2".into() },
+        os::apps_mgr::AppUpdate { name: "Git".into(), id: "Git.Git".into(), version: "2.46.0".into(), available: "2.47.1".into() },
+    ];
+    st.startup_items = vec![
+        os::apps_mgr::StartupItem {
+            name: "Windows Soul".into(),
+            command: r"C:\Users\gagee\AppData\Local\Programs\Windows Soul\windows-soul.exe".into(),
+            enabled: true,
+            kind: os::apps_mgr::StartupKind::Registry,
+        },
+        os::apps_mgr::StartupItem { name: "Steam".into(), command: r"C:\Program Files (x86)\Steam\steam.exe -silent".into(), enabled: true, kind: os::apps_mgr::StartupKind::Registry },
+        os::apps_mgr::StartupItem {
+            name: "OneDrive".into(),
+            command: r"C:\Users\gagee\AppData\Local\Microsoft\OneDrive\OneDrive.exe /background".into(),
+            enabled: false,
+            kind: os::apps_mgr::StartupKind::Registry,
         },
     ];
     st.night_light = Some(false);

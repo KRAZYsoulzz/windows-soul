@@ -267,6 +267,23 @@ impl App {
         self.pasting = Some(Pasting { what: Some(k), to, since: Instant::now(), there: None });
         self.later(Tick::Paste, 0);
     }
+    /// Strip formatting and paste plain text into the target (or foreground) window via Ctrl+V.
+    pub fn paste_plain(&mut self, text: String, direct_foreground: bool) {
+        let to = if direct_foreground { wins::foreground() } else { self.before() };
+        let k = StashKind::Text(text.clone());
+        let blocked = to == 0 || !wins::exists(to) || wins::is_shell(wins::pid(util::hwnd(to))) || wins::elevated(wins::pid(util::hwnd(to))) && !wins::elevated(std::process::id());
+        if blocked || self.run.hands_off {
+            if self.copy(&text) {
+                self.say(tr("Copied plain text"), "");
+            }
+            return;
+        }
+        if !direct_foreground {
+            self.close(false);
+        }
+        self.pasting = Some(Pasting { what: Some(k), to, since: Instant::now(), there: None });
+        self.later(Tick::Paste, 0);
+    }
     /// The next step on the way. It waits for the keys that chose it to be released: an Enter that is
     /// still down would repeat in the other window, and in a chat that sends the message.
     pub fn go_on_pasting(&mut self) {

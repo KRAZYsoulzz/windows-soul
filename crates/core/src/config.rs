@@ -153,6 +153,7 @@ pub struct Config {
     pub ai: Ai,
     pub board: BoardCfg,
     pub quick: QuickCfg,
+    pub tweaks: TweaksCfg,
 }
 
 /// Pinned card on the Win+W Glass Widgets Board.
@@ -178,6 +179,26 @@ pub struct BoardCfg {
     pub snap_keys: bool,
     pub mic_key: bool,
     pub picker_key: bool,
+    /// Spacebar QuickLook preview on selected File Explorer items.
+    pub space_peek: bool,
+    /// Win+Shift+V strips formatting and pastes plain text anywhere.
+    pub plain_paste_key: bool,
+    /// Win+Shift+D opens the floating Drop Shelf.
+    pub shelf_key: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TweaksCfg {
+    /// Automatically restore window layouts after monitor sleep/wake or KVM reconnect.
+    pub auto_rescue: bool,
+    /// Guarded Windows tweaks (id -> desired enabled state) watched for Windows Update drift.
+    pub guarded: BTreeMap<String, bool>,
+}
+impl Default for TweaksCfg {
+    fn default() -> Self {
+        Self { auto_rescue: true, guarded: BTreeMap::new() }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -296,6 +317,8 @@ pub struct Alerts {
     pub do_not_disturb: bool,
     pub in_pill: bool,
     pub codes: bool,
+    /// Remove the underlying Windows notification right after capturing a login code (keeps Action Center spotless).
+    pub clear_code_toast: bool,
     pub seconds: u32,
     pub agents: Agents,
     /// Watch local Antigravity agent sessions.
@@ -424,6 +447,7 @@ impl Default for Alerts {
             do_not_disturb: false,
             in_pill: true,
             codes: true,
+            clear_code_toast: true,
             seconds: 6,
             agents: Agents::Off,
             antigravity: true,
@@ -467,6 +491,9 @@ impl Default for BoardCfg {
             snap_keys: true,
             mic_key: true,
             picker_key: true,
+            space_peek: true,
+            plain_paste_key: true,
+            shelf_key: true,
         }
     }
 }
@@ -523,6 +550,7 @@ impl Config {
             ai: section(&t, "ai"),
             board: section(&t, "board"),
             quick: section(&t, "quick"),
+            tweaks: section(&t, "tweaks"),
         };
         c.repair();
         c

@@ -26,6 +26,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Search => (g::SEARCH, tr("Start and search")),
         Page::Alerts => (g::BELL, tr("Notifications")),
         Page::Keys => (g::KEYBOARD, tr("Shortcuts")),
+        Page::Tweaks => (g::SHIELD, tr("Windows")),
         Page::Ai => (g::BOLT, tr("AI limits")),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
@@ -45,7 +46,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     ui.text(soul_core::APP, top, 15.0, 600, c.text);
     nav.cut_top(6.0);
     for x in Page::ALL {
-        let r = nav.cut_top(40.0).inset(0.0, 1.5);
+        let r = nav.cut_top(37.0).inset(0.0, 1.5);
         let on = x == p;
         let (gl, name) = page(x);
         if on {
@@ -363,6 +364,9 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
+            l.toggle(tr("Auto-clear code notifications"), tr("Removes the Windows toast right after grabbing a code so Action Center stays empty"), cfg.alerts.clear_code_toast, |c| {
+                c.alerts.clear_code_toast ^= true
+            });
             l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
             l.section(tr("AI Agents"));
             l.pick(
@@ -394,12 +398,15 @@ fn rows(l: &mut List, p: Page) {
                 cfg.general.clips_key,
                 |c| c.general.clips_key ^= true,
             );
-            l.toggle("Win+W", tr("Open the Glass Widgets Board and 42-widget gallery"), cfg.board.win_w, |c| c.board.win_w ^= true);
+            l.toggle("Win+W", tr("Open the Glass Widgets Board and 50-widget gallery"), cfg.board.win_w, |c| c.board.win_w ^= true);
             l.toggle("Win+N", tr("Open Notifications directly"), cfg.board.win_n, |c| c.board.win_n ^= true);
             l.toggle("Win+X", tr("Open the Power User menu"), cfg.board.win_x, |c| c.board.win_x ^= true);
             l.toggle("Win+Alt+Arrows", tr("Snap, center, pin on top and move windows across screens"), cfg.board.snap_keys, |c| c.board.snap_keys ^= true);
             l.toggle("Win+Shift+M", tr("Mute or unmute the microphone from anywhere"), cfg.board.mic_key, |c| c.board.mic_key ^= true);
             l.toggle("Win+Shift+C", tr("Pick any colour on screen and copy its hex code"), cfg.board.picker_key, |c| c.board.picker_key ^= true);
+            l.toggle("Win+Shift+V", tr("Strip formatting and paste plain text into any app"), cfg.board.plain_paste_key, |c| c.board.plain_paste_key ^= true);
+            l.toggle("Win+Shift+D", tr("Open the floating Drop Shelf for parked files"), cfg.board.shelf_key, |c| c.board.shelf_key ^= true);
+            l.toggle(tr("Spacebar file preview"), tr("Tap Space on a selected file in File Explorer for instant QuickLook"), cfg.board.space_peek, |c| c.board.space_peek ^= true);
             l.section(tr("All shortcuts"));
             for (k, t) in [
                 ("Win", tr("Start and search")),
@@ -408,6 +415,9 @@ fn rows(l: &mut List, p: Page) {
                 ("Win + A", tr("Quick settings")),
                 ("Win + B", tr("Apps in the background")),
                 ("Win + V", tr("What you copied")),
+                ("Win + Shift + V", tr("Paste as plain text")),
+                ("Win + Shift + D", tr("Drop Shelf")),
+                ("Space (Explorer)", tr("Quick preview")),
                 ("Win + W", tr("Widgets")),
                 ("Win + N", tr("Notifications")),
                 ("Win + X", tr("Power User menu")),
@@ -427,6 +437,39 @@ fn rows(l: &mut List, p: Page) {
                 }
             }
             l.note(tr("While a window that runs as administrator is in front, Windows keeps these keys to itself."));
+        }
+        Page::Tweaks => {
+            if !st.tweaks_drifted.is_empty() {
+                l.section(tr("Update Drift Guard"));
+                let msg = format!("{} {}", st.tweaks_drifted.len(), tr("guarded tweaks were changed by Windows"));
+                l.button(&msg, tr("Click Restore to re-apply your locked preferences"), tr("Restore all"), Act::RestoreDriftedTweaks);
+            }
+            l.section(tr("Annoyance Shield"));
+            l.note(tr("Safe, reversible per-user Windows 11 fixes (no admin required). Guarded switches alert you if Windows Update resets them."));
+            for t in &st.tweaks {
+                let guarded = cfg.tweaks.guarded.contains_key(t.id);
+                if let Some(r) = l.card(tr(t.name), tr(t.summary), 124.0) {
+                    let gw = l.ui.p.measure(if guarded { tr("Guarded") } else { tr("Guard") }, 11.5, 600) + 18.0;
+                    let gr = rect(r.right() - ROW_PAD - 44.0 - 10.0 - gw, r.cy() - 13.0, gw, 26.0);
+                    l.ui.p.fill(gr, 8.0, if guarded { l.ui.c.accent.alpha(0.22) } else { l.ui.c.track });
+                    l.ui.center(if guarded { tr("Guarded") } else { tr("Guard") }, gr, 11.5, 600, if guarded { l.ui.c.accent } else { l.ui.c.dim });
+                    l.ui.spot(gr, tr("Guard against Windows Updates"), 8.0, Act::GuardTweak(t.id, !guarded)).role = Role::Toggle(guarded);
+                    let sw_r = rect(r.right() - ROW_PAD - 44.0, r.y, 44.0 + ROW_PAD, r.h);
+                    l.ui.toggle(sw_r, ROW_PAD, ROW_RADIUS, t.enabled, tr(t.name), Act::ToggleTweak(t.id, !t.enabled));
+                }
+            }
+            l.button(tr("Apply Explorer tweaks"), tr("Classic right-click menu needs a quick File Explorer restart"), tr("Restart Explorer"), Act::RestartExplorer);
+            l.section(tr("Multi-Monitor Window Rescue"));
+            l.toggle(tr("Auto-restore windows after sleep"), tr("Snapshots open window positions per display setup and rescues displaced windows on wake"), cfg.tweaks.auto_rescue, |c| {
+                c.tweaks.auto_rescue ^= true
+            });
+            l.button(tr("Save current layout"), tr("Snapshot all visible windows for this monitor setup"), tr("Snapshot"), Act::RescueSnapshot);
+            l.button(tr("Restore saved layout"), tr("Put windows back where they belong on these monitors"), tr("Restore"), Act::RescueRestore);
+            l.section(tr("Quick Snippets"));
+            for s in &st.snippets.items {
+                l.button(&format!("{}  ·  {}", s.trigger, s.title), &s.body, tr("Remove"), Act::DeleteSnippet(s.trigger.clone()));
+            }
+            l.field(tr("Add a snippet"), tr("Format: ;trigger | text (supports {{date}}, {{time}}, {{iso}}, {{clip}})"), Field::SnippetAdd, ";sig | Best, Gage");
         }
         Page::Ai => {
             l.section(tr("Where the numbers come from"));

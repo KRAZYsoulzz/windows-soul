@@ -6,6 +6,12 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonitorInput {
+    pub code: u8,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct DisplayInfo {
     pub monitor: isize,
@@ -21,6 +27,10 @@ pub struct DisplayInfo {
     pub adapter_low: u32,
     pub adapter_high: i32,
     pub target_id: u32,
+    /// Current DDC/CI VCP 0x60 input source code (if supported by the monitor).
+    pub current_input: Option<u8>,
+    /// Available DDC/CI input sources (e.g. DP 1, HDMI 1, USB-C).
+    pub inputs: Vec<MonitorInput>,
 }
 
 struct TargetMeta {
@@ -136,6 +146,7 @@ pub fn list_displays() -> Vec<DisplayInfo> {
         rates.sort_unstable();
         let meta = targets.get(&device);
         let name = meta.map(|m| m.name.trim()).filter(|s| !s.is_empty()).map(|s| s.to_string()).unwrap_or_else(|| format!("Display {}", idx + 1));
+        let (current_input, inputs) = query_ddc_inputs(monitor);
         out.push(DisplayInfo {
             monitor,
             device,
@@ -150,6 +161,8 @@ pub fn list_displays() -> Vec<DisplayInfo> {
             adapter_low: meta.map_or(0, |m| m.adapter_low),
             adapter_high: meta.map_or(0, |m| m.adapter_high),
             target_id: meta.map_or(0, |m| m.target_id),
+            current_input,
+            inputs,
         });
     }
     out.sort_by_key(|d| (!d.primary, d.device.clone()));
@@ -275,9 +288,137 @@ pub fn set_night_light(enable: bool) -> bool {
     }
 }
 
+/// Standard VESA MCCS VCP `0x60` (Input Source) label.
+pub fn input_label(code: u8) -> String {
+    match code {
+        0x01 => "VGA 1".into(),
+        0x02 => "VGA 2".into(),
+        0x03 => "DVI 1".into(),
+        0x04 => "DVI 2".into(),
+        0x0F => "DP 1".into(),
+        0x10 => "DP 2".into(),
+        0x11 => "HDMI 1".into(),
+        0x12 => "HDMI 2".into(),
+        0x13 => "HDMI 3".into(),
+        0x14 => "HDMI 4".into(),
+        0x1B => "USB-C".into(),
+        other => format!("In 0x{other:02X}"),
+    }
+}
+
+/// Parse VCP `60(...)` input list from a monitor's DDC/CI capabilities string.
+pub fn parse_vcp60_inputs(caps: &str) -> Vec<MonitorInput> {
+    let lower = caps.to_ascii_lowercase();
+    let Some(vcp_idx) = lower.find("vcp(") else { return vec![] };
+    let rest = &lower[vcp_idx + 4..];
+    // Find standalone "60(" token inside vcp(...)
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    let mut found = None;
+    while i + 3 <= bytes.len() {
+        if &bytes[i..i + 3] == b"60(" && (i == 0 || matches!(bytes[i - 1], b' ' | b'(' | b')')) {
+            if let Some(end) = rest[i + 3..].find(')') {
+                found = Some(&rest[i + 3..i + 3 + end]);
+                break;
+            }
+        }
+        i += 1;
+    }
+    let Some(inner) = found else { return vec![] };
+    let mut out = Vec::new();
+    for tok in inner.split_whitespace() {
+        if let Ok(code) = u8::from_str_radix(tok, 16) {
+            if !out.iter().any(|m: &MonitorInput| m.code == code) {
+                out.push(MonitorInput { code, name: input_label(code) });
+            }
+        }
+    }
+    out
+}
+
+fn query_ddc_inputs(monitor: isize) -> (Option<u8>, Vec<MonitorInput>) {
+    unsafe {
+        let m = HMONITOR(monitor as _);
+        let mut n = 0u32;
+        if GetNumberOfPhysicalMonitorsFromHMONITOR(m, &mut n).is_err() || n == 0 {
+            return (None, vec![]);
+        }
+        let mut v = vec![PHYSICAL_MONITOR::default(); n as usize];
+        if GetPhysicalMonitorsFromHMONITOR(m, &mut v).is_err() {
+            return (None, vec![]);
+        }
+        let mut current = None;
+        let mut inputs = Vec::new();
+        for p in &v {
+            let h = p.hPhysicalMonitor;
+            let (mut val, mut max) = (0u32, 0u32);
+            if GetVCPFeatureAndVCPFeatureReply(h, 0x60, None, &mut val, Some(&mut max)) != 0 {
+                current = Some((val & 0xFF) as u8);
+            }
+            let mut len = 0u32;
+            if GetCapabilitiesStringLength(h, &mut len) != 0 && (8..=4096).contains(&len) {
+                let mut buf = vec![0u8; len as usize];
+                if CapabilitiesRequestAndCapabilitiesReply(h, &mut buf) != 0 {
+                    let s = String::from_utf8_lossy(&buf);
+                    inputs = parse_vcp60_inputs(&s);
+                }
+            }
+            if current.is_some() || !inputs.is_empty() {
+                break;
+            }
+        }
+        let _ = DestroyPhysicalMonitors(&v);
+        if inputs.is_empty() {
+            if let Some(cur) = current {
+                // Monitor answers VCP 0x60 without advertising capabilities string: offer standard DP/HDMI choices.
+                for code in [0x0Fu8, 0x10, 0x11, 0x12, 0x1B] {
+                    inputs.push(MonitorInput { code, name: input_label(code) });
+                }
+                if !inputs.iter().any(|i| i.code == cur) {
+                    inputs.insert(0, MonitorInput { code: cur, name: input_label(cur) });
+                }
+            }
+        }
+        (current, inputs)
+    }
+}
+
+/// Switch a monitor's active video input (e.g. HDMI 1 / DisplayPort 1) via DDC/CI VCP 0x60.
+pub fn set_input(monitor: isize, code: u8) -> bool {
+    unsafe {
+        let m = HMONITOR(monitor as _);
+        let mut n = 0u32;
+        if GetNumberOfPhysicalMonitorsFromHMONITOR(m, &mut n).is_err() || n == 0 {
+            return false;
+        }
+        let mut v = vec![PHYSICAL_MONITOR::default(); n as usize];
+        if GetPhysicalMonitorsFromHMONITOR(m, &mut v).is_err() {
+            return false;
+        }
+        let mut ok = false;
+        for p in &v {
+            if SetVCPFeature(p.hPhysicalMonitor, 0x60, code as u32) != 0 {
+                ok = true;
+                break;
+            }
+        }
+        let _ = DestroyPhysicalMonitors(&v);
+        ok
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parses_vcp60_monitor_inputs() {
+        let caps = "(prot(monitor)type(lcd)model(PG27)vcp(02 10 12 60(0F 11 12 1B) 62))";
+        let got = parse_vcp60_inputs(caps);
+        assert_eq!(got.len(), 4);
+        assert_eq!(got[0].name, "DP 1");
+        assert_eq!(got[1].name, "HDMI 1");
+        assert_eq!(got[3].name, "USB-C");
+    }
     #[test]
     fn night_light_blob_round_trips() {
         let mut off = vec![0u8; 41];

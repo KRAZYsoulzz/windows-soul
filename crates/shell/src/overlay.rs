@@ -53,7 +53,7 @@ pub fn grows_from(w: &What) -> Option<Island> {
     }
 }
 pub fn in_the_middle(w: &What) -> bool {
-    matches!(w, What::Settings(_) | What::Welcome(_) | What::Switcher | What::Board)
+    matches!(w, What::Settings(_) | What::Welcome(_) | What::Switcher | What::Board | What::Peek | What::AppsMgr)
 }
 
 /// How much of the bar a screen shows.

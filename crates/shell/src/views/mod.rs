@@ -9,6 +9,7 @@ pub mod quick;
 pub mod settings;
 pub mod start;
 pub mod switcher;
+pub mod tools;
 pub mod update;
 pub mod welcome;
 pub mod widgets;
@@ -58,6 +59,11 @@ pub fn title(st: &State, w: &What) -> String {
         What::Update => tr("New version").into(),
         What::Agents => tr("AI Agents").into(),
         What::Board => tr("Widgets").into(),
+        What::Shelf => tr("Drop Shelf").into(),
+        What::Peek => st.peek.as_ref().map_or_else(|| tr("Quick preview").into(), |p| p.name.clone()),
+        What::Beam => tr("Soul Beam").into(),
+        What::Totp => tr("2FA Vault").into(),
+        What::AppsMgr => tr("Updates & Startup").into(),
         What::Quick(_) => tr("Quick settings").into(),
         What::Weather => tr("Weather").into(),
         What::Windows(id) => st.app_name(id),
@@ -97,6 +103,8 @@ pub fn topics(w: &What) -> u32 {
         What::Update => UPDATE | VIEW,
         What::Agents => PILL | ICONS | VIEW | APPS,
         What::Board => ALL,
+        What::Shelf | What::Peek | What::Beam | What::AppsMgr => VIEW | EDIT | LISTS | ICONS,
+        What::Totp => VIEW | EDIT | CLOCK,
         What::Switcher => VIEW | ICONS | EDIT,
         What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER,
         What::Weather => WEATHER,
@@ -155,6 +163,8 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
         What::Board => ("board".into(), format!("{}{:?}", st.board_gallery, st.board_cat)),
+        What::AppsMgr => ("apps_mgr".into(), format!("{}", st.apps_mgr_startup_tab)),
+        What::Peek => ("peek".into(), st.peek.as_ref().map_or(String::new(), |p| p.path.clone())),
         w => (format!("{w:?}"), String::new()),
     };
     Key { shell, content }
@@ -172,6 +182,11 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Update => update::size(st, sh, ctx),
         What::Switcher => switcher::size(st, ctx),
         What::Board => board::size(ctx),
+        What::Shelf => tools::shelf_size(ctx),
+        What::Peek => tools::peek_size(st, ctx),
+        What::Beam => tools::beam_size(ctx),
+        What::Totp => tools::totp_size(ctx),
+        What::AppsMgr => tools::apps_mgr_size(ctx),
         What::Quick(q) => quick::size(st, ctx, *q),
         What::Widget(_) | What::Weather | What::Windows(_) | What::Agents => widgets::size(st, ctx, w),
         What::Carried(_) => widgets::PREVIEW,
@@ -214,6 +229,11 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Update => update::draw(ui),
         What::Switcher => switcher::draw(ui),
         What::Board => board::draw(ui),
+        What::Shelf => tools::shelf(ui),
+        What::Peek => tools::peek(ui),
+        What::Beam => tools::beam(ui),
+        What::Totp => tools::totp(ui),
+        What::AppsMgr => tools::apps_mgr(ui),
         What::Quick(q) => quick::draw(ui, *q),
         What::Widget(_) | What::Weather | What::Windows(_) | What::Carried(_) | What::Agents => widgets::draw(ui, w),
         What::Menu(m) => menu::draw(ui, m),
@@ -240,6 +260,9 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Settings(p) => settings::body(ui, *p),
         What::Update => update::body(ui),
         What::Board => board::body(ui),
+        What::Shelf => tools::shelf_body(ui),
+        What::Totp => tools::totp_body(ui),
+        What::AppsMgr => tools::apps_mgr_body(ui),
         What::Widget(_) | What::Weather | What::Windows(_) => widgets::body(ui, w),
         _ => {}
     }

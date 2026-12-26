@@ -1,17 +1,18 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="Windows Soul floating bar over wallpapers: adaptive glass islands and central dynamic pill"></p>
 <h1 align="center">Windows Soul</h1>
-<p align="center">A hand-crafted native Windows 11 desktop shell: floating glass islands, a dynamic pill, deep Win11 control, and a 42-widget <code>Win+W</code> Glass Board.</p>
+<p align="center">A hand-crafted native Windows 11 desktop shell: floating glass islands, custom glass backglow, deep Win11 control, and a 50-widget <code>Win+W</code> Glass Board.</p>
 
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 
 **Windows Soul** replaces the Windows 11 taskbar, Start menu, Alt+Tab, Quick Settings, Clipboard overlay, and Widgets Board with a single native Rust binary drawn directly by Windows' own DirectComposition + Direct2D compositor. Zero browser engine, zero DLL injection, zero elevation, zero background bloat — and your Windows taskbar always comes back cleanly.
 
-> **Version 0.5.0.** Run `windows-soul.exe --try` to test beside the normal Windows taskbar without changing anything.
+> **Version 0.6.0.** Run `windows-soul.exe --try` to test beside the normal Windows taskbar without changing anything.
 
 ## Highlights
 
-- **Floating Glass Bar & Curated Materials** — 6 physical glass material presets (*Adaptive*, *Obsidian*, *Quartz*, *Liquid*, *Hearth*, *Midnight*) with deterministic optical micro-grain, top specular rim sheen, unified interface scale (70–135%), and diagonal hover safe-corridor geometry.
-- **Native `Win+W` Glass Widgets Board + 42-Widget Gallery** — Responsive 3-column bento glass grid (`Compact`, `Wide`, `Large`) with layout customization, searchable Gallery across 6 categories (*System*, *Windows*, *Productivity*, *Media*, *Home*, *Dev & AI*), and 1-click Bar Island pinning.
+- **Floating Glass Bar, Curated Materials & Custom Backglow** — 6 physical glass material presets (*Adaptive*, *Obsidian*, *Quartz*, *Liquid*, *Hearth*, *Midnight*), GPU-composited custom-color **Glass Backglow**, deterministic optical micro-grain, top specular rim sheen, unified interface scale (70–135%), and diagonal hover safe-corridor geometry.
+- **Native `Win+W` Glass Widgets Board + 50-Widget Gallery** — Responsive 3-column bento glass grid (`Compact`, `Wide`, `Large`) with layout customization, searchable Gallery across 6 categories (*System*, *Windows*, *Productivity*, *Media*, *Home*, *Dev & AI*), and 1-click Bar Island pinning.
+- **Windows 11 Daily Pain-Point Killers** — **Floating Drop Shelf** (`Win+Shift+D`, drag-all & 1-click pure-Rust ZIP), **Spacebar QuickLook Preview** in File Explorer, **Per-App Audio Output Routing** (`IAudioPolicyConfigFactory`), **Multi-Monitor Window Rescue + DDC/CI Monitor Input Switching**, **Annoyance Shield** with Windows Update Drift Guard (`Settings → Windows`), **Global Paste as Plain Text (`Win+Shift+V`) & Quick Snippets**, **Soul Beam** zero-app local Wi-Fi AirDrop with vector QR code, **WinGet App Updater & Startup Tamer**, **DPAPI-Encrypted Local 2FA Vault** + silent OTP auto-clear, and **Everything-Speed Local File Search**.
 - **Deep Windows 11 Native Control** — Per-monitor Refresh Rate & **HDR** switching (`DisplayConfig`), native **Night Light** toggle, **Keep-Awake ("Caffeine")** timer, safe **USB Eject** & **Recycle Bin** manager, **Virtual Desktops** switcher, **Window Workspace Layouts**, **Always-on-Top** pinning, and **Magnetic Snap Zones** (`Win+Alt+Arrows/C/T/PgUp/PgDn`).
 - **Supercharged Start Launcher (`Win`)** — Frecency-ranked apps, unit/temperature/base conversions (`72f to c`, `0xff to bin`), live `#hex`/`rgb()` swatch cards, custom search bangs, and instant OS commands (`note ...`, `save layout ...`, `rain`, `flush dns`, `empty bin`, `snap left`).
 - **Offline OCR & Smart Clipboard (`Win+V`)** — Native `Windows.Media.Ocr` text extraction on screenshots & images, contextual smart transforms (*Format JSON*, *URL decode*, *Base64 decode*, *Plain*, *UPPER/lower/Title Case*), live word/char/line stats, and WCAG contrast badges on color swatches.
@@ -26,7 +27,10 @@
 | Keys | Action |
 |---|---|
 | <kbd>Win</kbd> | Start and power launcher |
-| <kbd>Win</kbd>+<kbd>W</kbd> | Glass Widgets Board & 42-widget gallery |
+| <kbd>Win</kbd>+<kbd>W</kbd> | Glass Widgets Board & 50-widget gallery |
+| <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> | Strip formatting & paste plain text anywhere |
+| <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> | Floating Drop Shelf for parked files |
+| <kbd>Space</kbd> *(Explorer)* | Instant QuickLook file preview |
 | <kbd>Win</kbd>+<kbd>N</kbd> | Notifications drawer |
 | <kbd>Win</kbd>+<kbd>X</kbd> | Native Power User menu |
 | <kbd>Win</kbd>+<kbd>A</kbd> | Quick settings, Display & HDR, Action Profiles |

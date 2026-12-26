@@ -808,6 +808,7 @@ impl App {
                 return;
             }
             VK_RETURN | VK_SPACE if self.focus.is_some() => return self.press_focus(false),
+            VK_SPACE if self.panel() == Some(&What::Peek) => return self.close(true),
             VK_APPS | VK_F10 if (k == VK_APPS || shift) && !menu => return self.press_focus(true),
             _ => {}
         }
@@ -1026,6 +1027,15 @@ impl App {
                 self.open_menu(What::Menu(Menu::WinX), m, x, y);
             }
             Key::ColorPicker => self.act(Act::ColorPicker, self.keyboard()),
+            Key::PlainPaste => self.act(Act::PlainPaste, self.keyboard()),
+            Key::Shelf => toggle(self, What::Shelf),
+            Key::SpacePeek => {
+                if self.panel() == Some(&What::Peek) {
+                    self.close(true);
+                } else {
+                    crate::jobs::peek_explorer(&self.link);
+                }
+            }
             Key::MicMute => {
                 let next = !self.st.sound.mic_muted;
                 self.act(Act::MicMute, self.keyboard());
@@ -1254,10 +1264,9 @@ impl App {
                 self.at_the_edge(n);
                 let (x, y) = self.screens[n].point(x, y);
                 let on_pill = matches!(self.screens[n].hit(&self.st, x, y), Some((Slot::Bar(Island::Pill), _)));
-                if on_pill && self.shown.panel.is_none() && self.st.cfg.home.stash {
-                    (self.st.tab, self.st.day) = (Tab::Stash, self.st.today());
+                if on_pill && self.shown.panel.is_none() {
                     if let (m, Some(r)) = (self.screens[n].m.id, self.screens[n].island(Island::Pill)) {
-                        self.open_soft(What::Home, m, r);
+                        self.open_soft(What::Shelf, m, r);
                     }
                 }
                 self.cancel(Tick::Unhover);
@@ -1268,11 +1277,18 @@ impl App {
     pub fn dropped(&mut self, _h: isize, files: Vec<String>, text: Option<String>) {
         use soul_core::stash::StashKind;
         if !files.is_empty() {
+            let added = self.st.shelf.add_paths(&files, util::now());
             self.keep(StashKind::Files(files));
+            if added > 0 {
+                self.unsaved.shelf = true;
+                self.after(Tick::Save, 500);
+                self.sync_beam_shared();
+            }
+            self.dirty |= topic::LISTS | topic::VIEW | topic::PILL;
         } else if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
             self.keep(StashKind::Text(t));
         }
-        self.after(Tick::Unhover, 1200);
+        self.after(Tick::Unhover, 1600);
     }
     /// Asked for by a screen reader.
     pub fn asked(&mut self, h: isize, id: usize, what: Ask) {

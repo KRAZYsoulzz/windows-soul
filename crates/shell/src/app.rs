@@ -86,6 +86,8 @@ pub enum Tick {
     Awake,
     /// Periodic latency probe (only while Network panel or Board is open).
     Ping,
+    /// Multi-Monitor Window Rescue check after monitors settle post-wake/change.
+    Rescue,
 }
 
 /// After this many failures the taskbar comes back while we keep trying.
@@ -105,6 +107,9 @@ pub struct Unsaved {
     pub screen: bool,
     pub frecency: bool,
     pub vault: bool,
+    pub shelf: bool,
+    pub rescue: bool,
+    pub snippets: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -218,6 +223,8 @@ pub struct App {
     pins_were: Vec<String>,
     /// Timestamp of our own last `config.toml` write so hot-reload ignores self-saves.
     last_config_save: Instant,
+    /// Running Soul Beam LAN server handle (None when off).
+    beam: Option<os::beam::BeamHandle>,
     quit: bool,
 }
 
@@ -243,6 +250,11 @@ impl App {
         st.screen = store::load(&file("screen.json"));
         st.frecency = store::load(&file("frecency.json"));
         st.vault = store::load(&file("vault.json"));
+        st.shelf = store::load(&file("shelf.json"));
+        st.shelf.prune_missing();
+        st.rescue = store::load(&file("rescue.json"));
+        st.snippets = soul_core::snippets::SnippetBook::load(&file("snippets.toml"));
+        st.totp_accounts = os::vault::load(&file("vault.bin"));
         let hsync = jobs::load_hearth_sync();
         st.hearth_sync_ready = !hsync.url.is_empty() && !hsync.key.is_empty() && !hsync.household_id.is_empty();
         st.battery = power::battery();
@@ -312,6 +324,7 @@ impl App {
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
             last_config_save: Instant::now(),
+            beam: None,
             quit: false,
         };
         a.tidy();
@@ -324,6 +337,9 @@ impl App {
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         util::watch_file(file("config.toml"), a.link.post(|()| Msg::ConfigReloaded));
+        os::files::warm_index();
+        jobs::refresh_tweaks(&a.link, a.st.cfg.tweaks.guarded.clone());
+        jobs::refresh_startup(&a.link);
         a.refresh_apps();
         a.wallpaper();
         a.power();
@@ -488,10 +504,11 @@ impl App {
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let sw_running = self.st.stopwatch.started.is_some();
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
+        let totp_live = matches!(self.panel(), Some(What::Totp)) || (matches!(self.panel(), Some(What::Board)) && !self.st.totp_accounts.is_empty());
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
-        } else if home && (playing || sw_running) {
+        } else if (home && (playing || sw_running)) || totp_live {
             self.after(Tick::Second, 1000);
         }
         let want_ping = self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Widget(Island::Network) | What::Board));
@@ -528,13 +545,20 @@ impl App {
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 self.power();
                 self.screen_time();
+                if self.st.cfg.tweaks.auto_rescue && !self.waiting(Tick::Rescue) && !self.st.wins.is_empty() {
+                    let _ = self.snapshot_rescue_now();
+                }
+                if !self.st.cfg.tweaks.guarded.is_empty() && self.st.now.rem_euclid(3600) < 60 {
+                    jobs::refresh_tweaks(&self.link, self.st.cfg.tweaks.guarded.clone());
+                }
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
             }
             Tick::Second => {
                 if self.st.timer.as_ref().is_some_and(|t| t.paused.is_none() && t.left().is_zero()) {
                     self.timer_done();
                 }
-                self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
+                let need_clock = matches!(self.panel(), Some(What::Totp | What::Board));
+                self.dirty |= topic::TIMER | if need_clock { topic::CLOCK } else { 0 } | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
             }
             Tick::Stats => {
                 let top = match self.shown.panel.as_ref().map(|p| &p.what) {
@@ -704,6 +728,14 @@ impl App {
             Tick::Ping => {
                 jobs::ping(&self.link);
             }
+            Tick::Rescue => {
+                if self.st.cfg.tweaks.auto_rescue {
+                    let n = self.restore_rescue_now();
+                    if n > 0 {
+                        self.say(tr("Window Rescue"), &format!("{n} {}", tr("windows restored")));
+                    }
+                }
+            }
         }
     }
 
@@ -743,9 +775,17 @@ impl App {
                 }
                 self.after(Tick::Display, 400);
             }
-            Ev::Display => self.after(Tick::Display, 400),
+            Ev::Display => {
+                self.after(Tick::Display, 400);
+                if self.st.cfg.tweaks.auto_rescue {
+                    self.later(Tick::Rescue, 1800);
+                }
+            }
             Ev::Resumed => {
                 self.after(Tick::Display, 800);
+                if self.st.cfg.tweaks.auto_rescue {
+                    self.later(Tick::Rescue, 2200);
+                }
                 self.after(Tick::Minute, 0);
                 for t in [Tick::Weather, Tick::Calendars, Tick::Github] {
                     self.later(t, 8000);
@@ -1207,6 +1247,109 @@ impl App {
                     self.say(tr("Settings reloaded"), "config.toml");
                 }
             }
+            Msg::PeekLoaded(data) => {
+                if let Some(p) = data {
+                    st.peek_img = match &p.kind {
+                        os::peek::PeekKind::Image { pixels, .. } => Some(Bitmap::new(pixels.w, pixels.h, pixels.bgra.clone())),
+                        _ => None,
+                    };
+                    st.peek = Some(p);
+                    self.open(What::Peek, Some(self.here()), None);
+                }
+            }
+            Msg::ShelfZipped(res) => match res {
+                Ok((path, count)) => {
+                    st.shelf.add_paths(std::slice::from_ref(&path), util::now());
+                    st.shelf_zip_status = format!("{} ({count} {})", tr("ZIP ready in Drop Shelf"), tr("items"));
+                    self.unsaved.shelf = true;
+                    self.after(Tick::Save, 500);
+                    self.sync_beam_shared();
+                    self.say(tr("ZIP created"), &util::file_stem(&path));
+                    self.dirty |= topic::VIEW | topic::LISTS;
+                }
+                Err(e) => {
+                    st.shelf_zip_status = e;
+                    self.dirty |= topic::VIEW;
+                }
+            },
+            Msg::Tweaks(all, drifted) => {
+                let first_drift = self.st.tweaks_drifted.is_empty() && !drifted.is_empty();
+                let drift_n = drifted.len();
+                self.st.tweaks = all;
+                self.st.tweaks_drifted = drifted;
+                if first_drift {
+                    self.say(tr("Update Drift Guard"), &format!("{drift_n} {}", tr("guarded tweaks were changed by Windows")));
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Msg::Beam(ev) => match ev {
+                os::beam::BeamEvent::Started { url, token, .. } => {
+                    self.st.beam_url = Some(url);
+                    self.st.beam_token = token;
+                    self.st.beam_status.clear();
+                    self.dirty |= topic::VIEW | topic::PILL;
+                }
+                os::beam::BeamEvent::Received(rcv) => {
+                    let path_opt = rcv.path.clone();
+                    let text_opt = rcv.text.clone();
+                    let name = rcv.name.clone();
+                    let at = rcv.at;
+                    self.st.beam_received.insert(0, rcv);
+                    self.st.beam_received.truncate(12);
+                    if let Some(p) = path_opt {
+                        self.st.shelf.add_paths(&[p], at);
+                        self.unsaved.shelf = true;
+                        self.after(Tick::Save, 500);
+                        self.sync_beam_shared();
+                        self.say(tr("Beamed to Drop Shelf"), &name);
+                    } else if let Some(t) = text_opt {
+                        let _ = self.copy(&t);
+                        self.keep(StashKind::Text(t));
+                        self.say(tr("Beamed to clipboard"), &name);
+                    }
+                    self.dirty |= topic::VIEW | topic::LISTS | topic::PILL;
+                }
+                os::beam::BeamEvent::Stopped(reason) => {
+                    self.beam = None;
+                    self.st.beam_url = None;
+                    self.st.beam_token.clear();
+                    self.st.beam_status = reason;
+                    self.dirty |= topic::VIEW | topic::PILL;
+                }
+            },
+            Msg::AppUpdates(res) => {
+                self.st.updates_busy = false;
+                match res {
+                    Ok(list) => {
+                        self.st.updates_status = format!("{} {}", list.len(), tr("available"));
+                        self.st.app_updates = list;
+                    }
+                    Err(e) => self.st.updates_status = e,
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Msg::AppUpgraded(id, res) => {
+                self.st.updates_busy = false;
+                match res {
+                    Ok(()) => {
+                        let msg = if let Some(id) = id {
+                            self.st.app_updates.retain(|u| u.id != id);
+                            format!("{} {id}", tr("Updated"))
+                        } else {
+                            self.st.app_updates.clear();
+                            tr("All apps updated").into()
+                        };
+                        self.st.updates_status = msg.clone();
+                        self.say(tr("App updates"), &msg);
+                    }
+                    Err(e) => self.st.updates_status = e,
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Msg::StartupItems(list) => {
+                self.st.startup_items = list;
+                self.dirty |= topic::VIEW;
+            }
         }
     }
 
@@ -1335,7 +1478,10 @@ impl App {
         keys::SNAP_KEYS.store(on && b.snap_keys, Relaxed);
         keys::MIC_KEY.store(on && b.mic_key, Relaxed);
         keys::PICKER_KEY.store(on && b.picker_key, Relaxed);
-        let any_key = g.win_key || g.alt_tab || g.media_keys || clips || b.win_w || b.win_n || b.win_x || b.snap_keys || b.mic_key || b.picker_key;
+        keys::PLAIN_PASTE.store(on && b.plain_paste_key, Relaxed);
+        keys::SHELF_KEY.store(on && b.shelf_key, Relaxed);
+        keys::SPACE_PEEK.store(on && b.space_peek, Relaxed);
+        let any_key = g.win_key || g.alt_tab || g.media_keys || clips || b.win_w || b.win_n || b.win_x || b.snap_keys || b.mic_key || b.picker_key || b.plain_paste_key || b.shelf_key || b.space_peek;
         if on && !self.game && any_key {
             keys::start(self.link.post(Msg::Key));
         } else {
@@ -1766,7 +1912,21 @@ impl App {
                     self.st.own_ram = os::stats::own_memory_bytes();
                     self.st.surface_count = self.screens.len();
                     self.st.timer_count = self.timers.len();
+                } else if *page == Page::Tweaks {
+                    jobs::refresh_tweaks(&self.link, self.st.cfg.tweaks.guarded.clone());
                 }
+            }
+            What::AppsMgr => {
+                jobs::refresh_startup(&self.link);
+            }
+            What::Totp => {
+                self.st.totp_error.clear();
+                self.st.totp_copied_id = None;
+                self.st.drafts.insert(Field::TotpAdd, TextBox::default());
+            }
+            What::Shelf if self.st.shelf.prune_missing() => {
+                self.unsaved.shelf = true;
+                self.after(Tick::Save, 500);
             }
             _ => {}
         }
@@ -1881,6 +2041,9 @@ impl App {
         if self.st.cfg.alerts.codes {
             if let Some(d) = soul_core::codes::find(&format!("{}\n{}", n.title, n.body)) {
                 let from = if n.title.is_empty() { n.app.clone() } else { n.title.clone() };
+                if self.st.cfg.alerts.clear_code_toast && n.id != 0 {
+                    let _ = self.to.notes.send(notify::Cmd::Remove(n.id));
+                }
                 self.keep(StashKind::Code { code: d.clone(), from: from.clone() });
                 self.st.code = Some(Code { digits: d, from, copied: false, until: Instant::now() + CODE });
                 self.dirty |= topic::PILL;
@@ -2111,7 +2274,23 @@ impl App {
             let g = &c.general;
             let b = &c.board;
             (
-                [g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, b.win_w, b.win_n, b.win_x, b.snap_keys, b.mic_key, b.picker_key, c.bar.reserve_space],
+                [
+                    g.replace_taskbar,
+                    g.win_key,
+                    g.alt_tab,
+                    g.media_keys,
+                    g.clips_key && c.feeds.clipboard,
+                    b.win_w,
+                    b.win_n,
+                    b.win_x,
+                    b.snap_keys,
+                    b.mic_key,
+                    b.picker_key,
+                    b.plain_paste_key,
+                    b.shelf_key,
+                    b.space_peek,
+                    c.bar.reserve_space,
+                ],
                 c.bar.hide,
             )
         };
@@ -2195,6 +2374,15 @@ impl App {
         if u.vault {
             ok &= store::save(&file("vault.json"), &st.vault).is_ok();
         }
+        if u.shelf {
+            ok &= store::save(&file("shelf.json"), &st.shelf).is_ok();
+        }
+        if u.rescue {
+            ok &= store::save(&file("rescue.json"), &st.rescue).is_ok();
+        }
+        if u.snippets {
+            ok &= st.snippets.save(&file("snippets.toml")).is_ok();
+        }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.
             self.unsaved = u;
@@ -2208,6 +2396,9 @@ impl App {
     fn leave(&mut self) {
         self.screen_time();
         self.save();
+        if let Some(b) = self.beam.take() {
+            b.stop();
+        }
         os::ambient::stop();
         power::keep_awake(false);
         audio::stop_listening();
@@ -2227,6 +2418,74 @@ impl App {
     /// Whose keyboard it was before a panel took it, or 0.
     pub fn before(&self) -> isize {
         self.before
+    }
+
+    /// Snapshot current open windows for the active monitor topology.
+    pub fn snapshot_rescue_now(&mut self) -> usize {
+        let mons: Vec<soul_core::rescue::MonitorRect> =
+            util::monitors().into_iter().enumerate().map(|(i, m)| soul_core::rescue::MonitorRect { device: format!("M{i}"), x: m.x, y: m.y, w: m.w, h: m.h }).collect();
+        let snap = wins::snapshot_windows(&self.st.wins);
+        let n = snap.len();
+        self.st.rescue.record(&mons, snap);
+        self.unsaved.rescue = true;
+        self.after(Tick::Save, 500);
+        self.dirty |= topic::VIEW;
+        n
+    }
+
+    /// Restore displaced windows back to the saved layout for the current monitor topology.
+    pub fn restore_rescue_now(&mut self) -> usize {
+        let mons: Vec<soul_core::rescue::MonitorRect> =
+            util::monitors().into_iter().enumerate().map(|(i, m)| soul_core::rescue::MonitorRect { device: format!("M{i}"), x: m.x, y: m.y, w: m.w, h: m.h }).collect();
+        let cur = wins::snapshot_windows(&self.st.wins);
+        let moves = self.st.rescue.plan_restore(&mons, &cur);
+        let n = wins::apply_rescue(&moves);
+        if n > 0 {
+            self.st.last_rescue_count = n;
+            self.dirty |= topic::VIEW;
+        }
+        n
+    }
+
+    /// Start or stop Soul Beam local Wi-Fi transfer server.
+    pub fn toggle_beam(&mut self) {
+        if let Some(b) = self.beam.take() {
+            b.stop();
+            self.st.beam_url = None;
+            self.st.beam_token.clear();
+            self.dirty |= topic::VIEW | topic::PILL;
+            return;
+        }
+        let initial = self.beam_shared_data();
+        if let Some(h) = os::beam::start(initial, self.link.post(Msg::Beam)) {
+            self.beam = Some(h);
+        } else {
+            self.st.beam_status = tr("Could not start local Wi-Fi listener").into();
+            self.dirty |= topic::VIEW;
+        }
+    }
+
+    fn beam_shared_data(&self) -> os::beam::SharedBeamData {
+        let shelf = self.st.shelf.items.iter().filter(|i| !i.is_dir).map(|i| (i.path.clone(), i.name.clone(), i.size)).collect();
+        let clipboard_text = self
+            .st
+            .stash
+            .items
+            .first()
+            .and_then(|i| match &i.kind {
+                StashKind::Text(t) => Some(t.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        os::beam::SharedBeamData { shelf, clipboard_text }
+    }
+
+    pub fn sync_beam_shared(&self) {
+        if let Some(b) = &self.beam {
+            if let Ok(mut g) = b.shared.lock() {
+                *g = self.beam_shared_data();
+            }
+        }
     }
 }
 

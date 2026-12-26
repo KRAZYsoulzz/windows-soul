@@ -22,9 +22,13 @@ pub struct Device {
 pub struct Session {
     /// Program path, or empty for system sounds.
     pub exe: String,
+    /// Process ID owning this audio session (0 for system sounds).
+    pub pid: u32,
     pub volume: f32,
     pub muted: bool,
     pub playing: bool,
+    /// Persisted per-app output endpoint ID, or empty when following the Windows default output.
+    pub output: String,
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Sound {
@@ -53,6 +57,8 @@ pub enum Cmd {
     MicDevice(String),
     Session(String, f32),
     SessionMute(String, bool),
+    /// Route a specific process ID to an output device ID (empty resets to system default).
+    SessionDevice(u32, String),
     /// Keep the per-app list fresh; only while someone is looking at it.
     Watch(bool),
 }
@@ -72,6 +78,93 @@ unsafe trait IPolicyConfig: IUnknown {
     fn SetDefaultEndpoint(&self, id: PCWSTR, role: ERole) -> HRESULT;
 }
 const POLICY: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+
+/// Undocumented Windows 10 21H2 / Windows 11 WinRT activation factory for per-app audio output routing
+/// (`Windows.Media.Internal.AudioPolicyConfig`, verified against EarTrumpet's 21H2 vtable layout).
+#[interface("ab3d4648-e242-459f-b02f-541c70306324")]
+unsafe trait IAudioPolicyConfigFactory: IUnknown {
+    fn get_iids(&self) -> HRESULT;
+    fn get_runtime_class_name(&self) -> HRESULT;
+    fn get_trust_level(&self) -> HRESULT;
+    fn s01(&self) -> HRESULT;
+    fn s02(&self) -> HRESULT;
+    fn s03(&self) -> HRESULT;
+    fn s04(&self) -> HRESULT;
+    fn s05(&self) -> HRESULT;
+    fn s06(&self) -> HRESULT;
+    fn s07(&self) -> HRESULT;
+    fn s08(&self) -> HRESULT;
+    fn s09(&self) -> HRESULT;
+    fn s10(&self) -> HRESULT;
+    fn s11(&self) -> HRESULT;
+    fn s12(&self) -> HRESULT;
+    fn s13(&self) -> HRESULT;
+    fn s14(&self) -> HRESULT;
+    fn s15(&self) -> HRESULT;
+    fn s16(&self) -> HRESULT;
+    fn s17(&self) -> HRESULT;
+    fn s18(&self) -> HRESULT;
+    fn s19(&self) -> HRESULT;
+    fn SetPersistedDefaultAudioEndpoint(&self, pid: u32, flow: EDataFlow, role: ERole, device_id: *mut std::ffi::c_void) -> HRESULT;
+    fn GetPersistedDefaultAudioEndpoint(&self, pid: u32, flow: EDataFlow, role: ERole, device_id: *mut *mut std::ffi::c_void) -> HRESULT;
+    fn ClearAllPersistedApplicationDefaultEndpoints(&self) -> HRESULT;
+}
+
+const SWD_PREFIX: &str = r"\\?\SWD#MMDEVAPI#";
+const RENDER_IFACE: &str = "#{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+
+fn audio_policy_factory() -> Option<IAudioPolicyConfigFactory> {
+    use windows::Win32::System::WinRT::RoGetActivationFactory;
+    unsafe { RoGetActivationFactory::<IAudioPolicyConfigFactory>(&HSTRING::from("Windows.Media.Internal.AudioPolicyConfig")).ok() }
+}
+
+fn swd_from_device_id(id: &str) -> String {
+    format!("{SWD_PREFIX}{id}{RENDER_IFACE}")
+}
+
+fn device_id_from_swd(swd: &str) -> String {
+    let trimmed = swd.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let body = trimmed.strip_prefix(SWD_PREFIX).or_else(|| trimmed.strip_prefix(r"\\?\swd#mmdevapi#")).unwrap_or(trimmed);
+    body.split('#').next().unwrap_or("").to_string()
+}
+
+fn get_persisted_output(factory: Option<&IAudioPolicyConfigFactory>, pid: u32) -> String {
+    let Some(f) = factory else { return String::new() };
+    if pid == 0 {
+        return String::new();
+    }
+    unsafe {
+        let mut raw: *mut std::ffi::c_void = std::ptr::null_mut();
+        if f.GetPersistedDefaultAudioEndpoint(pid, eRender, eMultimedia, &mut raw).is_err() || raw.is_null() {
+            return String::new();
+        }
+        let hs: HSTRING = std::mem::transmute_copy(&raw);
+        let s = hs.to_string();
+        drop(hs);
+        device_id_from_swd(&s)
+    }
+}
+
+fn set_persisted_output(factory: Option<&IAudioPolicyConfigFactory>, pid: u32, device_id: &str) -> bool {
+    let Some(f) = factory else { return false };
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let hs = (!device_id.is_empty()).then(|| HSTRING::from(swd_from_device_id(device_id)));
+        let raw: *mut std::ffi::c_void = match &hs {
+            Some(h) => std::mem::transmute_copy(h),
+            None => std::ptr::null_mut(),
+        };
+        let a = f.SetPersistedDefaultAudioEndpoint(pid, eRender, eConsole, raw).is_ok();
+        let b = f.SetPersistedDefaultAudioEndpoint(pid, eRender, eMultimedia, raw).is_ok();
+        drop(hs);
+        a || b
+    }
+}
 
 #[implement(IAudioEndpointVolumeCallback, IMMNotificationClient)]
 struct Listener(Sender<Cmd>);
@@ -119,7 +212,7 @@ fn devices(e: &IMMDeviceEnumerator, flow: EDataFlow) -> Result<Vec<Device>> {
     }
 }
 
-type Control = (IAudioSessionControl2, ISimpleAudioVolume, String);
+type Control = (IAudioSessionControl2, ISimpleAudioVolume, String, u32);
 fn controls(d: &IMMDevice) -> Result<Vec<Control>> {
     unsafe {
         let m: IAudioSessionManager2 = d.Activate(CLSCTX_ALL, None)?;
@@ -130,24 +223,50 @@ fn controls(d: &IMMDevice) -> Result<Vec<Control>> {
             if c.GetState()? == AudioSessionStateExpired {
                 continue;
             }
-            let exe = if c.IsSystemSoundsSession().0 == 0 { String::new() } else { c.GetProcessId().ok().and_then(process_path).unwrap_or_default() };
-            if exe.is_empty() && c.IsSystemSoundsSession().0 != 0 {
+            let is_sys = c.IsSystemSoundsSession().0 == 0;
+            let pid = if is_sys { 0 } else { c.GetProcessId().unwrap_or(0) };
+            let exe = if is_sys { String::new() } else { process_path(pid).unwrap_or_default() };
+            if exe.is_empty() && !is_sys {
                 continue;
             }
             let v = c.cast()?;
-            out.push((c, v, exe));
+            out.push((c, v, exe, pid));
         }
         Ok(out)
     }
 }
-fn sessions(d: &IMMDevice) -> Vec<Session> {
+fn all_render_devices(e: &IMMDeviceEnumerator) -> Vec<IMMDevice> {
+    unsafe {
+        let Ok(c) = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return vec![] };
+        let count = c.GetCount().unwrap_or(0);
+        (0..count).filter_map(|i| c.Item(i).ok()).collect()
+    }
+}
+fn sessions(e: &IMMDeviceEnumerator, policy: Option<&IAudioPolicyConfigFactory>) -> Vec<Session> {
     let mut out: Vec<Session> = vec![];
-    for (c, v, exe) in controls(d).unwrap_or_default() {
-        unsafe {
-            let s = Session { exe, volume: v.GetMasterVolume().unwrap_or(1.0), muted: v.GetMute().is_ok_and(|m| m.as_bool()), playing: c.GetState().is_ok_and(|s| s == AudioSessionStateActive) };
-            match out.iter_mut().find(|o| o.exe == s.exe) {
-                Some(o) => o.playing |= s.playing,
-                None => out.push(s),
+    for d in all_render_devices(e) {
+        for (c, v, exe, pid) in controls(&d).unwrap_or_default() {
+            unsafe {
+                let s = Session {
+                    exe,
+                    pid,
+                    volume: v.GetMasterVolume().unwrap_or(1.0),
+                    muted: v.GetMute().is_ok_and(|m| m.as_bool()),
+                    playing: c.GetState().is_ok_and(|s| s == AudioSessionStateActive),
+                    output: get_persisted_output(policy, pid),
+                };
+                match out.iter_mut().find(|o| o.exe == s.exe) {
+                    Some(o) => {
+                        o.playing |= s.playing;
+                        if o.pid == 0 && s.pid != 0 {
+                            o.pid = s.pid;
+                        }
+                        if o.output.is_empty() && !s.output.is_empty() {
+                            o.output = s.output;
+                        }
+                    }
+                    None => out.push(s),
+                }
             }
         }
     }
@@ -161,6 +280,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
     let own = tx.clone();
     crate::util::thread("sound", move || unsafe {
         let Ok(e) = enumerator() else { return };
+        let policy = audio_policy_factory();
         let on_volume: IAudioEndpointVolumeCallback = Listener(own.clone()).into();
         let on_device: IMMNotificationClient = Listener(own.clone()).into();
         let _ = e.RegisterEndpointNotificationCallback(&on_device);
@@ -198,7 +318,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     }
                 }
             }
-            if let Some((d, v, _)) = &open {
+            if let Some((_, v, _)) = &open {
                 match &next {
                     Cmd::Volume(x) => {
                         let _ = v.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null());
@@ -215,14 +335,18 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         let _ = v.SetMute(!m, std::ptr::null());
                     }
                     Cmd::Session(exe, x) => {
-                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2 == *exe) {
-                            let _ = s.SetMasterVolume(x.clamp(0.0, 1.0), std::ptr::null());
-                            let _ = s.SetMute(false, std::ptr::null());
+                        for dev in all_render_devices(&e) {
+                            for (_, s, _, _) in controls(&dev).unwrap_or_default().iter().filter(|c| c.2 == *exe) {
+                                let _ = s.SetMasterVolume(x.clamp(0.0, 1.0), std::ptr::null());
+                                let _ = s.SetMute(false, std::ptr::null());
+                            }
                         }
                     }
                     Cmd::SessionMute(exe, m) => {
-                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2 == *exe) {
-                            let _ = s.SetMute(*m, std::ptr::null());
+                        for dev in all_render_devices(&e) {
+                            for (_, s, _, _) in controls(&dev).unwrap_or_default().iter().filter(|c| c.2 == *exe) {
+                                let _ = s.SetMute(*m, std::ptr::null());
+                            }
                         }
                     }
                     _ => {}
@@ -250,15 +374,18 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         }
                     }
                 }
+                Cmd::SessionDevice(pid, dev_id) => {
+                    let _ = set_persisted_output(policy.as_ref(), *pid, dev_id);
+                }
                 Cmd::Watch(w) => watch = *w,
                 _ => {}
             }
             let mut now = Sound { device: id, devices: devices(&e, eRender).unwrap_or_default(), mic_device: mic_id, mic_devices: devices(&e, eCapture).unwrap_or_default(), ..Default::default() };
-            if let Some((d, v, _)) = &open {
+            if let Some((_, v, _)) = &open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
                 if watch {
-                    now.sessions = sessions(d);
+                    now.sessions = sessions(&e, policy.as_ref());
                 }
             }
             if let Some((_, mv, _)) = &mic_open {

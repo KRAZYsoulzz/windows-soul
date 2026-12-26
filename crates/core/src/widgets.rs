@@ -47,8 +47,8 @@ pub fn next_size(s: WidgetSize) -> WidgetSize {
     }
 }
 
-/// All 42 hand-curated widgets across 6 categories:
-/// System (8), Windows Control (8), Productivity (9), Media & Craft (5), Home & Life (5), Dev & AI (7).
+/// All 50 hand-curated widgets across 6 categories:
+/// System (8), Windows Control (11), Productivity (11), Media & Craft (5), Home & Life (6), Dev & AI (9).
 pub const CATALOG: &[WidgetSpec] = &[
     // ── System & Hardware (8) ────────────────────────────────────────────────
     WidgetSpec { id: "cpu", name: "CPU & Cores", summary: "Live processor load, sparkline and top task", cat: WidgetCat::System, default_size: WidgetSize::Compact, island: Some(Island::Cpu) },
@@ -81,6 +81,16 @@ pub const CATALOG: &[WidgetSpec] = &[
     WidgetSpec { id: "usb-eject", name: "Removable Drives", summary: "Mounted USB volumes with safe 1-click eject", cat: WidgetCat::Windows, default_size: WidgetSize::Compact, island: None },
     WidgetSpec { id: "desktops", name: "Virtual Desktops", summary: "Active desktop strip with prev, next and new desktop", cat: WidgetCat::Windows, default_size: WidgetSize::Wide, island: None },
     WidgetSpec { id: "workspaces", name: "Window Layouts", summary: "Save and restore open window arrangements", cat: WidgetCat::Windows, default_size: WidgetSize::Wide, island: None },
+    WidgetSpec {
+        id: "window-rescue",
+        name: "Window Rescue",
+        summary: "Auto-save and restore multi-monitor layouts after sleep",
+        cat: WidgetCat::Windows,
+        default_size: WidgetSize::Compact,
+        island: None,
+    },
+    WidgetSpec { id: "tweaks", name: "Annoyance Shield", summary: "Reversible Windows 11 fixes with update drift guard", cat: WidgetCat::Windows, default_size: WidgetSize::Wide, island: None },
+    WidgetSpec { id: "startup", name: "Startup Tamer", summary: "Toggle boot programs cleanly with Task Manager parity", cat: WidgetCat::Windows, default_size: WidgetSize::Wide, island: None },
     WidgetSpec { id: "privacy", name: "Mic & Cam Guard", summary: "Live privacy monitor with instant global mic mute", cat: WidgetCat::Windows, default_size: WidgetSize::Compact, island: None },
     // ── Productivity & Time (9) ──────────────────────────────────────────────
     WidgetSpec { id: "clock", name: "Clock & Date", summary: "Crisp timepiece with greeting and today's date", cat: WidgetCat::Productivity, default_size: WidgetSize::Compact, island: None },
@@ -99,6 +109,15 @@ pub const CATALOG: &[WidgetSpec] = &[
         island: None,
     },
     WidgetSpec { id: "habits", name: "Daily Habits", summary: "Streak-tracking daily check-ins stored locally", cat: WidgetCat::Productivity, default_size: WidgetSize::Wide, island: None },
+    WidgetSpec { id: "drop-shelf", name: "Drop Shelf", summary: "Park dragged files across apps, drag all or 1-click Zip", cat: WidgetCat::Productivity, default_size: WidgetSize::Wide, island: None },
+    WidgetSpec {
+        id: "snippets",
+        name: "Quick Snippets",
+        summary: "1-click reusable text templates with dynamic date tokens",
+        cat: WidgetCat::Productivity,
+        default_size: WidgetSize::Wide,
+        island: None,
+    },
     // ── Media, Audio & Visual Craft (5) ──────────────────────────────────────
     WidgetSpec { id: "media", name: "Now Playing", summary: "Album art, track progress and playback controls", cat: WidgetCat::Media, default_size: WidgetSize::Wide, island: None },
     WidgetSpec { id: "audio-mixer", name: "Audio Mixer", summary: "Output device switcher and per-app volume control", cat: WidgetCat::Media, default_size: WidgetSize::Wide, island: None },
@@ -132,6 +151,7 @@ pub const CATALOG: &[WidgetSpec] = &[
     },
     WidgetSpec { id: "screen-time", name: "Screen Time", summary: "Daily app breakdown and focus balance", cat: WidgetCat::Home, default_size: WidgetSize::Wide, island: Some(Island::ScreenTime) },
     WidgetSpec { id: "bookmarks", name: "Quick Launchers", summary: "One-click pinned URLs, folders and tools", cat: WidgetCat::Home, default_size: WidgetSize::Wide, island: None },
+    WidgetSpec { id: "beam", name: "Soul Beam", summary: "Zero-app local Wi-Fi AirDrop between phone and PC", cat: WidgetCat::Home, default_size: WidgetSize::Compact, island: None },
     // ── Developer & AI Power Tools (7) ───────────────────────────────────────
     WidgetSpec { id: "ai-agents", name: "AI Agents Mission", summary: "Live Antigravity and T3 Code sessions and alerts", cat: WidgetCat::DevAi, default_size: WidgetSize::Wide, island: None },
     WidgetSpec {
@@ -146,6 +166,8 @@ pub const CATALOG: &[WidgetSpec] = &[
     WidgetSpec { id: "dev-ports", name: "Localhost Dev Ports", summary: "Live listening TCP dev servers with open and kill", cat: WidgetCat::DevAi, default_size: WidgetSize::Wide, island: None },
     WidgetSpec { id: "git-repos", name: "Git Repo Status", summary: "Branch and dirty file badges for local workspaces", cat: WidgetCat::DevAi, default_size: WidgetSize::Wide, island: None },
     WidgetSpec { id: "clipboard", name: "Clipboard Vault", summary: "Recent text, images and quick paste actions", cat: WidgetCat::DevAi, default_size: WidgetSize::Wide, island: None },
+    WidgetSpec { id: "totp", name: "2FA Vault", summary: "DPAPI-encrypted local TOTP codes with 30s countdown", cat: WidgetCat::DevAi, default_size: WidgetSize::Wide, island: None },
+    WidgetSpec { id: "updates", name: "App Updates", summary: "Silent WinGet update check and 1-click Update All", cat: WidgetCat::DevAi, default_size: WidgetSize::Compact, island: None },
     WidgetSpec { id: "profiles", name: "Action Profiles", summary: "Switch Work, Gaming and Chill setups in one click", cat: WidgetCat::DevAi, default_size: WidgetSize::Compact, island: None },
 ];
 
@@ -168,8 +190,8 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn catalog_has_42_unique_widgets() {
-        assert_eq!(CATALOG.len(), 42);
+    fn catalog_has_50_unique_widgets() {
+        assert_eq!(CATALOG.len(), 50);
         let ids: HashSet<&str> = CATALOG.iter().map(|w| w.id).collect();
         assert_eq!(ids.len(), CATALOG.len(), "duplicate widget id in catalog");
         for cat in [WidgetCat::System, WidgetCat::Windows, WidgetCat::Productivity, WidgetCat::Media, WidgetCat::Home, WidgetCat::DevAi] {
