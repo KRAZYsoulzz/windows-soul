@@ -464,7 +464,7 @@ impl Default for BoardCfg {
 impl Default for QuickCfg {
     fn default() -> Self {
         Self {
-            tiles: ["quiet", "focus", "theme", "mic", "caffeine", "night", "picker", "shot"].into_iter().map(String::from).collect(),
+            tiles: ["quiet", "focus", "theme", "mic", "caffeine", "night", "display", "picker"].into_iter().map(String::from).collect(),
             profile: Profile::Default,
         }
     }

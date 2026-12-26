@@ -34,7 +34,7 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         Quick::Main => {
             let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
             let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
-            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
+            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 44.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Sound => {
@@ -176,20 +176,32 @@ fn main(ui: &mut Ui, mut a: Rect) {
     let focus = st.timer.as_ref().is_some_and(|t| t.focus);
     let awake = st.keep_awake.is_some();
     let nl = st.night_light;
-    let tiles: [(char, &str, Option<bool>, Act); 8] = [
-        (g::BELL, tr("Quiet"), Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
-        (g::FOCUS, tr("Focus"), Some(focus), if focus { Act::TimerStop } else { Act::Focus }),
-        (g::BRUSH, if c.dark { tr("Dark") } else { tr("Light") }, Some(c.dark), {
-            let dark = c.dark;
-            Act::Set(Rc::new(move |c| c.look.theme = if dark { soul_core::config::Theme::Light } else { soul_core::config::Theme::Dark }))
-        }),
-        (if st.sound.mic_muted { g::MIC_OFF } else { g::MIC }, tr("Mic mute"), Some(st.sound.mic_muted), Act::MicMute),
-        (g::COFFEE, tr("Keep awake"), Some(awake), Act::KeepAwake(if awake { None } else { Some(60) })),
-        (g::NIGHT, tr("Night light"), nl, Act::ToggleNightLight),
-        (g::MONITOR, tr("Display"), None, Act::Open(What::Quick(Quick::Display))),
-        (g::PICKER, tr("Colour picker"), None, Act::ColorPicker),
-    ];
-    let mut it = tiles.into_iter();
+    let dark = c.dark;
+    let ambient_on = st.ambient != soul_platform::ambient::Soundscape::Off;
+    let tile_spec = |key: &str| -> (char, &'static str, Option<bool>, Act) {
+        match key {
+            "quiet" => (g::BELL, tr("Quiet"), Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
+            "focus" => (g::FOCUS, tr("Focus"), Some(focus), if focus { Act::TimerStop } else { Act::Focus }),
+            "theme" => (g::BRUSH, if dark { tr("Dark") } else { tr("Light") }, Some(dark), Act::Set(Rc::new(move |c| c.look.theme = if dark { soul_core::config::Theme::Light } else { soul_core::config::Theme::Dark }))),
+            "mic" => (if st.sound.mic_muted { g::MIC_OFF } else { g::MIC }, tr("Mic mute"), Some(st.sound.mic_muted), Act::MicMute),
+            "caffeine" => (g::COFFEE, tr("Keep awake"), Some(awake), Act::KeepAwake(if awake { None } else { Some(60) })),
+            "night" => (g::NIGHT, tr("Night light"), nl, Act::ToggleNightLight),
+            "display" => (g::MONITOR, tr("Display"), None, Act::Open(What::Quick(Quick::Display))),
+            "picker" => (g::PICKER, tr("Colour picker"), None, Act::ColorPicker),
+            "shot" => (g::PICTURE, tr("Screenshot"), None, Act::Url("ms-screenclip:".into())),
+            "cast" => (g::CAST, tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
+            "board" => (g::BOARD, tr("Widgets"), None, Act::Open(What::Board)),
+            "soundscape" => (g::HEADPHONES, tr("Soundscape"), Some(ambient_on), Act::Soundscape(if ambient_on { soul_platform::ambient::Soundscape::Off } else { soul_platform::ambient::Soundscape::Rain })),
+            _ => (g::MONITOR, tr("Display"), None, Act::Open(What::Quick(Quick::Display))),
+        }
+    };
+    let default_tiles = ["quiet", "focus", "theme", "mic", "caffeine", "night", "display", "picker"];
+    let keys: Vec<&str> = if st.cfg.quick.tiles.len() >= 8 {
+        st.cfg.quick.tiles.iter().take(8).map(String::as_str).collect()
+    } else {
+        default_tiles.to_vec()
+    };
+    let mut it = keys.into_iter().map(tile_spec);
     for _ in 0..2 {
         for r in a.cut_top(66.0).columns(4, 8.0) {
             if let Some((gl, l, on, act)) = it.next() {
@@ -198,6 +210,16 @@ fn main(ui: &mut Ui, mut a: Rect) {
         }
         a.cut_top(8.0);
     }
+    // Action profiles strip (Default / Work / Gaming / Chill).
+    use soul_core::config::Profile;
+    let profs = [
+        (tr("Default").to_string(), st.cfg.quick.profile == Profile::Default, Act::SetProfile(Profile::Default)),
+        (tr("Work").to_string(), st.cfg.quick.profile == Profile::Work, Act::SetProfile(Profile::Work)),
+        (tr("Gaming").to_string(), st.cfg.quick.profile == Profile::Gaming, Act::SetProfile(Profile::Gaming)),
+        (tr("Chill").to_string(), st.cfg.quick.profile == Profile::Chill, Act::SetProfile(Profile::Chill)),
+    ];
+    ui.segments(a.cut_top(34.0), &profs);
+    a.cut_top(10.0);
     a.cut_top(4.0);
     let icons = tray(st);
     if !icons.is_empty() {

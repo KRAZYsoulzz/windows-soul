@@ -145,6 +145,34 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             }
         }
     }
+    let lower = q.to_ascii_lowercase();
+    // `note <text>` — save a persistent sticky note to vault.json.
+    if let Some(rest) = lower.strip_prefix("note ") {
+        let item = q[q.len() - rest.len()..].trim();
+        if !item.is_empty() {
+            v.push(hit(&format!("{}: {item}", tr("Save note")), tr("Persistent scratchpad"), IconRef::Glyph(g::NOTE), tr("Command"), Act::NoteAdd(item.into()), 982));
+        }
+    }
+    // `save layout <name>` / `layout <name>` — Window Workspace Layouts.
+    if let Some(rest) = lower.strip_prefix("save layout") {
+        let name = q[q.len() - rest.len()..].trim();
+        let label = if name.is_empty() { tr("Save window layout").to_string() } else { format!("{}: {name}", tr("Save window layout")) };
+        v.push(hit(&label, tr("Capture open window positions"), IconRef::Glyph(g::PIN), tr("Command"), Act::WorkspaceSave(name.into()), 981));
+    } else if let Some(rest) = lower.strip_prefix("layout ") {
+        let needle = rest.trim();
+        for (idx, ws) in st.vault.workspaces.iter().enumerate() {
+            if needle.is_empty() || ws.name.to_ascii_lowercase().contains(needle) {
+                v.push(hit(&format!("{}: {}", tr("Restore layout"), ws.name), &format!("{} {}", ws.windows.len(), tr("windows")), IconRef::Glyph(g::WINDOW), tr("Command"), Act::WorkspaceRestore(idx), 980));
+            }
+        }
+    }
+    // `habit <name>` — add a daily habit streak tracker.
+    if let Some(rest) = lower.strip_prefix("habit ") {
+        let name = q[q.len() - rest.len()..].trim();
+        if !name.is_empty() {
+            v.push(hit(&format!("{}: {name}", tr("Add habit")), tr("Daily habits"), IconRef::Glyph(g::CHECK), tr("Command"), Act::HabitAdd(name.into()), 978));
+        }
+    }
     // Quick snap commands for the previous foreground window: `snap left/right/max/center`.
     if words.len() == 2 && words[0].eq_ignore_ascii_case("snap") && st.active != 0 {
         use soul_core::layout::SnapZone;
@@ -183,19 +211,30 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known + freq));
         }
     }
-    let commands: [(&'static str, char, Act); 23] = [
+    let commands: [(&'static str, char, Act); 34] = [
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
+        ("Diagnostics", g::SPEED, Act::Open(What::Settings(Page::Diagnostics))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
         ("Restart", g::RESTART, Act::Session(Session::Restart)),
         ("Shut down", g::POWER, Act::Session(Session::ShutDown)),
         ("Sign out", g::SIGN_OUT, Act::Session(Session::SignOut)),
         ("Focus", g::FOCUS, Act::Focus),
+        ("Stopwatch", g::TIMER, Act::StopwatchToggle),
         ("Quick settings", g::SETTINGS, Act::Open(What::Quick(Quick::Main))),
         ("Display & HDR", g::MONITOR, Act::Open(What::Quick(Quick::Display))),
         ("Night light", g::NIGHT, Act::ToggleNightLight),
         ("Keep awake", g::COFFEE, Act::KeepAwake(if st.keep_awake.is_some() { None } else { Some(60) })),
         ("Empty Recycle Bin", g::DELETE, Act::EmptyRecycleBin),
+        ("Flush DNS", g::RESTART, Act::FlushDns),
+        ("Save window layout", g::PIN, Act::WorkspaceSave(String::new())),
+        ("Rain", g::HEADPHONES, Act::Soundscape(soul_platform::ambient::Soundscape::Rain)),
+        ("Brown noise", g::HEADPHONES, Act::Soundscape(soul_platform::ambient::Soundscape::Brown)),
+        ("Pink noise", g::HEADPHONES, Act::Soundscape(soul_platform::ambient::Soundscape::Pink)),
+        ("Fireplace", g::HEADPHONES, Act::Soundscape(soul_platform::ambient::Soundscape::Fireplace)),
+        ("Profile: Work", g::BOLT, Act::SetProfile(soul_core::config::Profile::Work)),
+        ("Profile: Gaming", g::BOLT, Act::SetProfile(soul_core::config::Profile::Gaming)),
+        ("Profile: Chill", g::BOLT, Act::SetProfile(soul_core::config::Profile::Chill)),
         ("Widgets", g::BOARD, Act::Open(What::Board)),
         ("New desktop", g::APPS, Act::DesktopNew),
         ("Screenshot", g::PICTURE, Act::Url("ms-screenclip:".into())),

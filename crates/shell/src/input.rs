@@ -533,6 +533,11 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::MicVolume(v));
                 self.dirty |= topic::SOUND | topic::PRIVACY;
             }
+            Slide::AmbientVolume => {
+                self.st.ambient_vol = v;
+                soul_platform::ambient::set_volume(v);
+                self.dirty |= topic::SOUND | topic::VIEW;
+            }
             Slide::App(exe) => {
                 for x in self.st.sound.sessions.iter_mut().filter(|x| x.exe == *exe) {
                     x.volume = v;

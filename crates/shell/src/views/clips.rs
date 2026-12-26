@@ -242,7 +242,11 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
     let mut row = a.cut_bottom(36.0);
     let mut more = vec![(g::COPY, tr("Only copy"), Act::StashCopy(i.id))];
     match &i.kind {
-        StashKind::Image(p) => more.extend([(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), (g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))]),
+        StashKind::Image(p) => more.extend([
+            (g::TEXT, tr("Copy text (OCR)"), Act::OcrImage(p.clone())),
+            (g::EDIT, tr("Draw on it"), Act::Edit(p.clone())),
+            (g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone())),
+        ]),
         StashKind::Files(f) => more.extend(f.first().map(|f| (g::FOLDER, tr("Show in folder"), Act::Reveal(f.clone())))),
         StashKind::Text(_) => more.extend(i.link().map(|l| (g::GLOBE, tr("Open link"), Act::Url(l.into())))),
         StashKind::Code { .. } => {}
@@ -257,6 +261,27 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
     a.cut_bottom(10.0);
 
     let mut facts = vec![ago(st, i.at), about(i)];
+    if let StashKind::Text(t) = &i.kind {
+        if i.color().is_none() && i.link().is_none() {
+            let (words, chars, lines) = soul_core::stash::text_stats(t);
+            facts.push(format!("{words}w · {chars}c · {lines}L"));
+            // Smart contextual clipboard transform pills right above the footer.
+            let mut pills = a.cut_bottom(28.0);
+            a.cut_bottom(6.0);
+            for trf in soul_core::stash::suggested_transforms(t).into_iter().take(4) {
+                let lbl = tr(trf.label());
+                let w = ui.p.measure(lbl, 10.5, 600) + 14.0;
+                if pills.w < w {
+                    break;
+                }
+                let pr = pills.cut_left(w).center(w, 24.0);
+                ui.p.fill(pr, 8.0, c.track);
+                ui.center(lbl, pr, 10.5, 600, c.dim);
+                ui.spot(pr, lbl, 8.0, Act::StashTransform(i.id, trf));
+                pills.cut_left(5.0);
+            }
+        }
+    }
     if let Some(p) = i.picture.filter(|p| p.bytes > 0) {
         facts.push(bytes(p.bytes));
     }
@@ -400,9 +425,10 @@ pub fn shot(ui: &mut Ui) {
         (g::FOLDER, tr("Show in folder"), Act::Reveal(p.into())),
         (g::LINK, tr("Copy the path"), Act::Copy(p.into())),
         (g::COPY, tr("Copy image"), Act::CopyImage(p.into())),
+        (g::TEXT, tr("Copy text (OCR)"), Act::OcrImage(p.into())),
         (g::EDIT, tr("Draw on it"), Act::Edit(p.into())),
     ] {
-        ui.icon_button(foot.cut_right(34.0).center(32.0, 32.0), glyph, label, act).tip = Some(label.into());
+        ui.icon_button(foot.cut_right(32.0).center(30.0, 30.0), glyph, label, act).tip = Some(label.into());
     }
     foot.cut_left(8.0);
     foot.cut_right(4.0);

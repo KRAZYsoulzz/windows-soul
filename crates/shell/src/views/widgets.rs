@@ -30,7 +30,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Gpu => (360.0, PAD * 2.0 + 34.0 + 88.0 + 78.0 + 34.0 + 4.0 * 38.0),
-            Island::Network => (356.0, PAD * 2.0 + 30.0 + 150.0 + 66.0 + 42.0),
+            Island::Network => (368.0, PAD * 2.0 + 30.0 + 150.0 + 70.0 + 52.0 + 40.0),
             Island::Disk => {
                 let rem = if st.removable.is_empty() { 0.0 } else { 26.0 + st.removable.len() as f32 * 44.0 + 6.0 };
                 (344.0, (PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + rem + 64.0 + 44.0).min(max))
@@ -157,13 +157,36 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.text(&speed(v), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
             }
             a.cut_top(8.0);
-            let mut info = a.cut_top(30.0);
+            // Live gateway/1.1.1.1 latency sparkline (only polled while open).
+            let ping_card = a.cut_top(44.0);
+            ui.card(ping_card);
+            let mut pq = ping_card.inset(12.0, 8.0);
+            let cur_ms = st.pings.back().copied();
+            let ms_txt = cur_ms.map_or_else(|| "— ms".into(), |m| format!("{m} ms"));
+            ui.text(tr("Latency"), pq.cut_left(64.0), 11.5, 600, c.dim);
+            let ms_col = match cur_ms {
+                Some(m) if m < 45 => c.good,
+                Some(m) if m < 110 => c.warn,
+                Some(_) => c.bad,
+                None => c.faint,
+            };
+            ui.right(&ms_txt, pq.cut_right(58.0), 12.0, 600, ms_col);
+            if !st.pings.is_empty() {
+                let peak = st.pings.iter().copied().max().unwrap_or(50).max(50) as f32;
+                let mut h: Vec<f32> = st.pings.iter().map(|&m| m as f32 / peak).collect();
+                while h.len() < 20 {
+                    h.insert(0, 0.0);
+                }
+                ui.p.chart(pq.inset(6.0, 2.0), &h[h.len() - 20..], 1.6, ms_col, true);
+            }
+            a.cut_top(8.0);
+            let mut info = a.cut_top(32.0);
+            let fw = ui.p.measure(tr("Flush DNS"), 12.0, 600) + 22.0;
+            ui.button(info.cut_right(fw).center(fw, 28.0), None, tr("Flush DNS"), Kind::Normal, Act::FlushDns);
+            info.cut_right(8.0);
             let ip = if st.net.local_ip.is_empty() { "—" } else { &st.net.local_ip };
             let link = if st.net.link_mbps >= 1000 { format!("{:.1} Gbps", st.net.link_mbps as f64 / 1000.0) } else if st.net.link_mbps > 0 { format!("{} Mbps", st.net.link_mbps) } else { String::new() };
-            if !link.is_empty() {
-                ui.right(&link, info.cut_right(86.0), 11.5, 600, c.dim);
-            }
-            let ip_txt = format!("IP: {ip}");
+            let ip_txt = if link.is_empty() { format!("IP: {ip}") } else { format!("IP: {ip} · {link}") };
             ui.text(&ip_txt, info, 11.5, 400, c.faint);
             if !st.net.local_ip.is_empty() {
                 ui.spot(info, tr("Copy IP"), 8.0, Act::Copy(st.net.local_ip.clone()));

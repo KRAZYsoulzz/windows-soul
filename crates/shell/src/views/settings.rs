@@ -29,6 +29,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Ai => (g::BOLT, tr("AI limits")),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
+        Page::Diagnostics => (g::SPEED, tr("Diagnostics")),
         Page::About => (g::INFO, tr("About")),
     }
 }
@@ -273,6 +274,41 @@ fn rows(l: &mut List, p: Page) {
                 let on = cfg.bar.order.contains(&i);
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
             }
+            l.section(tr("Quick settings tiles"));
+            l.note(tr("Choose up to 8 tiles shown inside Quick Settings."));
+            let tile_names: [(&str, &str); 12] = [
+                ("quiet", tr("Quiet")),
+                ("focus", tr("Focus")),
+                ("theme", tr("Dark")),
+                ("mic", tr("Mic mute")),
+                ("caffeine", tr("Keep awake")),
+                ("night", tr("Night light")),
+                ("display", tr("Display")),
+                ("picker", tr("Colour picker")),
+                ("shot", tr("Screenshot")),
+                ("cast", tr("Cast")),
+                ("board", tr("Widgets")),
+                ("soundscape", tr("Soundscape")),
+            ];
+            for (key, name) in tile_names {
+                let on = cfg.quick.tiles.iter().any(|k| k == key);
+                let k = key.to_string();
+                l.switch(
+                    name,
+                    "",
+                    on,
+                    Act::Set(Rc::new(move |c| {
+                        if let Some(p) = c.quick.tiles.iter().position(|x| x == &k) {
+                            c.quick.tiles.remove(p);
+                        } else {
+                            c.quick.tiles.push(k.clone());
+                            if c.quick.tiles.len() > 8 {
+                                c.quick.tiles.remove(0);
+                            }
+                        }
+                    })),
+                );
+            }
             l.section(tr("Apps"));
             l.toggle("Open pills on hover", "Rest on any island or pill to peek, move away to fold back", cfg.bar.hover_open, |c| c.bar.hover_open ^= true);
             l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
@@ -327,6 +363,8 @@ fn rows(l: &mut List, p: Page) {
                 picks!(cfg.alerts.agents, alerts.agents; tr("Off") => Agents::Off, tr("When needed") => Agents::Needed, tr("Also when done") => Agents::All),
             );
             l.toggle("Antigravity", tr("Watch local Antigravity brain transcripts"), cfg.alerts.antigravity, |c| c.alerts.antigravity ^= true);
+            l.section(tr("Auto-quiet apps"));
+            l.field(tr("Silence toasts while focused"), tr("Comma-separated executable names (e.g. zoom, ms-teams, obs64)"), Field::AutoQuiet, "zoom, ms-teams, obs64");
             l.section(tr("From other programs"));
             for id in &cfg.alerts.muted {
                 let k = id.clone();
@@ -488,6 +526,40 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("What goes online"));
             l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(soul_platform::util::data_dir().to_string_lossy().into_owned()));
+        }
+        Page::Diagnostics => {
+            l.section(tr("Runtime health"));
+            let ram = if st.own_ram > 0 { bytes(st.own_ram) } else { "—".into() };
+            if let Some(q) = l.row(tr("Working set memory"), tr("Native Rust + DirectComposition footprint"), 110.0) {
+                l.ui.right(&ram, q.cut_right(110.0), 15.0, 600, l.ui.c.accent);
+            }
+            l.note(&format!(
+                "{}: {ram} · {}: {} · {}: {} · {}: {}",
+                tr("Memory"),
+                tr("Cached icons"),
+                st.icons.borrow().len(),
+                tr("Screens"),
+                st.surface_count.max(1),
+                tr("Active timers"),
+                st.timer_count
+            ));
+            l.section(tr("Displays"));
+            if st.displays.is_empty() {
+                for m in soul_platform::util::monitors() {
+                    let sub = format!("{}×{} @ {}% DPI", m.w, m.h, (m.scale * 100.0).round() as u32);
+                    l.row(if m.primary { tr("Primary monitor") } else { tr("Monitor") }, &sub, 0.0);
+                }
+            } else {
+                for d in &st.displays {
+                    let hdr = if d.hdr_enabled { " · HDR" } else { "" };
+                    let sub = format!("{}×{} @ {} Hz{hdr}", d.width, d.height, d.hz);
+                    l.row(&d.name, &sub, 0.0);
+                }
+            }
+            l.section(tr("Configuration & backup"));
+            l.note(tr("Editing config.toml directly hot-reloads appearance, bar layout and hotkeys automatically."));
+            l.button(tr("Export settings backup"), tr("Save a timestamped copy of config.toml"), tr("Export"), Act::ExportBackup);
+            l.button(tr("Data folder"), tr("Config, logs, vault and clipboard cache"), tr("Open folder"), Act::Url(soul_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
             l.section(soul_core::APP);

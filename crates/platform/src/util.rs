@@ -352,6 +352,38 @@ pub fn give_back() {
     }
 }
 
+/// Watch a single file's parent directory using OS kernel change notifications (zero idle CPU).
+/// Invokes `post(())` only when the target file's modified timestamp changes.
+pub fn watch_file(path: PathBuf, post: crate::Post<()>) {
+    use windows::Win32::Storage::FileSystem::{FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_LAST_WRITE};
+    let Some(dir) = path.parent().map(PathBuf::from) else { return };
+    thread("config-watch", move || {
+        let mut last = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let wide = HSTRING::from(dir.as_os_str());
+        let Ok(h) = (unsafe { FindFirstChangeNotificationW(&wide, false, FILE_NOTIFY_CHANGE_LAST_WRITE) }) else {
+            return;
+        };
+        if h.is_invalid() {
+            return;
+        }
+        loop {
+            if unsafe { WaitForSingleObject(h, INFINITE) } != WAIT_OBJECT_0 {
+                break;
+            }
+            // Brief settle debounce for editors that write in two steps.
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            let now = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            if now != last && now.is_some() {
+                last = now;
+                post(());
+            }
+            if unsafe { FindNextChangeNotification(h) }.is_err() {
+                break;
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

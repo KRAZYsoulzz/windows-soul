@@ -382,4 +382,160 @@ mod tests {
         assert_eq!((s.items[0].picture, s.items[0].pinned), (None, true));
         assert!(!serde_json::to_string(&s).unwrap().contains("picture"));
     }
+    #[test]
+    fn transforms_and_stats() {
+        assert_eq!(text_stats("hello world\nsecond line"), (4, 23, 2));
+        assert_eq!(transform("  hello   world \n ", Transform::Plain).as_deref(), Some("hello world"));
+        assert_eq!(transform("hello world", Transform::Upper).as_deref(), Some("HELLO WORLD"));
+        assert_eq!(transform("HELLO WORLD", Transform::Lower).as_deref(), Some("hello world"));
+        assert_eq!(transform("hello world from soul", Transform::Title).as_deref(), Some("Hello World From Soul"));
+        let pretty = transform(r#"{"a":1,"b":[2,3]}"#, Transform::PrettyJson).unwrap();
+        assert!(pretty.contains('\n') && pretty.contains("\"a\": 1"));
+        assert_eq!(transform("hello%20world%21", Transform::UrlDecode).as_deref(), Some("hello world!"));
+        assert_eq!(transform("V2luZG93cyBTb3Vs", Transform::Base64Decode).as_deref(), Some("Windows Soul"));
+        assert!(suggested_transforms(r#"{"ok":true}"#).contains(&Transform::PrettyJson));
+        assert!(suggested_transforms("https://a.com/?q=hello%20world").contains(&Transform::UrlDecode));
+        assert!(suggested_transforms("V2luZG93cyBTb3Vs").contains(&Transform::Base64Decode));
+    }
+}
+
+/// Smart clipboard text transformations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transform {
+    Plain,
+    PrettyJson,
+    UrlDecode,
+    Base64Decode,
+    Upper,
+    Lower,
+    Title,
+}
+
+impl Transform {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Plain => "Plain text",
+            Self::PrettyJson => "Format JSON",
+            Self::UrlDecode => "URL decode",
+            Self::Base64Decode => "Base64 decode",
+            Self::Upper => "UPPERCASE",
+            Self::Lower => "lowercase",
+            Self::Title => "Title Case",
+        }
+    }
+}
+
+/// `(words, chars, lines)` for clipboard inspection.
+pub fn text_stats(s: &str) -> (usize, usize, usize) {
+    let words = s.split_whitespace().count();
+    let chars = s.chars().count();
+    let lines = if s.is_empty() { 0 } else { s.lines().count().max(1) };
+    (words, chars, lines)
+}
+
+/// Contextually relevant transformations for a clipboard text item.
+pub fn suggested_transforms(s: &str) -> Vec<Transform> {
+    let t = s.trim();
+    let mut out = vec![];
+    if (t.starts_with('{') && t.ends_with('}') || t.starts_with('[') && t.ends_with(']')) && serde_json::from_str::<serde_json::Value>(t).is_ok() {
+        out.push(Transform::PrettyJson);
+    }
+    if t.contains('%') && decode_percent(t).is_some_and(|d| d != t) {
+        out.push(Transform::UrlDecode);
+    }
+    if t.len() >= 8 && t.len().is_multiple_of(4) && decode_base64(t).is_some() {
+        out.push(Transform::Base64Decode);
+    }
+    out.push(Transform::Plain);
+    out.push(Transform::Title);
+    out.push(Transform::Upper);
+    out.push(Transform::Lower);
+    out
+}
+
+pub fn transform(s: &str, kind: Transform) -> Option<String> {
+    let t = s.trim();
+    match kind {
+        Transform::Plain => Some(t.split_whitespace().collect::<Vec<_>>().join(" ")),
+        Transform::PrettyJson => {
+            let v: serde_json::Value = serde_json::from_str(t).ok()?;
+            serde_json::to_string_pretty(&v).ok()
+        }
+        Transform::UrlDecode => decode_percent(t),
+        Transform::Base64Decode => decode_base64(t),
+        Transform::Upper => Some(s.to_uppercase()),
+        Transform::Lower => Some(s.to_lowercase()),
+        Transform::Title => {
+            let mut out = String::with_capacity(s.len());
+            let mut start = true;
+            for ch in s.chars() {
+                if ch.is_whitespace() || matches!(ch, '-' | '_' | '/' | '.') {
+                    out.push(ch);
+                    start = true;
+                } else if start {
+                    out.extend(ch.to_uppercase());
+                    start = false;
+                } else {
+                    out.extend(ch.to_lowercase());
+                }
+            }
+            Some(out)
+        }
+    }
+}
+
+fn decode_percent(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    let hex = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    };
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(hi), Some(lo)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+fn decode_base64(s: &str) -> Option<String> {
+    let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if clean.len() < 4 || !clean.len().is_multiple_of(4) {
+        return None;
+    }
+    let val = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' | b'-' => Some(62),
+        b'/' | b'_' => Some(63),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+    for chunk in clean.as_chunks::<4>().0 {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    let text = String::from_utf8(out).ok()?;
+    // Only consider valid human-readable text so random tokens don't false-positive.
+    (!text.is_empty() && text.chars().all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))).then_some(text)
 }

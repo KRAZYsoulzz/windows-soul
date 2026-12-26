@@ -279,3 +279,14 @@ pub fn disks() -> Vec<Disk> {
         })
         .collect()
 }
+
+/// Current process working-set memory in bytes (for Diagnostics & Health Inspector).
+pub fn own_memory_bytes() -> u64 {
+    let mut c = PROCESS_MEMORY_COUNTERS::default();
+    unsafe {
+        if GetProcessMemoryInfo(GetCurrentProcess(), &mut c, size_of::<PROCESS_MEMORY_COUNTERS>() as u32).is_ok() {
+            return c.WorkingSetSize as u64;
+        }
+    }
+    0
+}

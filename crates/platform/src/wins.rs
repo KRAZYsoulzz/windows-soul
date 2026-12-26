@@ -358,6 +358,38 @@ pub fn move_monitor(h: isize, dir: i32) -> bool {
     let cy = next.y + next.h / 2;
     landing(h, cx, cy).is_some_and(|l| move_to(h, &l))
 }
+/// Current screen rect `(x, y, w, h, maximized)` of a window, for saving Workspace Layouts.
+pub fn window_rect(h: isize) -> Option<(i32, i32, i32, i32, bool)> {
+    if h == 0 {
+        return None;
+    }
+    unsafe {
+        let w = hwnd(h);
+        if IsIconic(w).as_bool() {
+            return None;
+        }
+        let mut r = RECT::default();
+        GetWindowRect(w, &mut r).ok()?;
+        let max = IsZoomed(w).as_bool();
+        Some((r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1), max))
+    }
+}
+/// Restore a window to a saved workspace position and maximized state.
+pub fn apply_rect(h: isize, x: i32, y: i32, width: i32, height: i32, maximized: bool) -> bool {
+    if h == 0 {
+        return false;
+    }
+    unsafe {
+        let w = hwnd(h);
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        if GetWindowPlacement(w, &mut p).is_err() {
+            return false;
+        }
+        p.rcNormalPosition = RECT { left: x, top: y, right: x + width.max(200), bottom: y + height.max(120) };
+        p.showCmd = if maximized { SW_SHOWMAXIMIZED.0 as u32 } else { SW_SHOWNORMAL.0 as u32 };
+        SetWindowPlacement(w, &p).is_ok()
+    }
+}
 pub fn minimize(h: isize) {
     unsafe {
         // A program that runs as administrator does not take this from us, but it does take the command of its own menu.

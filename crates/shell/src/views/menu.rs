@@ -129,6 +129,8 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             i(g::WIFI[4], tr("Network connections"), Act::Url("ms-settings:network".into())),
             i(g::APPS, tr("Installed apps"), Act::Url("ms-settings:appsfeatures".into())),
             i(g::BOLT, tr("Power options"), Act::Open(What::Quick(Quick::Power))),
+            i(g::RESTART, tr("Flush DNS"), Act::FlushDns),
+            i(g::PIN, tr("Save window layout"), Act::WorkspaceSave(String::new())),
             None,
             i(g::BOARD, tr("Widgets"), Act::Open(What::Board)),
             i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
@@ -164,9 +166,22 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
                         v.push(i(g::FOLDER, tr("Show in folder"), Act::Reveal(f.clone())));
                     }
                 }
-                StashKind::Text(_) if x.link().is_some() => v.extend(x.link().map(|l| i(g::GLOBE, tr("Open link"), Act::Url(l.into())))),
+                StashKind::Text(t) => {
+                    if let Some(l) = x.link() {
+                        v.push(i(g::GLOBE, tr("Open link"), Act::Url(l.into())));
+                    }
+                    for trf in soul_core::stash::suggested_transforms(t).into_iter().take(4) {
+                        v.push(i(g::TEXT, tr(trf.label()), Act::StashTransform(*id, trf)));
+                    }
+                }
                 StashKind::Image(p) => {
-                    v.extend([i(g::WINDOW, tr("Open"), Act::Url(p.clone())), i(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))])
+                    v.extend([
+                        i(g::TEXT, tr("Copy text (OCR)"), Act::OcrImage(p.clone())),
+                        i(g::COPY, tr("Copy image"), Act::CopyImage(p.clone())),
+                        i(g::WINDOW, tr("Open"), Act::Url(p.clone())),
+                        i(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())),
+                        i(g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone())),
+                    ])
                 }
                 _ => {}
             }

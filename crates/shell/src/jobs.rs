@@ -79,6 +79,12 @@ pub enum Msg {
     Desktops(os::desktops::DesktopState),
     Ejected(char, bool),
     BinEmptied(bool),
+    OcrDone(Result<String, String>),
+    Ping(Option<u32>),
+    DnsFlushed(bool),
+    DevPorts(Vec<os::dev::DevPort>),
+    Repos(Vec<os::dev::RepoStatus>),
+    ConfigReloaded,
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -807,5 +813,42 @@ pub fn empty_bin(link: &Link, hwnd: isize) {
         let ok = os::storage::empty_recycle_bin(hwnd);
         link.send(Msg::BinEmptied(ok));
         link.send(Msg::Storage(os::storage::recycle_bin(), os::storage::removable_drives()));
+    });
+}
+
+pub fn ocr(link: &Link, path: String) {
+    let link = link.clone();
+    thread("ocr", move || {
+        let res = os::ocr::recognize_file(std::path::Path::new(&path));
+        link.send(Msg::OcrDone(res));
+    });
+}
+
+pub fn ping(link: &Link) {
+    let link = link.clone();
+    thread("ping", move || {
+        link.send(Msg::Ping(os::net::ping_ms()));
+    });
+}
+
+pub fn flush_dns(link: &Link) {
+    let link = link.clone();
+    thread("flush-dns", move || {
+        link.send(Msg::DnsFlushed(os::net::flush_dns()));
+    });
+}
+
+pub fn dev_ports(link: &Link) {
+    let link = link.clone();
+    thread("dev-ports", move || {
+        link.send(Msg::DevPorts(os::dev::dev_ports()));
+    });
+}
+
+pub fn repos(link: &Link, paths: Vec<String>) {
+    let link = link.clone();
+    thread("git-repos", move || {
+        let out: Vec<_> = paths.iter().filter_map(|p| os::dev::repo_status(p)).collect();
+        link.send(Msg::Repos(out));
     });
 }

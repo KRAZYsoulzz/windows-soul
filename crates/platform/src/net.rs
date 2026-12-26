@@ -122,6 +122,17 @@ pub fn ping_ms() -> Option<u32> {
     Some(t0.elapsed().as_millis().max(1) as u32)
 }
 
+/// Flush the Windows DNS resolver cache natively via `dnsapi.dll` (zero console window).
+pub fn flush_dns() -> bool {
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    unsafe {
+        let Ok(dll) = LoadLibraryExW(w!("dnsapi.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else { return false };
+        let Some(p) = GetProcAddress(dll, s!("DnsFlushResolverCache")) else { return false };
+        let f: unsafe extern "system" fn() -> BOOL = std::mem::transmute(p);
+        f().as_bool()
+    }
+}
+
 /// Toggle paired Bluetooth device services (Audio Sink / Hands-Free) via BluetoothApis.dll, falling back to WinRT device wake or Bluetooth settings.
 fn toggle_bluetooth_device(id: &str, name: &str, connect: bool) {
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};

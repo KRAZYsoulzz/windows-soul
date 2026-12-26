@@ -84,6 +84,8 @@ pub enum Tick {
     TrayClick,
     /// Timed Keep-Awake ("Caffeine") session expires.
     Awake,
+    /// Periodic latency probe (only while Network panel or Board is open).
+    Ping,
 }
 
 /// After this many failures the taskbar comes back while we keep trying.
@@ -214,6 +216,8 @@ pub struct App {
     memory: Memory,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
+    /// Timestamp of our own last `config.toml` write so hot-reload ignores self-saves.
+    last_config_save: Instant,
     quit: bool,
 }
 
@@ -307,6 +311,7 @@ impl App {
             apps_again: vec![],
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
+            last_config_save: Instant::now(),
             quit: false,
         };
         a.tidy();
@@ -318,6 +323,7 @@ impl App {
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
+        util::watch_file(file("config.toml"), a.link.post(|()| Msg::ConfigReloaded));
         a.refresh_apps();
         a.wallpaper();
         a.power();
@@ -477,15 +483,22 @@ impl App {
         } else if !stats {
             self.cancel(Tick::Stats);
         }
-        // The second hand: a running timer, or a song that is being looked at.
+        // The second hand: a running timer, a live stopwatch, or a song that is being looked at.
         let home = self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Home | What::Board));
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
+        let sw_running = self.st.stopwatch.started.is_some();
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
-        } else if home && playing {
+        } else if home && (playing || sw_running) {
             self.after(Tick::Second, 1000);
+        }
+        let want_ping = self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Widget(Island::Network) | What::Board));
+        if want_ping && !self.waiting(Tick::Ping) {
+            self.after(Tick::Ping, if self.st.pings.is_empty() { 150 } else { 2500 });
+        } else if !want_ping {
+            self.cancel(Tick::Ping);
         }
         // When does what the pill shows run out?
         let now = Instant::now();
@@ -687,6 +700,9 @@ impl App {
                     self.say(tr("Keep awake ended"), "");
                     self.dirty |= topic::POWER | topic::VIEW;
                 }
+            }
+            Tick::Ping => {
+                jobs::ping(&self.link);
             }
         }
     }
@@ -1143,6 +1159,52 @@ impl App {
             Msg::BinEmptied(ok) => {
                 if ok {
                     self.say(tr("Recycle Bin emptied"), "");
+                }
+            }
+            Msg::OcrDone(res) => match res {
+                Ok(text) if !text.trim().is_empty() => {
+                    if self.copy(&text) {
+                        self.keep(StashKind::Text(text.clone()));
+                        let preview: String = text.lines().next().unwrap_or("").chars().take(64).collect();
+                        self.say(tr("Copied text from image"), &preview);
+                    }
+                }
+                Ok(_) => self.say(tr("No text found in image"), ""),
+                Err(e) => self.say(tr("OCR failed"), &e),
+            },
+            Msg::Ping(ms) => {
+                if let Some(v) = ms {
+                    if st.pings.len() >= 30 {
+                        st.pings.pop_front();
+                    }
+                    st.pings.push_back(v);
+                    self.dirty |= topic::NET | topic::VIEW;
+                }
+            }
+            Msg::DnsFlushed(ok) => {
+                self.say(if ok { tr("DNS cache flushed") } else { tr("That did not work") }, "");
+            }
+            Msg::DevPorts(list) => {
+                st.dev_ports = list;
+                self.dirty |= topic::VIEW;
+            }
+            Msg::Repos(list) => {
+                st.repos = list;
+                self.dirty |= topic::VIEW;
+            }
+            Msg::ConfigReloaded => {
+                if self.last_config_save.elapsed() < Duration::from_millis(900) {
+                    return;
+                }
+                let loaded = Config::load(&file("config.toml"));
+                if loaded != self.st.cfg {
+                    self.st.cfg = loaded;
+                    self.st.cfg.repair();
+                    self.gfx.shared.set_family(&self.st.cfg.look.font);
+                    self.look();
+                    self.take_over();
+                    self.restyle();
+                    self.say(tr("Settings reloaded"), "config.toml");
                 }
             }
         }
@@ -1644,10 +1706,15 @@ impl App {
                 jobs::displays(&self.link);
                 jobs::storage(&self.link);
                 jobs::desktops(&self.link);
+                jobs::dev_ports(&self.link);
+                if !self.st.vault.repos.is_empty() {
+                    jobs::repos(&self.link, self.st.vault.repos.clone());
+                }
                 if self.st.board_gallery {
                     self.set_field(Some(Field::BoardSearch));
                 }
                 self.later(Tick::Stats, 0);
+                self.after(Tick::Ping, 100);
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
@@ -1673,15 +1740,17 @@ impl App {
             What::Agents => {
                 self.after(Tick::Agents, 0);
             }
-            What::Settings(_) => {
+            What::Settings(page) => {
                 let c = &self.st.cfg;
                 let hs = jobs::load_hearth_sync();
+                let aq = c.alerts.auto_quiet.join(", ");
                 for (f, t) in [
                     (Field::Name, &c.general.name),
                     (Field::Font, &c.look.font),
                     (Field::Github, &c.feeds.github),
                     (Field::NflTeam, &c.feeds.nfl_team),
                     (Field::SportsTeams, &c.feeds.sports_teams),
+                    (Field::AutoQuiet, &aq),
                     (Field::HearthUrl, &hs.url),
                     (Field::HearthKey, &hs.key),
                     (Field::HearthHousehold, &hs.household_id),
@@ -1692,6 +1761,11 @@ impl App {
                 self.st.hearth_sync_ready = !hs.url.is_empty() && !hs.key.is_empty() && !hs.household_id.is_empty();
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();
+                if *page == Page::Diagnostics {
+                    self.st.own_ram = os::stats::own_memory_bytes();
+                    self.st.surface_count = self.screens.len();
+                    self.st.timer_count = self.timers.len();
+                }
             }
             _ => {}
         }
@@ -1774,7 +1848,19 @@ impl App {
         self.dirty |= topic::NOTES;
     }
     pub fn quiet(&self) -> bool {
-        self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none())
+        if self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none()) {
+            return true;
+        }
+        // Auto-quiet apps (e.g. Zoom, Teams, OBS) silence non-urgent pill toasts while focused.
+        if !self.st.cfg.alerts.auto_quiet.is_empty() {
+            if let Some(w) = self.st.wins.iter().find(|w| w.hwnd == self.st.active) {
+                let stem = util::file_stem(&w.exe).to_ascii_lowercase();
+                if self.st.cfg.alerts.auto_quiet.iter().any(|a| !a.is_empty() && stem == a.to_ascii_lowercase()) {
+                    return true;
+                }
+            }
+        }
+        false
     }
     /// Let the pill say something.
     pub fn toast(&mut self, n: notify::Note) {
@@ -1980,7 +2066,17 @@ impl App {
             let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
         }
         let len = soul_core::date::exact(t.total);
-        self.say(if t.focus { tr("Focus is over") } else { tr("Time is up") }, &len);
+        if t.focus && !self.st.pomo_break {
+            self.st.pomo_round = (self.st.pomo_round % 4) + 1;
+            self.st.pomo_break = true;
+            let break_mins = if self.st.pomo_round == 4 { 15 } else { 5 };
+            self.say(tr("Focus is over"), &format!("{} {}/4 · {} {break_mins}m", tr("Round"), self.st.pomo_round, tr("Break")));
+        } else if self.st.pomo_break {
+            self.st.pomo_break = false;
+            self.say(tr("Break is over"), tr("Ready for the next round"));
+        } else {
+            self.say(tr("Time is up"), &len);
+        }
         self.dirty |= topic::TIMER;
     }
 
@@ -2081,6 +2177,7 @@ impl App {
         let st = &self.st;
         let mut ok = true;
         if u.config {
+            self.last_config_save = Instant::now();
             ok &= st.cfg.save(&file("config.toml")).is_ok();
         }
         if u.todos {
@@ -2114,6 +2211,8 @@ impl App {
     fn leave(&mut self) {
         self.screen_time();
         self.save();
+        os::ambient::stop();
+        power::keep_awake(false);
         audio::stop_listening();
         keys::stop();
         tray::stop();

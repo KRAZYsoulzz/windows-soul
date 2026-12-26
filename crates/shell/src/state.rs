@@ -92,10 +92,24 @@ pub enum Page {
     Ai,
     Feeds,
     Privacy,
+    Diagnostics,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 12] = [
+        Page::General,
+        Page::Look,
+        Page::Bar,
+        Page::Home,
+        Page::Search,
+        Page::Alerts,
+        Page::Keys,
+        Page::Ai,
+        Page::Feeds,
+        Page::Privacy,
+        Page::Diagnostics,
+        Page::About,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -134,12 +148,17 @@ pub enum Field {
     Clips,
     /// Search inside the Win+W Widget Gallery.
     BoardSearch,
+    /// Persistent scratchpad quick-add input.
+    Scratchpad,
+    /// Comma-separated executables that automatically silence toasts while focused.
+    AutoQuiet,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Slide {
     Volume,
     MicVolume,
+    AmbientVolume,
     Brightness(isize),
     App(String),
     Seek,
@@ -269,6 +288,26 @@ pub enum Act {
     BoardResize(String),
     BoardMove(String, i32),
     CopyImage(String),
+    OcrImage(String),
+    StashTransform(u64, soul_core::stash::Transform),
+    SetProfile(soul_core::config::Profile),
+    StopwatchToggle,
+    StopwatchLap,
+    StopwatchReset,
+    NoteAdd(String),
+    NoteRemove(u64),
+    NoteCopy(u64),
+    FlushDns,
+    WorkspaceSave(String),
+    WorkspaceRestore(usize),
+    WorkspaceDelete(usize),
+    Soundscape(os::ambient::Soundscape),
+    ExportBackup,
+    HabitToggle(usize),
+    HabitAdd(String),
+    MilestoneDelete(usize),
+    BookmarkDelete(usize),
+    WorldClockDelete(usize),
     Quit,
     RestartExplorer,
 }
@@ -387,6 +426,18 @@ pub enum Pill {
     Idle,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct Stopwatch {
+    pub started: Option<Instant>,
+    pub elapsed: Duration,
+    pub laps: Vec<Duration>,
+}
+impl Stopwatch {
+    pub fn total(&self) -> Duration {
+        self.elapsed + self.started.map_or(Duration::ZERO, |s| s.elapsed())
+    }
+}
+
 pub struct State {
     pub cfg: Config,
     pub look: os::util::SystemLook,
@@ -436,7 +487,18 @@ pub struct State {
     pub cpu: VecDeque<f32>,
     pub gpu: VecDeque<f32>,
     pub traffic: VecDeque<(f32, f32)>,
+    pub pings: VecDeque<u32>,
     pub top: Vec<os::stats::Process>,
+    pub dev_ports: Vec<os::dev::DevPort>,
+    pub repos: Vec<os::dev::RepoStatus>,
+    pub stopwatch: Stopwatch,
+    pub pomo_round: u8,
+    pub pomo_break: bool,
+    pub ambient: os::ambient::Soundscape,
+    pub ambient_vol: f32,
+    pub own_ram: u64,
+    pub surface_count: usize,
+    pub timer_count: usize,
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
@@ -541,7 +603,18 @@ impl State {
             cpu: Default::default(),
             gpu: Default::default(),
             traffic: Default::default(),
+            pings: Default::default(),
             top: vec![],
+            dev_ports: vec![],
+            repos: vec![],
+            stopwatch: Default::default(),
+            pomo_round: 0,
+            pomo_break: false,
+            ambient: os::ambient::Soundscape::Off,
+            ambient_vol: 0.35,
+            own_ram: 0,
+            surface_count: 0,
+            timer_count: 0,
             notes: vec![],
             notes_denied: false,
             toast: None,

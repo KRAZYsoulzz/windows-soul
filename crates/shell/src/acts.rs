@@ -646,7 +646,231 @@ impl App {
                     self.say(tr("Copied image"), "");
                 }
             }
+            Act::OcrImage(path) => {
+                self.say(tr("Reading text…"), "");
+                jobs::ocr(&self.link, path);
+            }
+            Act::StashTransform(id, kind) => {
+                if let Some(StashKind::Text(t)) = self.st.stash.get(id).map(|i| i.kind.clone()) {
+                    if let Some(out) = soul_core::stash::transform(&t, kind) {
+                        if self.copy(&out) {
+                            self.keep(StashKind::Text(out));
+                            self.say(tr(kind.label()), tr("Copied"));
+                        }
+                    }
+                }
+            }
+            Act::SetProfile(prof) => {
+                use soul_core::config::Profile;
+                self.set(|c| {
+                    c.quick.profile = prof;
+                    match prof {
+                        Profile::Default => {
+                            c.alerts.do_not_disturb = false;
+                        }
+                        Profile::Work => {
+                            c.alerts.do_not_disturb = true;
+                        }
+                        Profile::Gaming => {
+                            c.alerts.do_not_disturb = true;
+                            c.games.step_aside = true;
+                        }
+                        Profile::Chill => {
+                            c.alerts.do_not_disturb = false;
+                        }
+                    }
+                });
+                match prof {
+                    Profile::Default => {
+                        let _ = power::set_mode(power::Mode::Balanced);
+                        self.act(Act::KeepAwake(None), at);
+                    }
+                    Profile::Work => {
+                        let _ = power::set_mode(power::Mode::Balanced);
+                        self.act(Act::KeepAwake(Some(60)), at);
+                    }
+                    Profile::Gaming => {
+                        let _ = power::set_mode(power::Mode::Performance);
+                        self.act(Act::KeepAwake(Some(0)), at);
+                    }
+                    Profile::Chill => {
+                        let _ = power::set_mode(power::Mode::Efficiency);
+                        self.act(Act::KeepAwake(None), at);
+                        if self.st.night_light == Some(false) {
+                            self.act(Act::ToggleNightLight, at);
+                        }
+                    }
+                }
+                self.st.mode = power::mode();
+                self.say(tr("Profile active"), &format!("{prof:?}"));
+                self.dirty |= topic::POWER | topic::VIEW;
+            }
+            Act::StopwatchToggle => {
+                if let Some(s) = self.st.stopwatch.started.take() {
+                    self.st.stopwatch.elapsed += s.elapsed();
+                } else {
+                    self.st.stopwatch.started = Some(Instant::now());
+                }
+                self.dirty |= topic::TIMER | topic::VIEW;
+            }
+            Act::StopwatchLap => {
+                let t = self.st.stopwatch.total();
+                if !t.is_zero() {
+                    self.st.stopwatch.laps.insert(0, t);
+                    self.st.stopwatch.laps.truncate(8);
+                    self.dirty |= topic::TIMER | topic::VIEW;
+                }
+            }
+            Act::StopwatchReset => {
+                self.st.stopwatch = Default::default();
+                self.dirty |= topic::TIMER | topic::VIEW;
+            }
+            Act::NoteAdd(body) => {
+                let body = body.trim().to_string();
+                if !body.is_empty() {
+                    let id = util::now().max(1) as u64;
+                    let title = body.lines().next().unwrap_or("").chars().take(36).collect();
+                    self.st.vault.notes.insert(0, soul_core::store::StickyNote { id, title, body, pinned: false, updated: util::now() });
+                    self.st.vault.notes.truncate(24);
+                    self.unsaved.vault = true;
+                    self.after(Tick::Save, 500);
+                    self.say(tr("Note saved"), "");
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::NoteRemove(id) => {
+                self.st.vault.notes.retain(|n| n.id != id);
+                self.unsaved.vault = true;
+                self.after(Tick::Save, 500);
+                self.dirty |= topic::VIEW;
+            }
+            Act::NoteCopy(id) => {
+                if let Some(text) = self.st.vault.notes.iter().find(|n| n.id == id).map(|n| n.body.clone()) {
+                    if self.copy(&text) {
+                        self.say(tr("Copied"), &text.chars().take(48).collect::<String>());
+                    }
+                }
+            }
+            Act::FlushDns => {
+                jobs::flush_dns(&self.link);
+            }
+            Act::WorkspaceSave(name) => {
+                let name = if name.trim().is_empty() { format!("Workspace {}", self.st.vault.workspaces.len() + 1) } else { name.trim().to_string() };
+                let mut windows = vec![];
+                for w in &self.st.wins {
+                    if w.minimized {
+                        continue;
+                    }
+                    if let Some((x, y, ww, wh, maximized)) = wins::window_rect(w.hwnd) {
+                        let app_id = self.st.owner.get(&w.hwnd).cloned().unwrap_or_default();
+                        windows.push(soul_core::store::SavedWindow { app_id, exe: w.exe.clone(), x, y, w: ww, h: wh, maximized });
+                    }
+                }
+                if windows.is_empty() {
+                    self.say(tr("No open windows to save"), "");
+                } else {
+                    let count = windows.len();
+                    self.st.vault.workspaces.retain(|ws| !ws.name.eq_ignore_ascii_case(&name));
+                    self.st.vault.workspaces.insert(0, soul_core::store::Workspace { name: name.clone(), windows });
+                    self.st.vault.workspaces.truncate(12);
+                    self.unsaved.vault = true;
+                    self.after(Tick::Save, 500);
+                    self.say(&format!("{} ({count})", tr("Workspace saved")), &name);
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::WorkspaceRestore(idx) => {
+                if let Some(ws) = self.st.vault.workspaces.get(idx).cloned() {
+                    self.close(false);
+                    let mut moved = 0usize;
+                    let mut used = std::collections::HashSet::new();
+                    for sw in &ws.windows {
+                        if let Some(w) = self.st.wins.iter().find(|w| !used.contains(&w.hwnd) && (w.exe.eq_ignore_ascii_case(&sw.exe) || self.st.owner.get(&w.hwnd) == Some(&sw.app_id))) {
+                            used.insert(w.hwnd);
+                            if wins::apply_rect(w.hwnd, sw.x, sw.y, sw.w, sw.h, sw.maximized) {
+                                moved += 1;
+                            }
+                        } else if !sw.app_id.is_empty() {
+                            let id = sw.app_id.clone();
+                            util::thread("ws-launch", move || {
+                                apps::launch(&id, false);
+                            });
+                        }
+                    }
+                    self.say(&ws.name, &format!("{moved} {}", tr("windows restored")));
+                    self.after(Tick::Windows, 250);
+                }
+            }
+            Act::WorkspaceDelete(idx) => {
+                if idx < self.st.vault.workspaces.len() {
+                    self.st.vault.workspaces.remove(idx);
+                    self.unsaved.vault = true;
+                    self.after(Tick::Save, 500);
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::Soundscape(mode) => {
+                let next = if self.st.ambient == mode { soul_platform::ambient::Soundscape::Off } else { mode };
+                self.st.ambient = next;
+                soul_platform::ambient::set_volume(self.st.ambient_vol);
+                soul_platform::ambient::set_mode(next);
+                self.dirty |= topic::SOUND | topic::VIEW;
+            }
+            Act::ExportBackup => {
+                let date = self.st.today().key();
+                let dst = util::data_dir().join(format!("backup-{date}.toml"));
+                if self.st.cfg.save(&dst).is_ok() {
+                    let s = dst.to_string_lossy().into_owned();
+                    util::reveal(&s);
+                    self.say(tr("Backup exported"), &format!("backup-{date}.toml"));
+                } else {
+                    self.say(tr("That did not work"), "");
+                }
+            }
+            Act::HabitToggle(idx) => {
+                let today = self.st.today();
+                if let Some(h) = self.st.vault.habits.get_mut(idx) {
+                    h.toggle(today);
+                    self.unsaved.vault = true;
+                    self.after(Tick::Save, 500);
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::HabitAdd(name) => {
+                let name = name.trim().to_string();
+                if !name.is_empty() {
+                    self.st.vault.habits.push(soul_core::store::Habit { name, days: vec![] });
+                    self.unsaved.vault = true;
+                    self.after(Tick::Save, 500);
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::MilestoneDelete(idx) => {
+                if idx < self.st.vault.milestones.len() {
+                    self.st.vault.milestones.remove(idx);
+                    self.unsaved.vault = true;
+                    self.after(Tick::Save, 500);
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::BookmarkDelete(idx) => {
+                if idx < self.st.vault.bookmarks.len() {
+                    self.st.vault.bookmarks.remove(idx);
+                    self.unsaved.vault = true;
+                    self.after(Tick::Save, 500);
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::WorldClockDelete(idx) => {
+                if idx < self.st.vault.clocks.len() {
+                    self.st.vault.clocks.remove(idx);
+                    self.unsaved.vault = true;
+                    self.after(Tick::Save, 500);
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Act::Quit => {
+                soul_platform::ambient::stop();
                 power::keep_awake(false);
                 self.quit();
             }
@@ -858,7 +1082,13 @@ impl App {
             Field::HearthUrl | Field::HearthKey | Field::HearthHousehold | Field::HearthAppUrl => {
                 self.set_field(None);
             }
-            Field::Name | Field::Font | Field::Github | Field::NflTeam | Field::SportsTeams => self.set_field(None),
+            Field::Scratchpad => {
+                if !text.is_empty() {
+                    clear(self);
+                    self.act(Act::NoteAdd(text), self.keyboard());
+                }
+            }
+            Field::Name | Field::Font | Field::Github | Field::NflTeam | Field::SportsTeams | Field::AutoQuiet => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -879,6 +1109,10 @@ impl App {
             }
             Field::SportsTeams => {
                 self.set(|c| c.feeds.sports_teams = t)
+            }
+            Field::AutoQuiet => {
+                let list: Vec<String> = t.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                self.set(|c| c.alerts.auto_quiet = list);
             }
             _ => {}
         }
