@@ -320,7 +320,7 @@ impl App {
             return;
         }
         if let Some(t) = s.tip.filter(|t| !t.is_empty()) {
-            if self.soft {
+            if self.soft && slot != Slot::Pop {
                 self.close(false);
             }
             self.shown.tip = Some(Panel { what: What::Tip(t), monitor: mon, from: r });
