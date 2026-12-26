@@ -1,7 +1,27 @@
 # Changes
 
-What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
-those who use Smooth: what they will notice, in plain words.
+What is under a version here becomes the text of its release, and what Windows Soul shows before it updates.
+
+## 0.5.0
+
+### New
+
+- **Complete Windows Soul Rebrand** — Renamed binary (`windows-soul.exe`), workspace crates (`soul-*`), data paths (`%LOCALAPPDATA%\Windows Soul`), custom studio prism emblem, and seamless live handover from older versions.
+- **Native `Win+W` Glass Widgets Board & 42-Widget Catalog** — Customizable 3-column bento glass grid (`Compact`, `Wide`, `Large`), searchable Gallery across 6 categories (*System*, *Windows*, *Productivity*, *Media*, *Home*, *Dev & AI*), and 1-click Bar Island pinning.
+- **Deep Windows 11 Native Control** — Per-monitor Refresh Rate & HDR toggles, native Night Light toggle, Keep-Awake ("Caffeine") timer, safe USB drive eject, Recycle Bin manager, Virtual Desktops switcher, Window Workspace Layouts, Always-on-Top pinning, and `Win+Alt` keyboard window tiling hotkeys.
+- **Native Offline OCR & Smart Clipboard** — Extract text from screenshots and clipboard images offline via `Windows.Media.Ocr`, plus contextual Format JSON, URL decode, Base64 decode, case transforms, text stats, and WCAG contrast badges on colour clips.
+- **Native WASAPI Procedural Focus Soundscape** — Real-time Rain, Brown Noise, Pink Noise, and Fireplace synthesizer with zero external audio files and zero idle CPU when stopped.
+- **DXGI GPU & VRAM Island + Clickable Top Processes** — Live GPU utilization sparkline, VRAM bar, adapter info, and interactive process list with click-to-focus and right-click menu.
+- **Antigravity & AI Agents Mission Control** — Live local Antigravity and T3 Code session tracker with waiting/approval alerts and focus-aware toast suppression.
+- **Interactive Hearth Hub & Multi-League Game Day** — Dynamic scrollable Hearth panel (dinner plan, interactive chore toggle with offline rollback, quick-add groceries, live family board reply, in-app setup) plus NFL/NBA/MLB/NHL scoreboard island.
+- **Elevated Glass Materials & Media Polish** — 6 hand-curated Material presets (*Adaptive*, *Obsidian*, *Quartz*, *Liquid*, *Hearth*, *Midnight*) with optical micro-grain, 4 compositor audio visualizer styles (*Bars*, *Wave*, *Pulse*, *Minimal*), harmonic dual-tone gradients, unified interface scale, and diagonal hover safe-corridor.
+- **Diagnostics, Auto-Quiet & Hot-Reload** — `Settings → Diagnostics` live memory/cache/monitor inspector with config backup export, Auto-Quiet app rules (Zoom/Teams/OBS), Action Profiles (*Default*, *Work*, *Gaming*, *Chill*), and automatic `config.toml` hot-reload.
+
+### Better
+
+- Restored rounded-corner live DWM window previews with automatic minimized fallback, plus theme-native Oriel `Alt+Tab` with `~` same-app filter, `P` pin, and `M` minimize.
+- Supercharged Start launcher with unit/temperature/base conversions, live `#hex`/`rgb()` swatch cards, persistent frecency ranking, custom search bangs, sticky notes, habits, and workspace commands.
+- Clickable Bluetooth connect/disconnect, 1-click Microphone Mute (`Win+Shift+M`) with live Mic/Cam Privacy Guard, live latency (`1.1.1.1`) sparkline, and native zero-popup DNS flush.
 
 ## 0.4.1
 

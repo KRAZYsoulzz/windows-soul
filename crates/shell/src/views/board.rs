@@ -96,10 +96,7 @@ pub fn draw(ui: &mut Ui) {
     let tab_w = (ui.p.measure(tr("My board"), 12.5, 600).max(ui.p.measure(&gal_label, 12.5, 600)) + 28.0) * 2.0;
     ui.segments(
         head.cut_right(tab_w.min(280.0)).center(tab_w.min(280.0), 34.0),
-        &[
-            (tr("My board").to_string(), !st.board_gallery, Act::BoardTab(false)),
-            (gal_label, st.board_gallery, Act::BoardTab(true)),
-        ],
+        &[(tr("My board").to_string(), !st.board_gallery, Act::BoardTab(false)), (gal_label, st.board_gallery, Act::BoardTab(true))],
     );
     head.cut_right(12.0);
     ui.text(tr("Widgets"), head, 19.0, 600, c.text);
@@ -275,5 +272,8 @@ mod tests {
                 assert!(!overlap, "cards {i} and {j} overlapped: {a:?} vs {b:?}");
             }
         }
+        // Empty board packs cleanly to zero height.
+        let (empty, eh) = pack(&[], 900.0);
+        assert!(empty.is_empty() && eh == 0.0);
     }
 }

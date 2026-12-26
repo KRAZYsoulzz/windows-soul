@@ -61,15 +61,7 @@ pub fn removable_drives() -> Vec<RemovableDrive> {
 pub fn eject_drive(letter: char) -> bool {
     let path: Vec<u16> = format!(r"\\.\{letter}:").encode_utf16().chain([0]).collect();
     unsafe {
-        let Ok(h) = CreateFileW(
-            PCWSTR(path.as_ptr()),
-            (GENERIC_READ | GENERIC_WRITE).0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            None,
-            OPEN_EXISTING,
-            Default::default(),
-            None,
-        ) else {
+        let Ok(h) = CreateFileW(PCWSTR(path.as_ptr()), (GENERIC_READ | GENERIC_WRITE).0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, Default::default(), None) else {
             return false;
         };
         let mut returned = 0u32;

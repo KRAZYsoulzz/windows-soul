@@ -10,9 +10,7 @@ pub fn recognize_file(path: &Path) -> Result<String, String> {
     let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let clean = abs.to_string_lossy().trim_start_matches(r"\\?\").to_string();
     let engine = OcrEngine::TryCreateFromUserProfileLanguages().map_err(|e| e.message())?;
-    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(&clean))
-        .and_then(|op| op.join())
-        .map_err(|e| e.message())?;
+    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(&clean)).and_then(|op| op.join()).map_err(|e| e.message())?;
     let stream = file.OpenAsync(FileAccessMode::Read).and_then(|op| op.join()).map_err(|e| e.message())?;
     let decoder = BitmapDecoder::CreateAsync(&stream).and_then(|op| op.join()).map_err(|e| e.message())?;
     let bitmap = decoder.GetSoftwareBitmapAsync().and_then(|op| op.join()).map_err(|e| e.message())?;

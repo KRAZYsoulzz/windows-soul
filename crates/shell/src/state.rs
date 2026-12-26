@@ -96,20 +96,7 @@ pub enum Page {
     About,
 }
 impl Page {
-    pub const ALL: [Page; 12] = [
-        Page::General,
-        Page::Look,
-        Page::Bar,
-        Page::Home,
-        Page::Search,
-        Page::Alerts,
-        Page::Keys,
-        Page::Ai,
-        Page::Feeds,
-        Page::Privacy,
-        Page::Diagnostics,
-        Page::About,
-    ];
+    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::Diagnostics, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -755,10 +742,7 @@ impl State {
     }
     /// Whether an Antigravity window is currently focused.
     pub fn antigravity_active(&self) -> bool {
-        self.wins
-            .iter()
-            .find(|w| w.hwnd == self.active)
-            .is_some_and(|w| w.exe.to_ascii_lowercase().contains("antigravity") || w.title.to_ascii_lowercase().contains("antigravity"))
+        self.wins.iter().find(|w| w.hwnd == self.active).is_some_and(|w| w.exe.to_ascii_lowercase().contains("antigravity") || w.title.to_ascii_lowercase().contains("antigravity"))
     }
     /// Whether any window of `t` is pinned Always-on-Top.
     pub fn has_topmost(&self, t: &Task) -> bool {

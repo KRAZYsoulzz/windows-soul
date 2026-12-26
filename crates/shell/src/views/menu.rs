@@ -174,15 +174,13 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
                         v.push(i(g::TEXT, tr(trf.label()), Act::StashTransform(*id, trf)));
                     }
                 }
-                StashKind::Image(p) => {
-                    v.extend([
-                        i(g::TEXT, tr("Copy text (OCR)"), Act::OcrImage(p.clone())),
-                        i(g::COPY, tr("Copy image"), Act::CopyImage(p.clone())),
-                        i(g::WINDOW, tr("Open"), Act::Url(p.clone())),
-                        i(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())),
-                        i(g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone())),
-                    ])
-                }
+                StashKind::Image(p) => v.extend([
+                    i(g::TEXT, tr("Copy text (OCR)"), Act::OcrImage(p.clone())),
+                    i(g::COPY, tr("Copy image"), Act::CopyImage(p.clone())),
+                    i(g::WINDOW, tr("Open"), Act::Url(p.clone())),
+                    i(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())),
+                    i(g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone())),
+                ]),
                 _ => {}
             }
             if v.last().is_some_and(|l| l.is_some()) {

@@ -103,7 +103,14 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     }
     let mut v = vec![];
     if let Some(ans) = calc::evaluate(q) {
-        let mut h = hit(&ans.value, &ans.detail, IconRef::Glyph(if ans.color.is_some() { g::PICKER } else { g::CALC }), if ans.color.is_some() { tr("Colour") } else { tr("Result") }, Act::Copy(ans.copy.clone()), 1000);
+        let mut h = hit(
+            &ans.value,
+            &ans.detail,
+            IconRef::Glyph(if ans.color.is_some() { g::PICKER } else { g::CALC }),
+            if ans.color.is_some() { tr("Colour") } else { tr("Result") },
+            Act::Copy(ans.copy.clone()),
+            1000,
+        );
         h.swatch = ans.color;
         if let Some(col) = ans.color {
             let (r, g, b) = ((col.r * 255.0).round() as u8, (col.g * 255.0).round() as u8, (col.b * 255.0).round() as u8);
@@ -162,7 +169,14 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         let needle = rest.trim();
         for (idx, ws) in st.vault.workspaces.iter().enumerate() {
             if needle.is_empty() || ws.name.to_ascii_lowercase().contains(needle) {
-                v.push(hit(&format!("{}: {}", tr("Restore layout"), ws.name), &format!("{} {}", ws.windows.len(), tr("windows")), IconRef::Glyph(g::WINDOW), tr("Command"), Act::WorkspaceRestore(idx), 980));
+                v.push(hit(
+                    &format!("{}: {}", tr("Restore layout"), ws.name),
+                    &format!("{} {}", ws.windows.len(), tr("windows")),
+                    IconRef::Glyph(g::WINDOW),
+                    tr("Command"),
+                    Act::WorkspaceRestore(idx),
+                    980,
+                ));
             }
         }
     }
@@ -186,7 +200,14 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             _ => None,
         };
         if let Some(z) = zone {
-            v.push(hit(&format!("Snap: {}", z.label()), &st.wins.iter().find(|w| w.hwnd == st.active).map(|w| w.title.clone()).unwrap_or_default(), IconRef::Glyph(g::WINDOW), tr("Command"), Act::SnapWindow(st.active, z), 975));
+            v.push(hit(
+                &format!("Snap: {}", z.label()),
+                &st.wins.iter().find(|w| w.hwnd == st.active).map(|w| w.title.clone()).unwrap_or_default(),
+                IconRef::Glyph(g::WINDOW),
+                tr("Command"),
+                Act::SnapWindow(st.active, z),
+                975,
+            ));
         }
     }
     // User-defined custom web bangs (`config.search.bangs`).

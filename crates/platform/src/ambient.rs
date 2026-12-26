@@ -87,18 +87,7 @@ struct Synth {
 
 impl Synth {
     fn new() -> Self {
-        Self {
-            seed: 0x9e37_79b9_7f4a_7c15,
-            pink_l: [0.0; 7],
-            pink_r: [0.0; 7],
-            brown_l: 0.0,
-            brown_r: 0.0,
-            drop_env: 0.0,
-            drop_pan: 0.5,
-            crackle_env: 0.0,
-            crackle_pan: 0.5,
-            fade: 0.0,
-        }
+        Self { seed: 0x9e37_79b9_7f4a_7c15, pink_l: [0.0; 7], pink_r: [0.0; 7], brown_l: 0.0, brown_r: 0.0, drop_env: 0.0, drop_pan: 0.5, crackle_env: 0.0, crackle_pan: 0.5, fade: 0.0 }
     }
     #[inline]
     fn rand(&mut self) -> f32 {

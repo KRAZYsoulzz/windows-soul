@@ -253,13 +253,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 Cmd::Watch(w) => watch = *w,
                 _ => {}
             }
-            let mut now = Sound {
-                device: id,
-                devices: devices(&e, eRender).unwrap_or_default(),
-                mic_device: mic_id,
-                mic_devices: devices(&e, eCapture).unwrap_or_default(),
-                ..Default::default()
-            };
+            let mut now = Sound { device: id, devices: devices(&e, eRender).unwrap_or_default(), mic_device: mic_id, mic_devices: devices(&e, eCapture).unwrap_or_default(), ..Default::default() };
             if let Some((d, v, _)) = &open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());

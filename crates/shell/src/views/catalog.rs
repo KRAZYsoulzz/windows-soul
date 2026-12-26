@@ -171,7 +171,12 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 (if st.sound.mic_muted { g::MIC_OFF } else { g::MIC }, tr("Mic mute"), st.sound.mic_muted, Act::MicMute),
                 (g::COFFEE, tr("Keep awake"), awake, Act::KeepAwake(if awake { None } else { Some(60) })),
                 (g::NIGHT, tr("Night light"), nl, Act::ToggleNightLight),
-                (g::BRUSH, if dark { tr("Dark") } else { tr("Light") }, dark, Act::Set(Rc::new(move |cfg| cfg.look.theme = if dark { soul_core::config::Theme::Light } else { soul_core::config::Theme::Dark }))),
+                (
+                    g::BRUSH,
+                    if dark { tr("Dark") } else { tr("Light") },
+                    dark,
+                    Act::Set(Rc::new(move |cfg| cfg.look.theme = if dark { soul_core::config::Theme::Light } else { soul_core::config::Theme::Dark })),
+                ),
             ];
             let count = if compact { 2 } else { 3 };
             for row in items.chunks(count).take(2) {
@@ -205,7 +210,13 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 }
                 if d.hdr_supported {
                     a.cut_top(6.0);
-                    ui.button(a.cut_top(28.0), Some(g::SUN), if d.hdr_enabled { "HDR On" } else { "HDR Off" }, if d.hdr_enabled { Kind::Primary } else { Kind::Normal }, Act::SetHdr(d.adapter_low, d.adapter_high, d.target_id, !d.hdr_enabled));
+                    ui.button(
+                        a.cut_top(28.0),
+                        Some(g::SUN),
+                        if d.hdr_enabled { "HDR On" } else { "HDR Off" },
+                        if d.hdr_enabled { Kind::Primary } else { Kind::Normal },
+                        Act::SetHdr(d.adapter_low, d.adapter_high, d.target_id, !d.hdr_enabled),
+                    );
                 }
             } else {
                 ui.button(a.cut_top(34.0), Some(g::MONITOR), tr("Display"), Kind::Normal, Act::Open(What::Quick(Quick::Display)));
@@ -825,12 +836,7 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
         }
         "profiles" => {
             header(ui, &mut a, g::BOLT, tr("Action profiles"), "");
-            let items = [
-                (Profile::Default, tr("Default")),
-                (Profile::Work, tr("Work")),
-                (Profile::Gaming, tr("Gaming")),
-                (Profile::Chill, tr("Chill")),
-            ];
+            let items = [(Profile::Default, tr("Default")), (Profile::Work, tr("Work")), (Profile::Gaming, tr("Gaming")), (Profile::Chill, tr("Chill"))];
             for pair in items.chunks(2) {
                 let strip = a.cut_top(38.0);
                 a.cut_top(6.0);

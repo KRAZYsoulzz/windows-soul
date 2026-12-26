@@ -43,12 +43,7 @@ fn color_eval(q: &str) -> Option<Answer> {
     let hex = col.hex().to_uppercase();
     let (r, g, b) = ((col.r * 255.0).round() as u8, (col.g * 255.0).round() as u8, (col.b * 255.0).round() as u8);
     let (h, s, l) = col.hsl();
-    Some(Answer {
-        value: hex.clone(),
-        detail: format!("rgb({r}, {g}, {b}) · hsl({:.0}°, {:.0}%, {:.0}%)", h, s * 100.0, l * 100.0),
-        copy: hex,
-        color: Some(col),
-    })
+    Some(Answer { value: hex.clone(), detail: format!("rgb({r}, {g}, {b}) · hsl({:.0}°, {:.0}%, {:.0}%)", h, s * 100.0, l * 100.0), copy: hex, color: Some(col) })
 }
 
 fn base_eval(q: &str) -> Option<Answer> {
@@ -131,12 +126,7 @@ fn convert_units(v: f64, from: &str, to: &str) -> Option<(f64, &'static str)> {
             (&["mi", "mile", "miles"], 1609.344, "mi"),
         ],
         // Speed (base: m/s)
-        &[
-            (&["m/s", "mps"], 1.0, "m/s"),
-            (&["kmh", "km/h", "kph"], 1.0 / 3.6, "km/h"),
-            (&["mph"], 0.44704, "mph"),
-            (&["kt", "kts", "knot", "knots"], 0.514444, "kt"),
-        ],
+        &[(&["m/s", "mps"], 1.0, "m/s"), (&["kmh", "km/h", "kph"], 1.0 / 3.6, "km/h"), (&["mph"], 0.44704, "mph"), (&["kt", "kts", "knot", "knots"], 0.514444, "kt")],
         // Weight (base: grams)
         &[
             (&["mg"], 0.001, "mg"),
@@ -158,13 +148,7 @@ fn convert_units(v: f64, from: &str, to: &str) -> Option<(f64, &'static str)> {
             (&["gal", "gallon", "gallons"], 3785.41, "gal"),
         ],
         // Data (base: bytes, binary 1024)
-        &[
-            (&["b", "byte", "bytes"], 1.0, "B"),
-            (&["kb", "kib"], 1024.0, "KB"),
-            (&["mb", "mib"], 1048576.0, "MB"),
-            (&["gb", "gib"], 1073741824.0, "GB"),
-            (&["tb", "tib"], 1099511627776.0, "TB"),
-        ],
+        &[(&["b", "byte", "bytes"], 1.0, "B"), (&["kb", "kib"], 1024.0, "KB"), (&["mb", "mib"], 1048576.0, "MB"), (&["gb", "gib"], 1073741824.0, "GB"), (&["tb", "tib"], 1099511627776.0, "TB")],
     ];
     for fam in FAMILIES {
         let a = fam.iter().find(|(keys, _, _)| keys.contains(&from));

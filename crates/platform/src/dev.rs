@@ -46,10 +46,7 @@ pub fn dev_ports() -> Vec<DevPort> {
                 continue;
             }
             seen.entry(port).or_insert_with(|| {
-                let proc_name = crate::util::process_path(row.dwOwningPid)
-                    .map(|p| crate::util::file_stem(&p))
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| format!("PID {}", row.dwOwningPid));
+                let proc_name = crate::util::process_path(row.dwOwningPid).map(|p| crate::util::file_stem(&p)).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("PID {}", row.dwOwningPid));
                 DevPort { port, pid: row.dwOwningPid, process: proc_name }
             });
         }

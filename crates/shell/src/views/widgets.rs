@@ -185,7 +185,13 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.button(info.cut_right(fw).center(fw, 28.0), None, tr("Flush DNS"), Kind::Normal, Act::FlushDns);
             info.cut_right(8.0);
             let ip = if st.net.local_ip.is_empty() { "—" } else { &st.net.local_ip };
-            let link = if st.net.link_mbps >= 1000 { format!("{:.1} Gbps", st.net.link_mbps as f64 / 1000.0) } else if st.net.link_mbps > 0 { format!("{} Mbps", st.net.link_mbps) } else { String::new() };
+            let link = if st.net.link_mbps >= 1000 {
+                format!("{:.1} Gbps", st.net.link_mbps as f64 / 1000.0)
+            } else if st.net.link_mbps > 0 {
+                format!("{} Mbps", st.net.link_mbps)
+            } else {
+                String::new()
+            };
             let ip_txt = if link.is_empty() { format!("IP: {ip}") } else { format!("IP: {ip} · {link}") };
             ui.text(&ip_txt, info, 11.5, 400, c.faint);
             if !st.net.local_ip.is_empty() {
@@ -234,11 +240,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.p.icon(g::DELETE, bq.cut_left(20.0), 15.0, if st.recycle_bin.items > 0 { c.accent } else { c.dim });
             bq.cut_left(8.0);
             ui.text(tr("Recycle Bin"), bq.cut_top(18.0), 12.5, 600, c.text);
-            let bsub = if st.recycle_bin.items > 0 {
-                format!("{} {} · {}", st.recycle_bin.items, tr("items"), bytes(st.recycle_bin.bytes))
-            } else {
-                tr("Already clean").into()
-            };
+            let bsub = if st.recycle_bin.items > 0 { format!("{} {} · {}", st.recycle_bin.items, tr("items"), bytes(st.recycle_bin.bytes)) } else { tr("Already clean").into() };
             ui.text(&bsub, bq, 11.5, 400, c.dim);
             a.cut_top(8.0);
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));

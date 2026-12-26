@@ -18,10 +18,7 @@ fn format_guid(b: &[u8]) -> Option<String> {
     let d1 = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
     let d2 = u16::from_le_bytes([b[4], b[5]]);
     let d3 = u16::from_le_bytes([b[6], b[7]]);
-    Some(format!(
-        "{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
-        d1, d2, d3, b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
-    ))
+    Some(format!("{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}", d1, d2, d3, b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
 }
 
 fn read_reg_bytes(h: HKEY, name: &str) -> Option<Vec<u8>> {

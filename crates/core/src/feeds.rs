@@ -236,22 +236,9 @@ pub fn game_from_espn(json: &str, league: &str, team_abbr: &str, today_iso: &str
         let detail = st.get("shortDetail").and_then(Value::as_str).unwrap_or_default().to_string();
         let comp = ev.pointer("/competitions/0");
         let venue = comp.and_then(|c| c.pointer("/venue/fullName")).and_then(Value::as_str).unwrap_or_default().to_string();
-        let broadcast = comp
-            .and_then(|c| c.pointer("/broadcasts/0/names/0"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let situation = comp
-            .and_then(|c| c.pointer("/situation/shortDownDistanceText").or_else(|| c.pointer("/situation/lastPlay/text")))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let url = ev
-            .pointer("/links/0/href")
-            .and_then(Value::as_str)
-            .filter(|u| u.starts_with("https://"))
-            .unwrap_or(default_url)
-            .to_string();
+        let broadcast = comp.and_then(|c| c.pointer("/broadcasts/0/names/0")).and_then(Value::as_str).unwrap_or_default().to_string();
+        let situation = comp.and_then(|c| c.pointer("/situation/shortDownDistanceText").or_else(|| c.pointer("/situation/lastPlay/text"))).and_then(Value::as_str).unwrap_or_default().to_string();
+        let url = ev.pointer("/links/0/href").and_then(Value::as_str).filter(|u| u.starts_with("https://")).unwrap_or(default_url).to_string();
 
         let mut away = String::new();
         let mut home = String::new();

@@ -1958,16 +1958,8 @@ impl App {
         news.retain(|a| a.phase.wanted(self.st.cfg.alerts.agents));
         let Some(a) = news.into_iter().max_by_key(|a| (a.phase.waits(), a.phase == Phase::Failed)).cloned() else { return };
         let is_agy = a.id.starts_with("agy:");
-        let app = if is_agy {
-            self.st.antigravity().map_or(String::new(), |a| a.id.clone())
-        } else {
-            self.st.t3().map_or(String::new(), |a| a.id.clone())
-        };
-        let looking = if is_agy {
-            self.st.antigravity_active()
-        } else {
-            !app.is_empty() && self.st.owner.get(&self.st.active) == Some(&app)
-        };
+        let app = if is_agy { self.st.antigravity().map_or(String::new(), |a| a.id.clone()) } else { self.st.t3().map_or(String::new(), |a| a.id.clone()) };
+        let looking = if is_agy { self.st.antigravity_active() } else { !app.is_empty() && self.st.owner.get(&self.st.active) == Some(&app) };
         if looking || self.quiet() {
             return;
         }

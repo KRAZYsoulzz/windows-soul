@@ -463,10 +463,7 @@ impl Default for BoardCfg {
 }
 impl Default for QuickCfg {
     fn default() -> Self {
-        Self {
-            tiles: ["quiet", "focus", "theme", "mic", "caffeine", "night", "display", "picker"].into_iter().map(String::from).collect(),
-            profile: Profile::Default,
-        }
+        Self { tiles: ["quiet", "focus", "theme", "mic", "caffeine", "night", "display", "picker"].into_iter().map(String::from).collect(), profile: Profile::Default }
     }
 }
 
@@ -575,6 +572,13 @@ mod tests {
         c.bar.icons.insert("app".into(), "C:\\x.png".into());
         c.weather.town = Some(Town { name: "Łódź".into(), region: "PL".into(), lat: 51.7, lon: 19.4 });
         c.bar.pins = Some(vec!["a".into()]);
+        c.look.material = Material::Obsidian;
+        c.look.wave_style = WaveStyle::Pulse;
+        c.bar.scale = 1.15;
+        c.quick.profile = Profile::Gaming;
+        c.alerts.auto_quiet = vec!["zoom".into(), "obs64".into()];
+        c.search.bangs.insert("mdn".into(), "https://developer.mozilla.org/search?q={}".into());
+        c.feeds.sports_teams = "nfl:DAL, nba:DAL".into();
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
     #[test]

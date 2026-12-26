@@ -179,11 +179,7 @@ impl App {
             Act::HearthSendMsg(body) => {
                 let body = body.trim().to_string();
                 if !body.is_empty() {
-                    let author = if self.st.cfg.general.name.is_empty() {
-                        self.st.user.split(' ').next().unwrap_or("Me").to_string()
-                    } else {
-                        self.st.cfg.general.name.clone()
-                    };
+                    let author = if self.st.cfg.general.name.is_empty() { self.st.user.split(' ').next().unwrap_or("Me").to_string() } else { self.st.cfg.general.name.clone() };
                     if let Some(h) = &mut self.st.hearth {
                         h.messages.insert(0, soul_core::feeds::HearthMsg { id: String::new(), author: author.clone(), body: body.clone() });
                         h.messages.truncate(5);
@@ -309,7 +305,9 @@ impl App {
                     if let Some(hwnd) = self.st.wins.iter().find(|w| w.exe.to_ascii_lowercase().contains("antigravity") || w.title.to_ascii_lowercase().contains("antigravity")).map(|w| w.hwnd) {
                         self.close(false);
                         wins::activate(hwnd);
-                    } else if let Some(app_id) = self.st.apps.iter().find(|a| a.name.to_ascii_lowercase().contains("antigravity") || a.target.to_ascii_lowercase().contains("antigravity")).map(|a| a.id.clone()) {
+                    } else if let Some(app_id) =
+                        self.st.apps.iter().find(|a| a.name.to_ascii_lowercase().contains("antigravity") || a.target.to_ascii_lowercase().contains("antigravity")).map(|a| a.id.clone())
+                    {
                         self.act(Act::Launch(app_id), at);
                     }
                 } else if let Some(link) = soul_platform::agents::root().and_then(|r| soul_platform::agents::link(&r, &id)) {
@@ -1107,9 +1105,7 @@ impl App {
                 let team = t.trim().to_ascii_uppercase();
                 self.set(|c| c.feeds.nfl_team = team)
             }
-            Field::SportsTeams => {
-                self.set(|c| c.feeds.sports_teams = t)
-            }
+            Field::SportsTeams => self.set(|c| c.feeds.sports_teams = t),
             Field::AutoQuiet => {
                 let list: Vec<String> = t.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
                 self.set(|c| c.alerts.auto_quiet = list);

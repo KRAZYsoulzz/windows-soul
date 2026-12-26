@@ -343,7 +343,14 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Custom search bangs"));
             for (k, url) in &cfg.search.bangs {
                 let rem = k.clone();
-                l.button(&format!("{k} …"), &short_url(url), tr("Remove"), Act::Set(Rc::new(move |c| { c.search.bangs.remove(&rem); })));
+                l.button(
+                    &format!("{k} …"),
+                    &short_url(url),
+                    tr("Remove"),
+                    Act::Set(Rc::new(move |c| {
+                        c.search.bangs.remove(&rem);
+                    })),
+                );
             }
             l.field(tr("Add a bang"), tr("Format: key https://site.com/search?q={}"), Field::CustomBang, "mdn https://developer.mozilla.org/search?q={}");
             l.section(tr("Good to know"));
@@ -530,7 +537,7 @@ fn rows(l: &mut List, p: Page) {
         Page::Diagnostics => {
             l.section(tr("Runtime health"));
             let ram = if st.own_ram > 0 { bytes(st.own_ram) } else { "—".into() };
-            if let Some(q) = l.row(tr("Working set memory"), tr("Native Rust + DirectComposition footprint"), 110.0) {
+            if let Some(mut q) = l.row(tr("Working set memory"), tr("Native Rust + DirectComposition footprint"), 110.0) {
                 l.ui.right(&ram, q.cut_right(110.0), 15.0, 600, l.ui.c.accent);
             }
             l.note(&format!(

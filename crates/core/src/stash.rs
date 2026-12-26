@@ -396,6 +396,11 @@ mod tests {
         assert!(suggested_transforms(r#"{"ok":true}"#).contains(&Transform::PrettyJson));
         assert!(suggested_transforms("https://a.com/?q=hello%20world").contains(&Transform::UrlDecode));
         assert!(suggested_transforms("V2luZG93cyBTb3Vs").contains(&Transform::Base64Decode));
+        // Edge cases: invalid JSON, invalid Base64, empty string, malformed percent encoding.
+        assert_eq!(transform("{not json", Transform::PrettyJson), None);
+        assert_eq!(transform("!!!notb64", Transform::Base64Decode), None);
+        assert_eq!(text_stats(""), (0, 0, 0));
+        assert_eq!(transform("100% legit", Transform::UrlDecode).as_deref(), Some("100% legit"));
     }
 }
 

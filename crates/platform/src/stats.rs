@@ -82,11 +82,7 @@ impl GpuMeter {
                 return 0.0;
             }
             let items = std::slice::from_raw_parts(buf.as_ptr() as *const PDH_FMT_COUNTERVALUE_ITEM_W, count as usize);
-            let sum: f64 = items
-                .iter()
-                .filter(|i| i.FmtValue.CStatus == 0)
-                .map(|i| i.FmtValue.Anonymous.doubleValue.max(0.0))
-                .sum();
+            let sum: f64 = items.iter().filter(|i| i.FmtValue.CStatus == 0).map(|i| i.FmtValue.Anonymous.doubleValue.max(0.0)).sum();
             (sum as f32 / 100.0).clamp(0.0, 1.0)
         }
     }

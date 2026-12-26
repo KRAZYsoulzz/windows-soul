@@ -242,11 +242,9 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
     let mut row = a.cut_bottom(36.0);
     let mut more = vec![(g::COPY, tr("Only copy"), Act::StashCopy(i.id))];
     match &i.kind {
-        StashKind::Image(p) => more.extend([
-            (g::TEXT, tr("Copy text (OCR)"), Act::OcrImage(p.clone())),
-            (g::EDIT, tr("Draw on it"), Act::Edit(p.clone())),
-            (g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone())),
-        ]),
+        StashKind::Image(p) => {
+            more.extend([(g::TEXT, tr("Copy text (OCR)"), Act::OcrImage(p.clone())), (g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), (g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))])
+        }
         StashKind::Files(f) => more.extend(f.first().map(|f| (g::FOLDER, tr("Show in folder"), Act::Reveal(f.clone())))),
         StashKind::Text(_) => more.extend(i.link().map(|l| (g::GLOBE, tr("Open link"), Act::Url(l.into())))),
         StashKind::Code { .. } => {}
@@ -313,7 +311,17 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
                 ui.center(t.trim(), ca, 22.0, 600, ink);
                 let on_white = col.contrast(soul_core::color::Color::WHITE);
                 let on_dark = col.contrast(soul_core::color::rgb(0x111116));
-                let grade = |r: f32| if r >= 7.0 { "AAA" } else if r >= 4.5 { "AA" } else if r >= 3.0 { "AA+" } else { "Low" };
+                let grade = |r: f32| {
+                    if r >= 7.0 {
+                        "AAA"
+                    } else if r >= 4.5 {
+                        "AA"
+                    } else if r >= 3.0 {
+                        "AA+"
+                    } else {
+                        "Low"
+                    }
+                };
                 let row = info.cut_top(26.0).columns(2, 6.0);
                 for (r, label, ratio) in [(row[0], "White", on_white), (row[1], "Dark", on_dark)] {
                     ui.p.fill(r, 8.0, c.track);

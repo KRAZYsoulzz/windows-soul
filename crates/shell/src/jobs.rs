@@ -439,11 +439,8 @@ fn fetch_hearth_supabase(url: &str, key: &str, hid: &str, app_url: &str) -> Opti
         let body = os::web::request("GET", &format!("{url}/rest/v1/{path}"), &hdrs, None).ok()?;
         serde_json::from_str(&body).ok()
     };
-    let household = get(&format!("households?id=eq.{hid}&select=name"))
-        .and_then(|v| v.as_array()?.first()?.get("name")?.as_str().map(String::from))
-        .unwrap_or_else(|| "Hearth".into());
-    let meal = get(&format!("meals?household_id=eq.{hid}&meal_date=eq.{today_iso}&select=title,notes&limit=1"))
-        .and_then(|v| v.as_array()?.first().cloned());
+    let household = get(&format!("households?id=eq.{hid}&select=name")).and_then(|v| v.as_array()?.first()?.get("name")?.as_str().map(String::from)).unwrap_or_else(|| "Hearth".into());
+    let meal = get(&format!("meals?household_id=eq.{hid}&meal_date=eq.{today_iso}&select=title,notes&limit=1")).and_then(|v| v.as_array()?.first().cloned());
     let dinner = meal.as_ref().and_then(|m| m.get("title")?.as_str()).unwrap_or_default().to_string();
     let dinner_notes = meal.as_ref().and_then(|m| m.get("notes")?.as_str()).unwrap_or_default().to_string();
     let chores: Vec<feeds::HearthChore> = get(&format!("chore_instances?household_id=eq.{hid}&scheduled_date=eq.{today_iso}&select=id,status,chores(name),people(name)"))
@@ -476,9 +473,7 @@ fn fetch_hearth_supabase(url: &str, key: &str, hid: &str, app_url: &str) -> Opti
             Some(feeds::HearthEvent { title, time })
         })
         .collect();
-    let groceries_left = get(&format!("grocery_items?household_id=eq.{hid}&done=eq.false&select=id"))
-        .and_then(|v| v.as_array().map(|a| a.len() as u32))
-        .unwrap_or(0);
+    let groceries_left = get(&format!("grocery_items?household_id=eq.{hid}&done=eq.false&select=id")).and_then(|v| v.as_array().map(|a| a.len() as u32)).unwrap_or(0);
     let messages: Vec<feeds::HearthMsg> = get(&format!("messages?household_id=eq.{hid}&select=id,author_label,body,people(name)&order=created_at.desc&limit=5"))
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default()

@@ -282,11 +282,13 @@ impl App {
             // Diagonal hover safe-corridor: while gliding from an island into its open popover,
             // briefly brushing a neighbouring bar island must not snap the popover away.
             let in_safe_corridor = if let (Some((w, px, py)), Some(anchor), Some(panel)) = (self.pointer, self.soft_anchor, &self.shown.panel) {
-                self.index(w).and_then(|n| {
-                    let s = &self.screens[n];
-                    let pop_r = s.surface(Slot::Pop).or_else(|| crate::overlay::grows_from(&panel.what).and_then(|i| s.surface(Slot::Bar(i)))).map(|f| f.rect)?;
-                    Some(soul_core::layout::in_corridor(anchor, (px, py), pop_r))
-                }).unwrap_or(false)
+                self.index(w)
+                    .and_then(|n| {
+                        let s = &self.screens[n];
+                        let pop_r = s.surface(Slot::Pop).or_else(|| crate::overlay::grows_from(&panel.what).and_then(|i| s.surface(Slot::Bar(i)))).map(|f| f.rect)?;
+                        Some(soul_core::layout::in_corridor(anchor, (px, py), pop_r))
+                    })
+                    .unwrap_or(false)
             } else {
                 false
             };
@@ -334,8 +336,7 @@ impl App {
             return;
         }
         if let Some(t) = s.tip.filter(|t| !t.is_empty()) {
-            let in_open = slot == Slot::Pop
-                || matches!(slot, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&p.what) == Some(i)));
+            let in_open = slot == Slot::Pop || matches!(slot, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&p.what) == Some(i)));
             if self.soft && !in_open {
                 self.close(false);
             }

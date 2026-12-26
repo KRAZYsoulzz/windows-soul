@@ -155,11 +155,7 @@ impl Wave {
                     geo.SetCornerRadius(v2(w / 2.0, w / 2.0))?;
                     let x = (i as f32 * step + (step - w) / 2.0).round();
                     let tall = format!("({w} + ({} - {w}) * p.{n})", r.h);
-                    let off = if kind == WaveKind::Wave {
-                        format!("Vector2({x}, {} - {tall})", r.h)
-                    } else {
-                        format!("Vector2({x}, ({} - {tall}) / 2)", r.h)
-                    };
+                    let off = if kind == WaveKind::Wave { format!("Vector2({x}, {} - {tall})", r.h) } else { format!("Vector2({x}, ({} - {tall}) / 2)", r.h) };
                     for (name, e) in [(h!("Size"), format!("Vector2({w}, {tall})")), (h!("Offset"), off)] {
                         let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(e))?;
                         e.SetReferenceParameter(h!("p"), &props)?;
@@ -180,10 +176,7 @@ impl Wave {
                     let cx = i as f32 * step + step / 2.0;
                     let cy = r.h / 2.0;
                     let d = format!("({min_d} + ({max_d} - {min_d}) * p.{n})");
-                    for (name, e) in [
-                        (h!("Size"), format!("Vector2({d}, {d})")),
-                        (h!("Offset"), format!("Vector2({cx} - {d} / 2, {cy} - {d} / 2)")),
-                    ] {
+                    for (name, e) in [(h!("Size"), format!("Vector2({d}, {d})")), (h!("Offset"), format!("Vector2({cx} - {d} / 2, {cy} - {d} / 2)"))] {
                         let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(e))?;
                         e.SetReferenceParameter(h!("p"), &props)?;
                         geo.StartAnimation(name, &e)?;
@@ -200,10 +193,7 @@ impl Wave {
                 let min_w = (r.w * 0.24).max(4.0);
                 let bw = format!("({min_w} + ({} - {min_w}) * ((p.a + p.b + p.c + p.d + p.e) / 5.0))", r.w);
                 let y = (r.h - h) / 2.0;
-                for (name, e) in [
-                    (h!("Size"), format!("Vector2({bw}, {h})")),
-                    (h!("Offset"), format!("Vector2(({} - {bw}) / 2, {y})", r.w)),
-                ] {
+                for (name, e) in [(h!("Size"), format!("Vector2({bw}, {h})")), (h!("Offset"), format!("Vector2(({} - {bw}) / 2, {y})", r.w))] {
                     let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(e))?;
                     e.SetReferenceParameter(h!("p"), &props)?;
                     geo.StartAnimation(name, &e)?;

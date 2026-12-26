@@ -311,9 +311,7 @@ pub fn set_topmost(h: isize, on: bool) -> bool {
     if h == 0 {
         return false;
     }
-    unsafe {
-        SetWindowPos(hwnd(h), Some(if on { HWND_TOPMOST } else { HWND_NOTOPMOST }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).is_ok()
-    }
+    unsafe { SetWindowPos(hwnd(h), Some(if on { HWND_TOPMOST } else { HWND_NOTOPMOST }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).is_ok() }
 }
 /// Snap a window directly to a zone on its current monitor.
 pub fn snap_window(h: isize, zone: SnapZone) -> bool {
@@ -335,7 +333,9 @@ pub fn snap_window(h: isize, zone: SnapZone) -> bool {
         let mut edges = [0.0f32; 4];
         let mut r = RECT::default();
         let mut q = RECT::default();
-        if !IsIconic(w).as_bool() && !IsZoomed(w).as_bool() && GetWindowRect(w, &mut r).is_ok()
+        if !IsIconic(w).as_bool()
+            && !IsZoomed(w).as_bool()
+            && GetWindowRect(w, &mut r).is_ok()
             && DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32).is_ok()
         {
             edges = [q.left - r.left, q.top - r.top, r.right - q.right, r.bottom - q.bottom].map(|e| e.max(0) as f32);

@@ -414,19 +414,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On {
-        win: true,
-        alt_tab: true,
-        volume: true,
-        clips: true,
-        win_w: true,
-        win_n: true,
-        win_x: true,
-        snap_keys: true,
-        mic_key: true,
-        picker_key: true,
-        switching: false,
-    };
+    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, win_w: true, win_n: true, win_x: true, snap_keys: true, mic_key: true, picker_key: true, switching: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on)).collect()
     }
@@ -510,19 +498,7 @@ mod tests {
     }
     #[test]
     fn everything_off_changes_nothing() {
-        let off = On {
-            win: false,
-            alt_tab: false,
-            volume: false,
-            clips: false,
-            win_w: false,
-            win_n: false,
-            win_x: false,
-            snap_keys: false,
-            mic_key: false,
-            picker_key: false,
-            switching: false,
-        };
+        let off = On { win: false, alt_tab: false, volume: false, clips: false, win_w: false, win_n: false, win_x: false, snap_keys: false, mic_key: false, picker_key: false, switching: false };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (0x57, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }

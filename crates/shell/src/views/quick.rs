@@ -182,7 +182,12 @@ fn main(ui: &mut Ui, mut a: Rect) {
         match key {
             "quiet" => (g::BELL, tr("Quiet"), Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
             "focus" => (g::FOCUS, tr("Focus"), Some(focus), if focus { Act::TimerStop } else { Act::Focus }),
-            "theme" => (g::BRUSH, if dark { tr("Dark") } else { tr("Light") }, Some(dark), Act::Set(Rc::new(move |c| c.look.theme = if dark { soul_core::config::Theme::Light } else { soul_core::config::Theme::Dark }))),
+            "theme" => (
+                g::BRUSH,
+                if dark { tr("Dark") } else { tr("Light") },
+                Some(dark),
+                Act::Set(Rc::new(move |c| c.look.theme = if dark { soul_core::config::Theme::Light } else { soul_core::config::Theme::Dark })),
+            ),
             "mic" => (if st.sound.mic_muted { g::MIC_OFF } else { g::MIC }, tr("Mic mute"), Some(st.sound.mic_muted), Act::MicMute),
             "caffeine" => (g::COFFEE, tr("Keep awake"), Some(awake), Act::KeepAwake(if awake { None } else { Some(60) })),
             "night" => (g::NIGHT, tr("Night light"), nl, Act::ToggleNightLight),
@@ -191,16 +196,14 @@ fn main(ui: &mut Ui, mut a: Rect) {
             "shot" => (g::PICTURE, tr("Screenshot"), None, Act::Url("ms-screenclip:".into())),
             "cast" => (g::CAST, tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
             "board" => (g::BOARD, tr("Widgets"), None, Act::Open(What::Board)),
-            "soundscape" => (g::HEADPHONES, tr("Soundscape"), Some(ambient_on), Act::Soundscape(if ambient_on { soul_platform::ambient::Soundscape::Off } else { soul_platform::ambient::Soundscape::Rain })),
+            "soundscape" => {
+                (g::HEADPHONES, tr("Soundscape"), Some(ambient_on), Act::Soundscape(if ambient_on { soul_platform::ambient::Soundscape::Off } else { soul_platform::ambient::Soundscape::Rain }))
+            }
             _ => (g::MONITOR, tr("Display"), None, Act::Open(What::Quick(Quick::Display))),
         }
     };
     let default_tiles = ["quiet", "focus", "theme", "mic", "caffeine", "night", "display", "picker"];
-    let keys: Vec<&str> = if st.cfg.quick.tiles.len() >= 8 {
-        st.cfg.quick.tiles.iter().take(8).map(String::as_str).collect()
-    } else {
-        default_tiles.to_vec()
-    };
+    let keys: Vec<&str> = if st.cfg.quick.tiles.len() >= 8 { st.cfg.quick.tiles.iter().take(8).map(String::as_str).collect() } else { default_tiles.to_vec() };
     let mut it = keys.into_iter().map(tile_spec);
     for _ in 0..2 {
         for r in a.cut_top(66.0).columns(4, 8.0) {
@@ -473,7 +476,13 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 let mw = ui.p.measure(mlabel, 13.0, 600) + 24.0;
                 ui.button(mh.cut_right(mw).center(mw, 24.0), None, mlabel, if st.sound.mic_muted { Kind::Primary } else { Kind::Quiet }, Act::MicMute);
                 ui.text(tr("Microphone"), mh, 12.5, 600, c.dim);
-                ui.slider(a.cut_top(38.0).inset(0.0, 3.0), if st.sound.mic_muted { 0.0 } else { st.sound.mic_volume }, Some(if st.sound.mic_muted { g::MIC_OFF } else { g::MIC }), tr("Microphone"), Slide::MicVolume);
+                ui.slider(
+                    a.cut_top(38.0).inset(0.0, 3.0),
+                    if st.sound.mic_muted { 0.0 } else { st.sound.mic_volume },
+                    Some(if st.sound.mic_muted { g::MIC_OFF } else { g::MIC }),
+                    tr("Microphone"),
+                    Slide::MicVolume,
+                );
                 a.cut_top(8.0);
                 for d in &st.sound.mic_devices {
                     let r = a.cut_top(44.0).inset(0.0, 2.0);

@@ -63,11 +63,7 @@ fn query_targets() -> std::collections::HashMap<String, TargetMeta> {
             tgt.header.size = size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32;
             tgt.header.adapterId = path.targetInfo.adapterId;
             tgt.header.id = path.targetInfo.id;
-            let friendly = if DisplayConfigGetDeviceInfo(&mut tgt.header) == 0 {
-                crate::util::text(&tgt.monitorFriendlyDeviceName)
-            } else {
-                String::new()
-            };
+            let friendly = if DisplayConfigGetDeviceInfo(&mut tgt.header) == 0 { crate::util::text(&tgt.monitorFriendlyDeviceName) } else { String::new() };
 
             let mut color = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO::default();
             color.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
@@ -139,11 +135,7 @@ pub fn list_displays() -> Vec<DisplayInfo> {
         }
         rates.sort_unstable();
         let meta = targets.get(&device);
-        let name = meta
-            .map(|m| m.name.trim())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| format!("Display {}", idx + 1));
+        let name = meta.map(|m| m.name.trim()).filter(|s| !s.is_empty()).map(|s| s.to_string()).unwrap_or_else(|| format!("Display {}", idx + 1));
         out.push(DisplayInfo {
             monitor,
             device,
