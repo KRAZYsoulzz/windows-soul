@@ -1004,3 +1004,7 @@ Snippets = Fragmenty
 Bookmarks = Zakładki
 Repos = Repozytoria
 Profiles = Profile
+Waiting = Czeka
+waiting = czeka
+Working = Pracuje
+active = aktywne

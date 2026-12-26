@@ -691,13 +691,13 @@ impl App {
                 jobs::limits(&self.link, &self.st.cfg.ai);
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
             }
-            Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
-                jobs::agents(&self.link, self.st.cfg.alerts.antigravity);
+            Tick::Agents if self.watches_agents() => {
+                jobs::agents(&self.link, self.st.cfg.alerts.antigravity || self.st.cfg.bar.order.contains(&Island::Card("ai-agents")));
                 self.after(Tick::Agents, 3000);
             }
             Tick::Agents => {
                 (self.agents_at, self.st.agents) = (None, None);
-                self.dirty |= topic::APPS | topic::PILL;
+                self.dirty |= topic::APPS | topic::PILL | topic::VIEW;
             }
             Tick::Update => {
                 if self.st.cfg.general.updates && !self.st.update.busy() {
@@ -2139,10 +2139,17 @@ impl App {
             }
         }
     }
+    /// Whether background agent polling should run (Antigravity watching, alerts, or pinned AI Agents pill/widget).
+    fn watches_agents(&self) -> bool {
+        self.st.cfg.alerts.agents != Agents::Off
+            || self.st.cfg.alerts.antigravity
+            || self.st.cfg.bar.order.contains(&Island::Card("ai-agents"))
+            || self.st.cfg.board.widgets.iter().any(|w| w.id == "ai-agents")
+    }
     /// Agents have moved on. What matters most is told, unless the user is already looking at it.
     fn agents(&mut self, now: Option<Vec<Agent>>) {
         let was = std::mem::replace(&mut self.st.agents, now);
-        self.dirty |= topic::APPS | topic::PILL;
+        self.dirty |= topic::APPS | topic::PILL | topic::VIEW;
         let (Some(was), Some(now)) = (was, &self.st.agents) else { return };
         let mut news = soul_core::agents::news(&was, now);
         news.retain(|a| a.phase.wanted(self.st.cfg.alerts.agents));
@@ -2358,6 +2365,9 @@ impl App {
             }
             if now.bar.order.contains(&Island::Sports) {
                 self.after(Tick::Game, 0);
+            }
+            if now.bar.order.contains(&Island::Card("ai-agents")) {
+                self.after(Tick::Agents, 0);
             }
         }
         if was.ai != now.ai {

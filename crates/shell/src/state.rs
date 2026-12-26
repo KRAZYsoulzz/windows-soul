@@ -828,10 +828,10 @@ impl State {
             Pill::Timer
         } else if self.track.as_ref().is_some_and(|t| t.playing) {
             Pill::Media
-        } else if let Some(i) = self.next_event() {
-            Pill::Next(i)
         } else if !self.busy_agents().is_empty() {
             Pill::Agents
+        } else if let Some(i) = self.next_event() {
+            Pill::Next(i)
         } else if self.track.is_some() {
             Pill::Media
         } else {
@@ -858,11 +858,10 @@ impl State {
     pub fn busy_agents(&self) -> Vec<&Agent> {
         let all = || self.agents.iter().flatten();
         let waiting: Vec<_> = all().filter(|a| a.phase.waits()).collect();
-        if waiting.is_empty() && self.cfg.alerts.agents == Agents::All {
-            all().filter(|a| a.phase == Phase::Working).collect()
-        } else {
-            waiting
+        if !waiting.is_empty() {
+            return waiting;
         }
+        all().filter(|a| a.phase == Phase::Working && (self.cfg.alerts.agents == Agents::All || (self.cfg.alerts.antigravity && a.id.starts_with("agy:")))).collect()
     }
     /// Does a program want the user?
     pub fn alert(&self, t: &Task) -> bool {
@@ -903,5 +902,24 @@ mod tests {
             assert_eq!((v.len(), v[0].0, v[0].1), (1, day.at(0), day.add(1).at(0)));
         }
         assert!(st.agenda(d.add(2)).is_empty());
+    }
+
+    #[test]
+    fn antigravity_working_shows_in_pill_when_antigravity_watch_is_on() {
+        let mut cfg = Config::default();
+        cfg.alerts.agents = Agents::Off;
+        cfg.alerts.antigravity = true;
+        let mut st = State::new(cfg, os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        st.agents = Some(vec![
+            Agent { id: "agy:conv-1".into(), title: "Windows Soul".into(), project: "Antigravity".into(), run: "1".into(), phase: Phase::Working },
+            Agent { id: "t3:conv-2".into(), title: "Other".into(), project: "T3".into(), run: "1".into(), phase: Phase::Working },
+        ]);
+        let busy = st.busy_agents();
+        assert_eq!(busy.len(), 1);
+        assert_eq!(busy[0].id, "agy:conv-1");
+        assert_eq!(st.pill(), Pill::Agents);
+        // Turning antigravity off hides it again when alerts.agents is Off.
+        st.cfg.alerts.antigravity = false;
+        assert!(st.busy_agents().is_empty());
     }
 }

@@ -590,7 +590,17 @@ fn antigravity_agents() -> Vec<Agent> {
         }
         let log = path.join(r".system_generated\logs\transcript.jsonl");
         let Ok(meta) = std::fs::metadata(&log) else { continue };
-        let Ok(mod_time) = meta.modified() else { continue };
+        let Ok(mut mod_time) = meta.modified() else { continue };
+        // Also check active background task logs so long commands/builds stay marked as Working.
+        if let Ok(tasks) = std::fs::read_dir(path.join(r".system_generated\tasks")) {
+            for t in tasks.flatten() {
+                if let Ok(tm) = t.metadata().and_then(|m| m.modified()) {
+                    if tm > mod_time {
+                        mod_time = tm;
+                    }
+                }
+            }
+        }
         let Ok(age) = now.duration_since(mod_time) else { continue };
         let secs = age.as_secs();
         if secs > 900 {
@@ -613,7 +623,7 @@ fn antigravity_agents() -> Vec<Agent> {
         let waiting_q = last_line.contains("ask_question") || last_line.contains("\"RequestFeedback\":true");
         let phase = if waiting_q && secs < 600 {
             soul_core::agents::Phase::Question
-        } else if secs <= 15 {
+        } else if secs <= 35 {
             soul_core::agents::Phase::Working
         } else {
             soul_core::agents::Phase::Done

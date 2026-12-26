@@ -709,7 +709,11 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.beam_url = Some("http://192.168.1.42:54321/?t=A9X3K2".into());
     st.beam_token = "A9X3K2".into();
     st.beam_received = vec![
-        os::beam::BeamReceived { name: "IMG_4821.jpg".into(), path: Some(r"C:\Users\gagee\Downloads\Soul Beam\IMG_4821.jpg".into()), text: None, size: 3_120_000, at: 100 },
+        os::beam::BeamReceived { name: "20261220_121711.jpg".into(), path: Some(r"C:\Users\gagee\Downloads\Soul Beam\20261220_121711.jpg".into()), text: None, size: 3_120_000, at: 105 },
+        os::beam::BeamReceived { name: "20261224_092248.jpg".into(), path: Some(r"C:\Users\gagee\Downloads\Soul Beam\20261224_092248.jpg".into()), text: None, size: 2_840_000, at: 104 },
+        os::beam::BeamReceived { name: "20261224_113306.jpg".into(), path: Some(r"C:\Users\gagee\Downloads\Soul Beam\20261224_113306.jpg".into()), text: None, size: 4_110_000, at: 103 },
+        os::beam::BeamReceived { name: "20261225_181502.jpg".into(), path: Some(r"C:\Users\gagee\Downloads\Soul Beam\20261225_181502.jpg".into()), text: None, size: 3_540_000, at: 102 },
+        os::beam::BeamReceived { name: "20261226_115104.jpg".into(), path: Some(r"C:\Users\gagee\Downloads\Soul Beam\20261226_115104.jpg".into()), text: None, size: 2_980_000, at: 101 },
         os::beam::BeamReceived { name: "https://github.com/KRAZYsoulzz/windows-soul".into(), path: None, text: Some("https://github.com/KRAZYsoulzz/windows-soul".into()), size: 44, at: 99 },
     ];
     st.totp_accounts = vec![

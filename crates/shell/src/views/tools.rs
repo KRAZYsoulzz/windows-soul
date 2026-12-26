@@ -202,7 +202,7 @@ pub fn peek(ui: &mut Ui) {
 // ── Soul Beam (Zero-App Local Wi-Fi AirDrop) ──────────────────────────────────
 
 pub fn beam_size(ctx: Ctx) -> (f32, f32) {
-    (420.0f32.min(ctx.w - 24.0), 500.0f32.min(ctx.h - 90.0))
+    (420.0f32.min(ctx.w - 24.0), 540.0f32.min(ctx.h - 90.0))
 }
 
 pub fn beam(ui: &mut Ui) {
@@ -265,23 +265,44 @@ pub fn beam(ui: &mut Ui) {
         a.cut_top(8.0);
     }
 
-    ui.text(tr("Received"), a.cut_top(22.0), 12.5, 600, c.dim);
+    let rcv_head = if st.beam_received.is_empty() { tr("Received").to_string() } else { format!("{} ({})", tr("Received"), st.beam_received.len()) };
+    ui.text(&rcv_head, a.cut_top(22.0), 12.5, 600, c.dim);
     a.cut_top(4.0);
     if st.beam_received.is_empty() {
         ui.text(tr("Files beamed from your phone also land in Drop Shelf"), a.cut_top(24.0), 12.0, 400, c.faint);
     } else {
-        for rcv in st.beam_received.iter().take(4) {
-            let row = a.cut_top(38.0);
-            a.cut_top(4.0);
-            ui.p.fill(row, 10.0, c.card);
-            let mut q = row.inset(10.0, 0.0);
-            if let Some(p) = &rcv.path {
-                ui.icon_button(q.cut_right(26.0), g::SEARCH, tr("Quick preview"), Act::Peek(p.clone()));
-                ui.icon_button(q.cut_right(26.0), g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()));
-            } else if let Some(t) = &rcv.text {
-                ui.icon_button(q.cut_right(26.0), g::COPY, tr("Copy"), Act::Copy(t.clone()));
-            }
-            ui.p.icon(if rcv.path.is_some() { g::FILE } else { g::TEXT }, q.cut_left(18.0), 13.0, c.accent);
+        ui.out.body = Some((a, st.beam_received.len() as f32 * 44.0 + 4.0));
+    }
+}
+
+pub fn beam_body(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area();
+    for rcv in &st.beam_received {
+        let row = a.cut_top(40.0);
+        a.cut_top(4.0);
+        ui.p.fill(row, 11.0, c.card);
+        let mut q = row.inset(10.0, 0.0);
+        if let Some(p) = &rcv.path {
+            ui.icon_button(q.cut_right(28.0).center(26.0, 26.0), g::SEARCH, tr("Quick preview"), Act::Peek(p.clone()));
+            q.cut_right(2.0);
+            ui.icon_button(q.cut_right(28.0).center(26.0, 26.0), g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()));
+            q.cut_right(4.0);
+            let click_area = q;
+            ui.p.icon(g::FILE, q.cut_left(18.0), 13.5, c.accent);
+            q.cut_left(8.0);
+            ui.text(&rcv.name, q, 12.5, 500, c.text);
+            ui.spot(click_area, &rcv.name, 9.0, Act::Peek(p.clone()));
+        } else if let Some(t) = &rcv.text {
+            ui.icon_button(q.cut_right(28.0).center(26.0, 26.0), g::COPY, tr("Copy"), Act::Copy(t.clone()));
+            q.cut_right(4.0);
+            let click_area = q;
+            ui.p.icon(g::TEXT, q.cut_left(18.0), 13.5, c.accent);
+            q.cut_left(8.0);
+            ui.text(&rcv.name, q, 12.5, 500, c.text);
+            ui.spot(click_area, &rcv.name, 9.0, Act::Copy(t.clone()));
+        } else {
+            ui.p.icon(g::FILE, q.cut_left(18.0), 13.5, c.accent);
             q.cut_left(8.0);
             ui.text(&rcv.name, q, 12.5, 500, c.text);
         }

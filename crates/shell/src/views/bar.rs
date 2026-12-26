@@ -656,10 +656,77 @@ fn card_island(f: &mut Flow, st: &State, id: &'static str) {
             f.text(&format!(":{}", st.dev_ports.len()), 12.5, 600, c.text);
         }
         "ai-agents" => {
-            let n = st.busy_agents().len();
-            f.icon(g::BOLT, 14.0, if n > 0 { c.accent } else { c.dim });
+            let busy = st.busy_agents();
+            let all_n = st.agents.as_ref().map_or(0, Vec::len);
+            let waits = busy.iter().any(|a| a.phase.waits());
+            let working = busy.iter().any(|a| a.phase == Phase::Working);
+            let has_agy = busy.iter().any(|a| a.id.starts_with("agy:")) || st.agents.iter().flatten().any(|a| a.id.starts_with("agy:")) || st.cfg.alerts.antigravity;
+            if has_agy {
+                f.add(20.0, |ui, r| {
+                    if let Some(app) = st.antigravity() {
+                        ui.picture(&IconRef::App(app.id.clone()), r.center(20.0, 20.0));
+                    } else {
+                        ui.p.icon(
+                            g::BOLT,
+                            r,
+                            14.0,
+                            if waits {
+                                c.warn
+                            } else if working {
+                                c.accent
+                            } else {
+                                c.dim
+                            },
+                        );
+                    }
+                });
+            } else {
+                f.icon(
+                    g::BOLT,
+                    14.0,
+                    if waits {
+                        c.warn
+                    } else if working {
+                        c.accent
+                    } else {
+                        c.dim
+                    },
+                );
+            }
+            if waits || working {
+                f.gap(5.0);
+                f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.4, if waits { c.warn } else { c.accent }));
+            }
             f.gap(6.0);
-            f.text(&format!("{n}"), 12.5, 600, c.text);
+            let lbl = if waits {
+                if busy.len() == 1 {
+                    tr("Waiting").into()
+                } else {
+                    format!("{} {}", busy.len(), tr("waiting"))
+                }
+            } else if working {
+                if busy.len() == 1 {
+                    tr("Working").into()
+                } else {
+                    format!("{} {}", busy.len(), tr("active"))
+                }
+            } else if all_n > 0 {
+                format!("{all_n}")
+            } else {
+                "Antigravity".into()
+            };
+            f.text(
+                &lbl,
+                12.5,
+                600,
+                if waits {
+                    c.warn
+                } else if working {
+                    c.text
+                } else {
+                    c.dim
+                },
+            );
         }
         "battery" => {
             if let Some(b) = &st.battery {
