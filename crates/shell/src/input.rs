@@ -383,25 +383,26 @@ impl App {
             self.keep_open(h);
         }
         win::capture(Some(h));
-        self.grab = match (&spot.act, button) {
+        match (&spot.act, button) {
             (Act::Slide(s), Button::Left) => {
                 let thick = spot.r.h > 26.0;
+                // Set Grab before applying the slide so BarScale won't tear down the window mid-click.
+                self.grab = Grab::Slide(s.clone(), r, thick);
                 self.slide(s, r, thick, x);
-                Grab::Slide(s.clone(), r, thick)
             }
             (Act::Field(f), Button::Left) => {
                 self.set_field(Some(*f));
                 self.place_caret(n, slot, *f, x, win::held(VK_SHIFT));
-                Grab::Text(*f, slot)
+                self.grab = Grab::Text(*f, slot);
             }
             _ => {
                 if button == Button::Left && matches!(slot, Slot::Bar(_)) {
                     self.squeeze(n, slot, true);
                 }
                 self.feel(n, slot, place, Some((x, y)));
-                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone(), take: spot.take }
+                self.grab = Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone(), take: spot.take };
             }
-        };
+        }
     }
     /// What was pressed gives way and lights up at that point; `None` when it is let go.
     fn feel(&mut self, n: usize, slot: Slot, place: Place, at: Option<(f32, f32)>) {
@@ -575,10 +576,10 @@ impl App {
             let _ = self.to.media.send(soul_platform::media::Cmd::Seek(t.position));
         }
         if matches!(s, Slide::BarScale) {
-            let open = self.shown.panel.clone();
-            self.start_over();
-            if let Some(p) = open {
-                self.open(p.what, Some(p.monitor), None);
+            let target = self.st.cfg.bar.scale.clamp(0.70, 1.35);
+            let stale = self.screens.iter().any(|sc| (sc.scale - sc.m.scale * target).abs() > 0.001);
+            if stale {
+                self.rebuild_keeping_panel();
             }
         }
     }

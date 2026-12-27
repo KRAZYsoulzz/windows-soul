@@ -1467,6 +1467,10 @@ impl App {
             if self.failed >= GIVE_BACK {
                 self.take_over();
             }
+            if !self.run.trial && self.st.cfg.general.replace_taskbar {
+                taskbar::cover();
+                self.after(Tick::Cover, 300);
+            }
             self.failed = 0;
         } else {
             self.after(Tick::Display, 2000);
@@ -2309,6 +2313,29 @@ impl App {
         self.apply_config_change(was);
     }
 
+    /// Rebuild all overlays (e.g. after a scale or edge change) while keeping the open panel and scroll position.
+    pub fn rebuild_keeping_panel(&mut self) {
+        let open = self.shown.panel.clone();
+        let saved_scroll = open
+            .as_ref()
+            .and_then(|p| self.screens.iter().find(|s| s.m.id == p.monitor))
+            .and_then(|s| s.surface(Slot::Sheet).or_else(|| s.surface(Slot::Pop)))
+            .map_or(0.0, |surf| surf.page.scroll_pos());
+        self.start_over();
+        // Stay in the settings at the same scroll position while trying things out.
+        if let Some(p) = open {
+            self.open(p.what.clone(), Some(p.monitor), None);
+            if saved_scroll > 0.0 {
+                self.aside();
+                self.refresh(topic::ALL);
+                if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == p.monitor) {
+                    let slot = if s.surface(Slot::Sheet).is_some() { Slot::Sheet } else { Slot::Pop };
+                    let _ = s.with(&self.st, self.motion, slot, |cx, surf| surf.page.set_scroll(cx, &p.what, saved_scroll));
+                }
+            }
+        }
+    }
+
     /// Apply side effects of moving from `was` to `self.st.cfg` (shared by UI edits and config.toml hot-reload).
     fn apply_config_change(&mut self, was: Config) {
         let now = self.st.cfg.clone();
@@ -2326,25 +2353,7 @@ impl App {
             || was.bar.edge != now.bar.edge
             || was.bar.all_screens != now.bar.all_screens
         {
-            let open = self.shown.panel.clone();
-            let saved_scroll = open
-                .as_ref()
-                .and_then(|p| self.screens.iter().find(|s| s.m.id == p.monitor))
-                .and_then(|s| s.surface(Slot::Sheet).or_else(|| s.surface(Slot::Pop)))
-                .map_or(0.0, |surf| surf.page.scroll_pos());
-            self.start_over();
-            // Stay in the settings at the same scroll position while trying things out.
-            if let Some(p) = open {
-                self.open(p.what.clone(), Some(p.monitor), None);
-                if saved_scroll > 0.0 {
-                    self.aside();
-                    self.refresh(topic::ALL);
-                    if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == p.monitor) {
-                        let slot = if s.surface(Slot::Sheet).is_some() { Slot::Sheet } else { Slot::Pop };
-                        let _ = s.with(&self.st, self.motion, slot, |cx, surf| surf.page.set_scroll(cx, &p.what, saved_scroll));
-                    }
-                }
-            }
+            self.rebuild_keeping_panel();
         }
         let g = |c: &Config| {
             let g = &c.general;
