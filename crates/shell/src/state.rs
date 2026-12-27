@@ -389,6 +389,8 @@ pub struct Toast {
     pub until: Instant,
     /// Where a click leads.
     pub to: To,
+    /// Stays in the pill until clicked instead of timing out (e.g. Antigravity finished/waiting).
+    pub sticky: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum To {
@@ -793,7 +795,7 @@ impl State {
     }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();
-        let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
+        let toast = self.toast.as_ref().filter(|t| t.sticky || t.until > now).map(|t| t.until);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
         if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
