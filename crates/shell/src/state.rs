@@ -247,6 +247,7 @@ pub enum Act {
     NoteOpen(u32),
     /// Show a thread of T3 Code.
     Agent(String),
+    DismissAgent(String),
     NoteDismiss(u32),
     NotesClear,
     CopyCode,
@@ -527,6 +528,8 @@ pub struct State {
     pub toast: Option<Toast>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
+    /// Agent notifications dismissed by the user (id -> phase when dismissed).
+    pub dismissed_agents: HashMap<String, Phase>,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
@@ -628,6 +631,7 @@ impl State {
             active: 0,
             attention: Default::default(),
             agents: None,
+            dismissed_agents: Default::default(),
             tasks: vec![],
             order: vec![],
             taskbar_pins: vec![],
@@ -840,14 +844,18 @@ impl State {
     pub fn has_topmost(&self, t: &Task) -> bool {
         t.windows.iter().any(|h| self.wins.iter().any(|w| w.hwnd == *h && w.topmost))
     }
+    /// Agents that haven't been dismissed at their current phase.
+    pub fn visible_agents(&self) -> Vec<&Agent> {
+        self.agents.iter().flatten().filter(|a| self.dismissed_agents.get(&a.id) != Some(&a.phase)).collect()
+    }
     /// The agents that wait for the user, or else those at work, if that is of interest.
     pub fn busy_agents(&self) -> Vec<&Agent> {
-        let all = || self.agents.iter().flatten();
-        let waiting: Vec<_> = all().filter(|a| a.phase.waits()).collect();
+        let visible = self.visible_agents();
+        let waiting: Vec<_> = visible.iter().copied().filter(|a| a.phase.waits()).collect();
         if !waiting.is_empty() {
             return waiting;
         }
-        all().filter(|a| a.phase == Phase::Working && (self.cfg.alerts.agents == Agents::All || (self.cfg.alerts.antigravity && a.id.starts_with("agy:")))).collect()
+        visible.into_iter().filter(|a| a.phase == Phase::Working && (self.cfg.alerts.agents == Agents::All || (self.cfg.alerts.antigravity && a.id.starts_with("agy:")))).collect()
     }
     /// Does a program want the user?
     pub fn alert(&self, t: &Task) -> bool {

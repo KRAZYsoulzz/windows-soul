@@ -315,6 +315,15 @@ impl App {
                 }
                 self.todos_changed();
             }
+            Act::DismissAgent(id) => {
+                if let Some(phase) = self.st.agents.iter().flatten().find(|a| a.id == id).map(|a| a.phase) {
+                    self.st.dismissed_agents.insert(id.clone(), phase);
+                }
+                if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
+                    self.st.toast = None;
+                }
+                self.dirty |= topic::APPS | topic::PILL | topic::VIEW;
+            }
             Act::Agent(id) => {
                 if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
                     self.st.toast = None;

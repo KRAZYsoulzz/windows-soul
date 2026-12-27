@@ -845,7 +845,7 @@ fn pill(f: &mut Flow, st: &State) {
         }
         Pill::Agents => {
             let list = st.busy_agents();
-            let fallback = st.agents.iter().flatten().find(|a| a.id.starts_with("agy:"));
+            let fallback = st.visible_agents().into_iter().find(|a| a.id.starts_with("agy:"));
             let (waits, is_agy, title, sub) = if let Some(a) = list.first() {
                 let waits = a.phase.waits();
                 let n = list.len() as u64;

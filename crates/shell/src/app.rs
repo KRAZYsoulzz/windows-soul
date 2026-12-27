@@ -2193,6 +2193,12 @@ impl App {
     /// Agents have moved on. What matters most is told, unless the user is already looking at it.
     fn agents(&mut self, now: Option<Vec<Agent>>) {
         let was = std::mem::replace(&mut self.st.agents, now);
+        if let Some(list) = &self.st.agents {
+            // Re-show a dismissed agent automatically if it transitions to a new phase or disappears.
+            self.st.dismissed_agents.retain(|id, phase| list.iter().any(|a| a.id == *id && a.phase == *phase));
+        } else {
+            self.st.dismissed_agents.clear();
+        }
         self.dirty |= topic::APPS | topic::PILL | topic::VIEW;
         let (Some(was), Some(now)) = (was, &self.st.agents) else { return };
         let mut news = soul_core::agents::news(&was, now);

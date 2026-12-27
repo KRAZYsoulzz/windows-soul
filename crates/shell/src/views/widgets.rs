@@ -580,7 +580,7 @@ fn agents_panel(ui: &mut Ui, mut a: Rect) {
     ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Alerts)));
     ui.text(tr("AI Agents"), head, 15.0, 600, c.text);
     a.cut_top(8.0);
-    let list = st.agents.as_deref().unwrap_or(&[]);
+    let list = st.visible_agents();
     if list.is_empty() {
         ui.empty(a, g::BOLT, tr("No active agents"), tr("Antigravity and T3 Code sessions appear here automatically"));
         return;
@@ -590,12 +590,15 @@ fn agents_panel(ui: &mut Ui, mut a: Rect) {
 
 fn agents_body(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
-    let list = st.agents.as_deref().unwrap_or(&[]);
+    let list = st.visible_agents();
     for ag in list {
         let r = a.cut_top(52.0).inset(0.0, 3.0);
         ui.card(r);
-        ui.spot(r, &ag.title, 14.0, Act::Agent(ag.id.clone()));
         let mut q = r.inset(12.0, 6.0);
+        let close_r = q.cut_right(26.0).center(24.0, 24.0);
+        let open_r = rect(r.x, r.y, (close_r.x - r.x - 4.0).max(0.0), r.h);
+        ui.spot(open_r, &ag.title, 14.0, Act::Agent(ag.id.clone()));
+        ui.icon_button(close_r, g::CLOSE, &format!("{} {}", tr("Close"), ag.title), Act::DismissAgent(ag.id.clone()));
         let icon_r = q.cut_left(28.0).center(26.0, 26.0);
         if ag.id.starts_with("agy:") {
             if let Some(app) = st.antigravity() {
