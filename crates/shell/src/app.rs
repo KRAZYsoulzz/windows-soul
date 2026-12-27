@@ -611,7 +611,7 @@ impl App {
             Tick::Cover => taskbar::cover(),
             Tick::Tip => self.show_tip(),
             Tick::Unhover => {
-                if self.soft {
+                if self.soft && self.shown.menu.is_none() {
                     self.close(false);
                 }
             }
@@ -2041,6 +2041,7 @@ impl App {
     pub fn open_menu(&mut self, what: What, monitor: isize, x: f32, y: f32) {
         self.shown.tip = None;
         self.cancel(Tick::Tip);
+        self.cancel(Tick::Unhover);
         self.focus = None;
         self.shown.menu = Some(Panel { what, monitor, from: rect(x, y, 0.0, 0.0) });
         self.dirty |= topic::VIEW;

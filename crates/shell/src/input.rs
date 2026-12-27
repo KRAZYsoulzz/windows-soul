@@ -300,6 +300,7 @@ impl App {
                 false
             };
             match (&target, self.panel()) {
+                _ if self.shown.menu.is_some() => self.cancel(Tick::Unhover),
                 (Some(a), Some(b)) if a == b => self.cancel(Tick::Unhover),
                 // Inside the safe diagonal corridor: give the user extra grace to reach the popup.
                 (Some(_), Some(_)) if in_safe_corridor => {
