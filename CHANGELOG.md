@@ -2,6 +2,17 @@
 
 What is under a version here becomes the text of its release, and what Windows Soul shows before it updates.
 
+## 0.6.1
+
+### Fixed
+
+- **Live HUD Scale Slider** — Dragging the Fine scale slider now rescales the bar and all panels smoothly in place without tearing down windows, snapping back, or flashing the Windows taskbar behind it; the reserved AppBar strip updates cleanly on release.
+
+### Improved
+
+- **Antigravity Conversation Jump & Hearth Sync** — Clicking an Antigravity conversation jumps directly to it, plus live native Hearth passcode sync.
+- **Widgets & Stability** — Trimmed redundant widgets (50 -> 35) and hardened Soul Beam, popups, scrolling, and config hot-reload.
+
 ## 0.6.0
 
 ### New
