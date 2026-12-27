@@ -266,6 +266,13 @@ impl Overlay {
         (x as f32 / self.scale, y as f32 / self.scale)
     }
 
+    /// Update the logical scale and viewport dimensions in place without recreating windows or dropping the AppBar strip.
+    pub fn set_scale(&mut self, st: &State) {
+        self.scale = self.m.scale * st.cfg.bar.scale.clamp(0.70, 1.35);
+        self.ctx.w = self.m.w as f32 / self.scale;
+        self.ctx.h = self.m.h as f32 / self.scale;
+    }
+
     /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
     pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>) -> Result<()> {
         let backdrop = match wall {

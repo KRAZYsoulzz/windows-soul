@@ -33,8 +33,8 @@ pub enum Grab {
         drag: Option<String>,
         take: Option<u64>,
     },
-    /// The slider and its box, and whether it is one of the thick ones.
-    Slide(Slide, Rect, bool),
+    /// The slider, its box at grab-time scale, the grab-time scale, and whether it is one of the thick ones.
+    Slide(Slide, Rect, f32, bool),
     Text(Field, Slot),
     /// An app being moved along the bar.
     App(String, isize),
@@ -153,9 +153,11 @@ impl App {
                     _ => {}
                 }
             }
-            Grab::Slide(s, r, thick) => {
-                let (s, r, thick) = (s.clone(), *r, *thick);
-                self.slide(&s, r, thick, x);
+            Grab::Slide(s, r, grab_scale, thick) => {
+                let (s, r, grab_scale, thick) = (s.clone(), *r, *grab_scale, *thick);
+                // Keep pointer math in the grab-time coordinate space so live BarScale changes never snap back.
+                let fixed_x = x * (self.screens[n].scale / grab_scale);
+                self.slide(&s, r, thick, fixed_x);
             }
             Grab::Text(f, slot) => {
                 let (f, slot) = (*f, *slot);
@@ -386,8 +388,8 @@ impl App {
         match (&spot.act, button) {
             (Act::Slide(s), Button::Left) => {
                 let thick = spot.r.h > 26.0;
-                // Set Grab before applying the slide so BarScale won't tear down the window mid-click.
-                self.grab = Grab::Slide(s.clone(), r, thick);
+                let grab_scale = self.screens[n].scale;
+                self.grab = Grab::Slide(s.clone(), r, grab_scale, thick);
                 self.slide(s, r, thick, x);
             }
             (Act::Field(f), Button::Left) => {
@@ -576,11 +578,8 @@ impl App {
             let _ = self.to.media.send(soul_platform::media::Cmd::Seek(t.position));
         }
         if matches!(s, Slide::BarScale) {
-            let target = self.st.cfg.bar.scale.clamp(0.70, 1.35);
-            let stale = self.screens.iter().any(|sc| (sc.scale - sc.m.scale * target).abs() > 0.001);
-            if stale {
-                self.rebuild_keeping_panel();
-            }
+            // Update the reserved AppBar strip once the drag ends (visual scaling already happened live).
+            self.reserve();
         }
     }
 

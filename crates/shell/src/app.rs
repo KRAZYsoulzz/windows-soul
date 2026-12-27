@@ -1413,6 +1413,20 @@ impl App {
         }
         self.dirty = topic::ALL;
     }
+    /// Rescale all overlays live without destroying windows, losing mouse capture, or flashing the taskbar.
+    pub fn rescale(&mut self, update_strip: bool) {
+        let solid = self.solid();
+        for s in &mut self.screens {
+            s.set_scale(&self.st);
+            let wall = self.walls.get(&s.m.id).filter(|_| self.st.cfg.look.glass == Glass::Wallpaper);
+            let _ = s.restyle(&self.st, self.motion, solid, wall);
+        }
+        if update_strip {
+            self.reserve();
+        }
+        self.refresh(topic::ALL);
+        self.dirty = topic::ALL;
+    }
     pub fn wallpaper(&self) {
         let v = if self.st.cfg.look.glass == Glass::Wallpaper { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
         let main = self.screens.first().map_or((0, 0), |s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
@@ -1526,7 +1540,7 @@ impl App {
         self.reserve();
     }
     /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
-    fn reserve(&mut self) {
+    pub fn reserve(&mut self) {
         let c = &self.st.cfg;
         wins::FOLLOW.store(c.bar.hide == Hide::Covered, Relaxed);
         let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
@@ -2349,10 +2363,12 @@ impl App {
             }
             self.after(Tick::Restyle, 25);
         }
-        if (was.bar.scale - now.bar.scale).abs() > 0.001 && !matches!(self.grab, crate::input::Grab::Slide(Slide::BarScale, ..))
-            || was.bar.edge != now.bar.edge
-            || was.bar.all_screens != now.bar.all_screens
-        {
+        let bar_scale_changed = (was.bar.scale - now.bar.scale).abs() > 0.001;
+        let dragging_scale = matches!(self.grab, crate::input::Grab::Slide(Slide::BarScale, ..));
+        if bar_scale_changed && was.bar.edge == now.bar.edge && was.bar.all_screens == now.bar.all_screens {
+            // Live in-place rescale: no window teardown, no taskbar flash, and keep the AppBar strip steady while dragging.
+            self.rescale(!dragging_scale);
+        } else if was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
             self.rebuild_keeping_panel();
         }
         let g = |c: &Config| {
