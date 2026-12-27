@@ -845,9 +845,22 @@ fn pill(f: &mut Flow, st: &State) {
         }
         Pill::Agents => {
             let list = st.busy_agents();
-            let Some(a) = list.first() else { return };
-            let waits = a.phase.waits();
-            let is_agy = a.id.starts_with("agy:");
+            let fallback = st.agents.iter().flatten().find(|a| a.id.starts_with("agy:"));
+            let (waits, is_agy, title, sub) = if let Some(a) = list.first() {
+                let waits = a.phase.waits();
+                let n = list.len() as u64;
+                let title = match n {
+                    1 => a.title.clone(),
+                    _ if waits => plural(n, "agent waits for you", "agents wait for you", ["agent czeka na Ciebie", "agenci czekają na Ciebie", "agentów czeka na Ciebie"]),
+                    _ => plural(n, "agent at work", "agents at work", ["agent pracuje", "agenci pracują", "agentów pracuje"]),
+                };
+                (waits, a.id.starts_with("agy:"), title, (n == 1).then_some(doing(a.phase)))
+            } else if let Some(a) = fallback {
+                let sub = if a.phase == Phase::Done { tr("Finished") } else { "Ready" };
+                (false, true, a.title.clone(), Some(sub))
+            } else {
+                (false, true, "Antigravity".into(), Some("Ready"))
+            };
             f.gap(11.0);
             f.add(26.0, |ui, r| {
                 if is_agy {
@@ -863,19 +876,13 @@ fn pill(f: &mut Flow, st: &State) {
                 }
             });
             f.gap(10.0);
-            let n = list.len() as u64;
-            let title = match n {
-                1 => a.title.clone(),
-                _ if waits => plural(n, "agent waits for you", "agents wait for you", ["agent czeka na Ciebie", "agenci czekają na Ciebie", "agentów czeka na Ciebie"]),
-                _ => plural(n, "agent at work", "agents at work", ["agent pracuje", "agenci pracują", "agentów pracuje"]),
-            };
             let w = f.sh.measure(&title, 13.0, 600, None).0.ceil() + 2.0;
             f.add(w.clamp(60.0, 230.0), |ui, r| {
-                if n > 1 {
+                let Some(sub) = sub else {
                     return ui.text(&title, r, 13.0, 600, if waits { c.warn } else { c.text });
-                }
+                };
                 ui.text(&title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
-                ui.text(doing(a.phase), rect(r.x, 23.0, r.w, 16.0), 11.5, 400, if waits { c.warn } else { c.dim });
+                ui.text(sub, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, if waits { c.warn } else { c.dim });
             });
             f.gap(18.0);
         }

@@ -810,7 +810,7 @@ impl State {
             Pill::Timer
         } else if self.track.as_ref().is_some_and(|t| t.playing) {
             Pill::Media
-        } else if !self.busy_agents().is_empty() {
+        } else if !self.busy_agents().is_empty() || (self.cfg.alerts.antigravity && self.antigravity_open()) {
             Pill::Agents
         } else if let Some(i) = self.next_event() {
             Pill::Next(i)
@@ -831,6 +831,10 @@ impl State {
     /// Whether an Antigravity window is currently focused.
     pub fn antigravity_active(&self) -> bool {
         self.wins.iter().find(|w| w.hwnd == self.active).is_some_and(|w| w.exe.to_ascii_lowercase().contains("antigravity") || w.title.to_ascii_lowercase().contains("antigravity"))
+    }
+    /// Whether any Antigravity window is currently open.
+    pub fn antigravity_open(&self) -> bool {
+        self.wins.iter().any(|w| w.exe.to_ascii_lowercase().contains("antigravity") || w.title.to_ascii_lowercase().contains("antigravity"))
     }
     /// Whether any window of `t` is pinned Always-on-Top.
     pub fn has_topmost(&self, t: &Task) -> bool {
