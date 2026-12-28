@@ -12,7 +12,77 @@ const PAD: f32 = 16.0;
 const TRAY_COLS: usize = 8;
 
 fn tray(st: &State) -> Vec<usize> {
-    st.tray.iter().enumerate().filter(|(_, i)| !i.hidden && !i.of_windows() && i.image.is_some()).map(|(i, _)| i).collect()
+    st.tray
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| {
+            if i.hidden || i.of_windows() {
+                return false;
+            }
+            let id = i.stable_id();
+            !st.cfg.bar.hidden_tray.contains(&id) && !st.cfg.bar.pinned_tray.contains(&id)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Visible, non-hidden tray icons pinned directly to the floating bar, in pin order.
+pub fn pinned_tray(st: &State) -> Vec<usize> {
+    let mut out = vec![];
+    for key in &st.cfg.bar.pinned_tray {
+        if st.cfg.bar.hidden_tray.contains(key) {
+            continue;
+        }
+        if let Some((idx, _)) = st.tray.iter().enumerate().find(|(_, i)| !i.hidden && !i.of_windows() && i.stable_id() == *key) {
+            if !out.contains(&idx) {
+                out.push(idx);
+            }
+        }
+    }
+    out
+}
+
+/// Human-readable label for a tray icon's `stable_id`, preferring a live icon's tooltip or exe name.
+pub fn tray_label(st: &State, stable_id: &str) -> String {
+    if let Some(t) = st.tray.iter().find(|i| i.stable_id() == stable_id) {
+        let tip = t.tip.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+        if !tip.is_empty() {
+            return tip.to_string();
+        }
+        if !t.exe.is_empty() {
+            let stem = soul_platform::util::file_stem(&t.exe);
+            if !stem.is_empty() {
+                return stem;
+            }
+        }
+    }
+    if let Some(rest) = stable_id.strip_prefix("exe:") {
+        let path = rest.rsplit_once(':').map_or(rest, |(p, _)| p);
+        let stem = soul_platform::util::file_stem(path);
+        if !stem.is_empty() {
+            return stem;
+        }
+    }
+    stable_id.to_string()
+}
+
+/// Render a single tray icon (or a clear fallback glyph when no bitmap is available)
+/// and register its click/menu/tooltip spot.
+pub fn draw_tray_icon(ui: &mut Ui, idx: usize, q: Rect, icon_size: f32, radius: f32) {
+    let t = &ui.st.tray[idx];
+    let tip = if t.tip.is_empty() { tr("App in the background").to_string() } else { t.tip.replace(['\r', '\n'], " ") };
+    let s = ui.spot(q, &tip, radius, Act::Tray(idx));
+    s.alt = Act::TrayMenu(idx);
+    // v4+ icons without NIF_SHOWTIP draw their own popup on NIN_POPUPOPEN.
+    if t.version < 4 || t.show_tip {
+        s.tip = Some(tip);
+    }
+    let ir = q.center(icon_size, icon_size);
+    if t.image.is_some() {
+        ui.picture(&IconRef::File(format!("tray:{idx}")), ir);
+    } else {
+        ui.p.icon(g::APPS, ir, icon_size * 0.8, ui.c.dim);
+    }
 }
 fn brightness(st: &State, ctx: Ctx) -> Option<&soul_platform::power::Screen> {
     st.screens.iter().find(|s| s.monitor == ctx.monitor)
@@ -27,6 +97,31 @@ fn brightness_never_controls_a_different_screen() {
     assert!(brightness(&st, ctx).is_none());
     st.screens.push(soul_platform::power::Screen { monitor: 1, level: 0.3 });
     assert_eq!(brightness(&st, ctx).unwrap().level, 0.3);
+}
+
+#[test]
+fn tray_filtering_keeps_bitmapless_and_splits_pinned_and_hidden() {
+    let look = soul_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+    let mut st = State::new(Default::default(), look);
+    let make = |uid: u32, exe: &str| {
+        let mut icon = soul_platform::tray::Icon::default();
+        icon.hwnd = 100 + uid as isize;
+        icon.uid = uid;
+        icon.tip = format!("App {uid}");
+        icon.show_tip = true;
+        icon.exe = exe.into();
+        icon.version = 4;
+        icon
+    };
+    st.tray.push(make(1, r"C:\Apps\Vpn.exe"));
+    st.tray.push(make(2, r"C:\Apps\Chat.exe"));
+    st.tray.push(make(3, r"C:\Apps\Noisy.exe"));
+    st.cfg.bar.pinned_tray = vec![st.tray[0].stable_id()];
+    st.cfg.bar.hidden_tray = vec![st.tray[2].stable_id()];
+    assert_eq!(pinned_tray(&st), vec![0]);
+    assert_eq!(tray(&st), vec![1]);
+    assert_eq!(tray_label(&st, &st.tray[2].stable_id()), "App 3");
+    assert_eq!(tray_label(&st, r"exe:c:\tools\helper.exe:9"), "helper");
 }
 
 pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
@@ -181,7 +276,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
     let ambient_on = st.ambient != soul_platform::ambient::Soundscape::Off;
     let tile_spec = |key: &str| -> (char, &'static str, Option<bool>, Act) {
         match key {
-            "quiet" => (g::BELL, tr("Quiet"), Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
+            "quiet" => (g::BELL, tr("Quiet"), Some(st.dnd_active()), Act::ToggleDnd),
             "focus" => (g::FOCUS, tr("Focus"), Some(focus), if focus { Act::TimerStop } else { Act::Focus }),
             "theme" => (
                 g::BRUSH,
@@ -230,13 +325,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
         ui.text(tr("In the background"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
         for row in icons.chunks(TRAY_COLS) {
             for (i, r) in row.iter().zip(a.cut_top(42.0).columns(TRAY_COLS, 0.0)) {
-                let t = &st.tray[*i];
-                let q = r.center(38.0, 38.0);
-                let tip = if t.tip.is_empty() { tr("App in the background").to_string() } else { t.tip.replace(['\r', '\n'], " ") };
-                let s = ui.spot(q, &tip, 11.0, Act::Tray(*i));
-                s.alt = Act::TrayMenu(*i);
-                s.tip = Some(tip);
-                ui.picture(&IconRef::File(format!("tray:{i}")), q.center(20.0, 20.0));
+                draw_tray_icon(ui, *i, r.center(38.0, 38.0), 20.0, 11.0);
             }
         }
         a.cut_top(8.0);
@@ -446,10 +535,25 @@ pub fn body(ui: &mut Ui, q: Quick) {
     match q {
         Quick::Wifi => {
             for w in &st.net.networks {
-                let r = a.cut_top(48.0).inset(0.0, 2.0);
-                let ask = w.secure && !w.known;
-                ui.spot(r, &w.ssid, 12.0, if w.connected { Act::Disconnect } else { Act::Connect(w.ssid.clone(), ask) }).role = Role::Radio(w.connected);
-                let mut r = r.inset(12.0, 0.0);
+                let mut row = a.cut_top(48.0).inset(0.0, 2.0);
+                let forget_rect = if w.known {
+                    let label = tr("Forget");
+                    let fw = ui.p.measure(label, 11.5, 600) + 16.0;
+                    let fr = row.cut_right(fw).center(fw, 26.0);
+                    row.cut_right(4.0);
+                    Some(fr)
+                } else {
+                    None
+                };
+                let act = if w.connected {
+                    Act::Disconnect
+                } else if w.security.is_enterprise() {
+                    Act::Url("ms-settings:network-wifi".into())
+                } else {
+                    Act::Connect(w.ssid.clone(), w.security.needs_password() && !w.known)
+                };
+                ui.spot(row, &w.ssid, 12.0, act).role = Role::Radio(w.connected);
+                let mut r = row.inset(12.0, 0.0);
                 ui.p.icon(g::WIFI[(w.signal as usize / 25).clamp(1, 4)], r.cut_left(20.0), 16.0, if w.connected { c.accent } else { c.text });
                 r.cut_left(12.0);
                 if w.secure {
@@ -457,12 +561,22 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 }
                 if w.connected {
                     ui.text(&w.ssid, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 600, c.text);
-                    ui.text(tr("Connected"), rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
+                    let sub = if w.security.is_enterprise() { tr("Connected · Enterprise") } else { tr("Connected") };
+                    ui.text(sub, rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
                 } else if st.net.failed.as_deref() == Some(&w.ssid) {
                     ui.text(&w.ssid, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 400, c.text);
                     ui.text(tr("Could not connect"), rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.warn);
+                } else if w.security.is_enterprise() {
+                    ui.text(&w.ssid, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 400, c.text);
+                    ui.text(tr("Enterprise · open Settings"), rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
                 } else {
                     ui.text(&w.ssid, r, 13.0, 400, c.text);
+                }
+                if let Some(fr) = forget_rect {
+                    let profile = if w.profile.is_empty() { w.ssid.clone() } else { w.profile.clone() };
+                    ui.p.fill(fr, 8.0, c.track);
+                    ui.center(tr("Forget"), fr, 11.5, 600, c.dim);
+                    ui.spot(fr, tr("Forget"), 8.0, Act::ForgetWifi(profile));
                 }
                 if st.wifi_ask.as_deref() == Some(&w.ssid) {
                     let mut f = a.cut_top(46.0).inset(0.0, 4.0);
@@ -476,7 +590,9 @@ pub fn body(ui: &mut Ui, q: Quick) {
             for d in &st.net.devices {
                 let row = a.cut_top(48.0).inset(0.0, 2.0);
                 ui.p.fill(row, 12.0, if d.connected { c.accent.alpha(0.18) } else { c.card });
-                ui.spot(row, &d.name, 12.0, Act::BluetoothToggle(d.id.clone(), d.name.clone(), !d.connected)).role = Role::Toggle(d.connected);
+                let can_toggle = d.can_toggle();
+                let act = if can_toggle { Act::BluetoothToggle(d.address.clone(), d.name.clone(), !d.connected) } else { Act::Url("ms-settings:bluetooth".into()) };
+                ui.spot(row, &d.name, 12.0, act).role = if can_toggle { Role::Toggle(d.connected) } else { Role::Button };
                 let mut r = row.inset(12.0, 0.0);
                 ui.p.icon(g::BLUETOOTH, r.cut_left(20.0), 15.0, if d.connected { c.accent } else { c.dim });
                 r.cut_left(12.0);
@@ -484,7 +600,13 @@ pub fn body(ui: &mut Ui, q: Quick) {
                     ui.right(&format!("{b}%"), r.cut_right(44.0), 12.5, 600, c.dim);
                 }
                 ui.text(&d.name, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 600, c.text);
-                ui.text(if d.connected { tr("Connected · click to disconnect") } else { tr("Paired · click to connect") }, rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
+                let sub = match (d.connected, can_toggle) {
+                    (true, true) => tr("Connected · click to disconnect"),
+                    (false, true) => tr("Paired · click to connect"),
+                    (true, false) => tr("Connected · manage in Settings"),
+                    (false, false) => tr("Paired · manage in Settings"),
+                };
+                ui.text(sub, rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
             }
         }
         Quick::Sound => {

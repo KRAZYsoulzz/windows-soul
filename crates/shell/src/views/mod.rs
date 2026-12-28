@@ -85,7 +85,7 @@ pub fn topics(w: &What) -> u32 {
     use topic::*;
     match w {
         What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS,
-        What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY,
+        What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY | TRAY | ICONS,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network) => STATS,
         What::Widget(I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network) => STATS | ICONS | NET,
@@ -266,6 +266,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Update => update::body(ui),
         What::Board => board::body(ui),
         What::Shelf => tools::shelf_body(ui),
+        What::Peek => tools::peek_body(ui),
         What::Beam => tools::beam_body(ui),
         What::Totp => tools::totp_body(ui),
         What::AppsMgr => tools::apps_mgr_body(ui),

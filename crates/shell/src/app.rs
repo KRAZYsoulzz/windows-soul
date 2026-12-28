@@ -86,6 +86,10 @@ pub enum Tick {
     Awake,
     /// Periodic latency probe (only while Network panel or Board is open).
     Ping,
+    /// Periodic localhost dev-port scan (only when `dev-ports` is visible on the bar or open in a panel).
+    DevPorts,
+    /// Periodic WinGet app update scan (only when `updates` is pinned or on the board).
+    AppUpdates,
     /// Multi-Monitor Window Rescue check after monitors settle post-wake/change.
     Rescue,
 }
@@ -96,6 +100,10 @@ const GIVE_BACK: u32 = 3;
 const CODE: Duration = Duration::from_secs(45);
 /// How often to look for a new version, in milliseconds.
 const LOOK: u64 = 6 * 60 * 60_000;
+/// How often to scan localhost dev ports while `dev-ports` is active, in milliseconds.
+const DEV_PORTS_POLL: u64 = 10_000;
+/// How often to check WinGet app updates while `updates` is active, in milliseconds.
+const UPDATES_POLL: u64 = 60 * 60_000;
 
 /// What must be written to disk.
 #[derive(Default)]
@@ -201,6 +209,8 @@ pub struct App {
     /// How many times in a row the screens could not be set up.
     failed: u32,
     pub tray_click: Option<(usize, Instant)>,
+    /// Currently hovered v4+ tray icon and last physical screen coordinates, for `NIN_POPUPCLOSE`.
+    pub tray_hover: Option<(tray::Icon, i32, i32)>,
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
     pub switch_all: Vec<isize>,
@@ -225,6 +235,8 @@ pub struct App {
     last_config_save: Instant,
     /// Running Soul Beam LAN server handle (None when off).
     beam: Option<os::beam::BeamHandle>,
+    /// Prior Windows Focus Assist level saved when a Focus timer starts, restored on stop/finish.
+    pub(crate) focus_prior: Option<notify::FocusLevel>,
     quit: bool,
 }
 
@@ -263,7 +275,7 @@ impl App {
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
             media: media::start(link.post(Msg::Track)),
-            net: net::start(link.post(Msg::Net)),
+            net: net::start(link.post(Msg::Net), link.post(Msg::BluetoothToggled)),
             notes: notify::start(link.post(Msg::Notes)),
             light: power::brightness(link.post(Msg::Screens)),
             stats: jobs::stats(&link),
@@ -311,6 +323,7 @@ impl App {
             said: (String::new(), Instant::now()),
             failed: 0,
             tray_click: None,
+            tray_hover: None,
             starting: vec![],
             switch_all: vec![],
             pasting: None,
@@ -325,6 +338,7 @@ impl App {
             pins_were: vec![],
             last_config_save: Instant::now(),
             beam: None,
+            focus_prior: None,
             quit: false,
         };
         a.tidy();
@@ -337,14 +351,14 @@ impl App {
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         util::watch_file(file("config.toml"), a.link.post(|()| Msg::ConfigReloaded));
-        os::files::warm_index();
+        os::files::warm_index(a.st.cfg.search.roots.clone());
         jobs::refresh_tweaks(&a.link, a.st.cfg.tweaks.guarded.clone());
         jobs::refresh_startup(&a.link);
         a.refresh_apps();
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Hearth, Tick::Game, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Hearth, Tick::Game, Tick::Github, Tick::Limits, Tick::Agents, Tick::DevPorts, Tick::AppUpdates, Tick::Look] {
             a.at(t, now);
         }
         a.arrived();
@@ -470,8 +484,61 @@ impl App {
             }
         }
         self.check_focus();
+        self.sync_tray_rects();
         self.demand();
         crate::uia::publish(self);
+    }
+
+    /// Convert a logical rect on `screen` into physical desktop coordinates.
+    pub fn screen_rect(screen: &Overlay, r: soul_core::Rect) -> tray::ScreenRect {
+        tray::ScreenRect {
+            left: screen.m.x + (r.x * screen.scale).round() as i32,
+            top: screen.m.y + (r.y * screen.scale).round() as i32,
+            right: screen.m.x + (r.right() * screen.scale).round() as i32,
+            bottom: screen.m.y + (r.bottom() * screen.scale).round() as i32,
+        }
+    }
+
+    /// Record the physical screen rectangles of all rendered tray icons (both pinned on the bar
+    /// and open in Quick Settings) plus the fallback Status island rectangle.
+    fn sync_tray_rects(&self) {
+        let active_mon = self.here();
+        let mut rects: Vec<tray::IconRect> = vec![];
+        let mut fallback: Option<tray::ScreenRect> = None;
+        let mut upsert = |icon: &tray::Icon, rect: tray::ScreenRect| {
+            let entry = tray::IconRect { hwnd: icon.hwnd, uid: icon.uid, guid: icon.guid, rect };
+            if let Some(slot) = rects.iter_mut().find(|e| if icon.guid != 0 && e.guid != 0 { e.guid == icon.guid } else { e.hwnd == icon.hwnd && e.uid == icon.uid }) {
+                *slot = entry;
+            } else {
+                rects.push(entry);
+            }
+        };
+        // Process non-active monitors first so the active monitor's coordinates take precedence.
+        let mut order: Vec<usize> = (0..self.screens.len()).collect();
+        order.sort_by_key(|&i| self.screens[i].m.id == active_mon);
+        for i in order {
+            let s = &self.screens[i];
+            if let Some(r) = s.island(Island::Status) {
+                fallback = Some(Self::screen_rect(s, r));
+            }
+            for slot in [Slot::Bar(Island::Status), Slot::Pop] {
+                let Some(surf) = s.surface(slot) else { continue };
+                if slot == Slot::Pop && surf.what != What::Quick(Quick::Main) {
+                    continue;
+                }
+                for p in surf.page.order() {
+                    if let (Some(spot), Some(place)) = (surf.page.spot(p), surf.page.place(p)) {
+                        if let Act::Tray(idx) = spot.act {
+                            if let Some(icon) = self.st.tray.get(idx) {
+                                let logical = place.offset(surf.rect.x, surf.rect.y);
+                                upsert(icon, Self::screen_rect(s, logical));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        tray::set_rects(rects, fallback);
     }
 
     /// Start and stop whatever costs something, depending on what is on show.
@@ -503,8 +570,10 @@ impl App {
         let home = self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Home | What::Board));
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
+        let totp_bar = bar && self.st.cfg.bar.order.contains(&Island::Card("totp")) && !self.st.totp_accounts.is_empty();
         let totp_live = matches!(self.panel(), Some(What::Totp | What::Card("totp" | "pomodoro" | "clock")))
             || (matches!(self.panel(), Some(What::Board)) && !self.st.totp_accounts.is_empty())
+            || totp_bar
             || self.st.totp_copied_id.is_some();
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
@@ -517,6 +586,12 @@ impl App {
             self.after(Tick::Ping, if self.st.pings.is_empty() { 150 } else { 2500 });
         } else if !want_ping {
             self.cancel(Tick::Ping);
+        }
+        let want_dev_ports = dev_ports_polling_active(&self.st.cfg, self.panel(), bar);
+        if want_dev_ports && !self.waiting(Tick::DevPorts) {
+            self.after(Tick::DevPorts, if self.st.dev_ports.is_empty() { 150 } else { DEV_PORTS_POLL });
+        } else if !want_dev_ports {
+            self.cancel(Tick::DevPorts);
         }
         // When does what the pill shows run out?
         let now = Instant::now();
@@ -563,7 +638,8 @@ impl App {
                     self.st.totp_copied_id = None;
                     extra |= topic::VIEW | topic::CLOCK;
                 }
-                let need_clock = matches!(self.panel(), Some(What::Totp | What::Board | What::Card("totp" | "pomodoro" | "clock")));
+                let need_clock = matches!(self.panel(), Some(What::Totp | What::Board | What::Card("totp" | "pomodoro" | "clock")))
+                    || (self.st.cfg.bar.order.contains(&Island::Card("totp")) && !self.st.totp_accounts.is_empty());
                 self.dirty |= extra | topic::TIMER | if need_clock { topic::CLOCK } else { 0 } | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
             }
             Tick::Stats => {
@@ -662,8 +738,7 @@ impl App {
                 }
             }
             Tick::Hearth => {
-                let active = self.st.cfg.bar.order.contains(&Island::Hearth) || self.panel() == Some(&What::Widget(Island::Hearth)) || self.st.cfg.board.widgets.iter().any(|w| w.id == "hearth");
-                if active {
+                if self.widget_active("hearth") {
                     let pref = if self.st.cfg.general.name.is_empty() { self.st.user.clone() } else { self.st.cfg.general.name.clone() };
                     jobs::hearth(&self.link, pref);
                     self.after(Tick::Hearth, 45_000);
@@ -671,7 +746,7 @@ impl App {
             }
             Tick::Game => {
                 let spec = self.st.cfg.feeds.sports_teams.trim().to_string();
-                let active = !spec.is_empty() && (self.st.cfg.bar.order.contains(&Island::Sports) || self.panel() == Some(&What::Widget(Island::Sports)));
+                let active = !spec.is_empty() && self.widget_active("sports");
                 if active {
                     jobs::sports_games(&self.link, spec);
                     let ms = if self.st.games.iter().any(|g| g.live) {
@@ -704,6 +779,24 @@ impl App {
             Tick::Agents => {
                 (self.agents_at, self.st.agents) = (None, None);
                 self.dirty |= topic::APPS | topic::PILL | topic::VIEW;
+            }
+            Tick::DevPorts => {
+                let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
+                if dev_ports_polling_active(&self.st.cfg, self.panel(), bar) {
+                    jobs::dev_ports(&self.link);
+                    self.after(Tick::DevPorts, DEV_PORTS_POLL);
+                }
+            }
+            Tick::AppUpdates => {
+                if self.widget_active("updates") {
+                    if !self.st.updates_busy {
+                        self.st.updates_busy = true;
+                        self.st.updates_status = tr("Scanning…").into();
+                        self.dirty |= topic::VIEW;
+                        jobs::check_app_updates(&self.link);
+                    }
+                    self.after(Tick::AppUpdates, UPDATES_POLL);
+                }
             }
             Tick::Update => {
                 if self.st.cfg.general.updates && !self.st.update.busy() {
@@ -957,6 +1050,11 @@ impl App {
                 if st.net != n {
                     st.net = n;
                     self.dirty |= topic::NET;
+                }
+            }
+            Msg::BluetoothToggled(outcome) => {
+                if outcome.started {
+                    self.say("Bluetooth", &format!("{}: {}", outcome.name, if outcome.connect { tr("Connecting…") } else { tr("Disconnecting…") }));
                 }
             }
             Msg::Screens(v) => {
@@ -1275,11 +1373,23 @@ impl App {
             Msg::PeekLoaded(data) => {
                 if let Some(p) = data {
                     st.peek_img = match &p.kind {
-                        os::peek::PeekKind::Image { pixels, .. } => Some(Bitmap::new(pixels.w, pixels.h, pixels.bgra.clone())),
+                        os::peek::PeekKind::Image { pixels, .. } | os::peek::PeekKind::Pdf { pixels, .. } | os::peek::PeekKind::Thumbnail { pixels, .. } => {
+                            Some(Bitmap::new(pixels.w, pixels.h, pixels.bgra.clone()))
+                        }
                         _ => None,
                     };
                     st.peek = Some(p);
                     self.open(What::Peek, Some(self.here()), None);
+                }
+            }
+            Msg::PeekPdfPage { path, rendered } => {
+                if let (Some(p), Some((page, page_count, pixels))) = (st.peek.as_mut(), rendered) {
+                    if p.path == path {
+                        st.peek_img = Some(Bitmap::new(pixels.w, pixels.h, pixels.bgra.clone()));
+                        let (width, height) = (pixels.w, pixels.h);
+                        p.kind = os::peek::PeekKind::Pdf { page, page_count, width, height, pixels };
+                        self.dirty |= topic::VIEW;
+                    }
                 }
             }
             Msg::ShelfZipped(res) => match res {
@@ -1910,6 +2020,12 @@ impl App {
                 if self.st.cfg.board.widgets.iter().any(|w| w.id == "hearth") {
                     self.after(Tick::Hearth, 0);
                 }
+                if self.st.cfg.board.widgets.iter().any(|w| w.id == "sports") && !self.waiting(Tick::Game) {
+                    self.after(Tick::Game, 0);
+                }
+                if self.st.cfg.board.widgets.iter().any(|w| w.id == "tweaks") {
+                    jobs::refresh_tweaks(&self.link, self.st.cfg.tweaks.guarded.clone());
+                }
                 if self.st.board_gallery {
                     self.set_field(Some(Field::BoardSearch));
                 }
@@ -2074,16 +2190,47 @@ impl App {
                 // Pictures of people go when their messages do.
                 let notes = &self.st.notes;
                 self.st.icons.borrow_mut().retain(|k, _| k.strip_prefix(FACE).is_none_or(|p| notes.iter().any(|n| n.face.as_ref().is_some_and(|f| f.path == p))));
+                self.st.drafts.retain(|f, _| !matches!(f, Field::NoteReply(id) if !notes.iter().any(|n| n.id == *id)));
+                if let Some(Field::NoteReply(id)) = self.st.field {
+                    if !notes.iter().any(|n| n.id == id) {
+                        self.set_field(None);
+                    }
+                }
                 let fresh: Vec<_> = self.st.notes.iter().filter(|n| new.contains(&n.id) && !self.st.cfg.alerts.muted.contains(&n.aumid)).cloned().collect();
                 for n in fresh.into_iter().rev() {
                     self.toast(n);
                 }
             }
+            notify::Event::FocusAssist { status, external } => {
+                if self.st.apply_focus_assist(status, external) {
+                    self.sync_focus_assist();
+                }
+                self.dirty |= topic::VIEW;
+            }
+            notify::Event::FallbackFocus { aumid, app } => {
+                if !aumid.is_empty() {
+                    let id = self.st.sender_id(&aumid, &app);
+                    self.focus_app(&id);
+                    self.close(false);
+                }
+            }
         }
         self.dirty |= topic::NOTES;
     }
+    /// Push the effective Soul quiet/focus state to Windows Focus Assist (non-blocking).
+    pub(crate) fn sync_focus_assist(&self) {
+        let active = self.st.dnd_active() || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none());
+        let level = if active { notify::FocusLevel::from(self.st.cfg.alerts.focus_profile) } else { notify::FocusLevel::Off };
+        let _ = self.to.notes.send(notify::Cmd::SetFocusAssist(level));
+    }
+    /// Restore Windows Focus Assist after a Focus timer stops or finishes.
+    pub(crate) fn restore_focus_assist(&mut self) {
+        let prior = self.focus_prior.take();
+        let target = if self.st.dnd_active() { notify::FocusLevel::from(self.st.cfg.alerts.focus_profile) } else { prior.unwrap_or(notify::FocusLevel::Off) };
+        let _ = self.to.notes.send(notify::Cmd::SetFocusAssist(target));
+    }
     pub fn quiet(&self) -> bool {
-        if self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none()) {
+        if self.st.dnd_active() || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none()) {
             return true;
         }
         // Auto-quiet apps (e.g. Zoom, Teams, OBS) silence non-urgent pill toasts while focused.
@@ -2131,7 +2278,7 @@ impl App {
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
-        let n = notify::Note { id: 0, app: soul_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None };
+        let n = notify::Note { id: 0, app: soul_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, actions: vec![], inputs: vec![] };
         self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender, sticky: false });
         crate::uia::announce(self, &format!("{title} {body}"));
         self.dirty |= topic::NOTES;
@@ -2147,14 +2294,20 @@ impl App {
                 }
                 drop(icons);
                 self.st.tray = v;
+                if let Some((old, _, _)) = &self.tray_hover {
+                    if !self.st.tray.iter().any(|i| i.same_identity(old)) {
+                        let (old, ox, oy) = self.tray_hover.take().unwrap();
+                        tray::hover(&old, false, ox, oy);
+                    }
+                }
                 self.dirty |= topic::TRAY;
             }
-            tray::Event::Balloon { hwnd, title, body } => {
+            tray::Event::Balloon { hwnd, title, body, info_flags: _, timeout: _ } => {
                 let exe = self.st.tray.iter().find(|i| i.hwnd == hwnd).and_then(|i| util::process_path(tray::owner_pid(i))).unwrap_or_default();
                 let id = self.st.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&exe)).map_or(exe, |a| a.id.clone());
                 if !self.st.cfg.alerts.muted.contains(&id) {
                     let app = self.st.app_name(&id);
-                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None });
+                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, actions: vec![], inputs: vec![] });
                 }
             }
         }
@@ -2187,12 +2340,18 @@ impl App {
             }
         }
     }
-    /// Whether background agent polling should run (Antigravity watching, alerts, or pinned AI Agents pill/widget).
+    /// Whether a catalog widget is pinned to the bar, placed on the board, or open in the active panel.
+    fn widget_active(&self, id: &'static str) -> bool {
+        let island = soul_core::widgets::find(id).map_or(Island::Card(id), |w| w.bar_island());
+        let target = crate::views::catalog::open_target(id);
+        let on_bar = self.st.cfg.bar.order.contains(&island);
+        let on_board = self.st.cfg.board.widgets.iter().any(|w| w.id == id);
+        let in_panel = self.panel().is_some_and(|p| *p == target || *p == What::Card(id));
+        on_bar || on_board || in_panel
+    }
+    /// Whether background agent polling should run (Antigravity watching, alerts, or active AI Agents widget).
     fn watches_agents(&self) -> bool {
-        self.st.cfg.alerts.agents != Agents::Off
-            || self.st.cfg.alerts.antigravity
-            || self.st.cfg.bar.order.contains(&Island::Card("ai-agents"))
-            || self.st.cfg.board.widgets.iter().any(|w| w.id == "ai-agents")
+        self.st.cfg.alerts.agents != Agents::Off || self.st.cfg.alerts.antigravity || self.widget_active("ai-agents")
     }
     /// Agents have moved on. What matters most is told, unless the user is already looking at it.
     fn agents(&mut self, now: Option<Vec<Agent>>) {
@@ -2314,6 +2473,9 @@ impl App {
 
     fn timer_done(&mut self) {
         let Some(t) = self.st.timer.take() else { return };
+        if t.focus {
+            self.restore_focus_assist();
+        }
         unsafe {
             let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
         }
@@ -2422,6 +2584,12 @@ impl App {
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
         }
+        if was.alerts.do_not_disturb != now.alerts.do_not_disturb || was.alerts.focus_profile != now.alerts.focus_profile {
+            if was.alerts.do_not_disturb != now.alerts.do_not_disturb {
+                self.st.focus_override = None;
+            }
+            self.sync_focus_assist();
+        }
         if was.weather.town != now.weather.town {
             self.st.weather = None;
             self.st.towns.clear();
@@ -2431,18 +2599,44 @@ impl App {
             self.st.events.clear();
             self.later(Tick::Calendars, 0);
         }
+        if was.search.roots != now.search.roots {
+            os::files::set_roots(now.search.roots.clone());
+        }
         if was.alerts.agents != now.alerts.agents || was.alerts.antigravity != now.alerts.antigravity || was.alerts.agent_providers != now.alerts.agent_providers {
             self.after(Tick::Agents, 0);
         }
-        if was.bar.order != now.bar.order {
-            if now.bar.order.contains(&Island::Hearth) {
+        if was.bar.order != now.bar.order || was.board.widgets != now.board.widgets {
+            if self.widget_active("hearth") && !self.waiting(Tick::Hearth) {
                 self.after(Tick::Hearth, 0);
             }
-            if now.bar.order.contains(&Island::Sports) {
+            if self.widget_active("sports") && !self.waiting(Tick::Game) {
                 self.after(Tick::Game, 0);
             }
-            if now.bar.order.contains(&Island::Card("ai-agents")) {
+            if self.watches_agents() {
+                if !self.waiting(Tick::Agents) {
+                    self.after(Tick::Agents, 0);
+                }
+            } else {
                 self.after(Tick::Agents, 0);
+            }
+            let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
+            if dev_ports_polling_active(&self.st.cfg, self.panel(), bar) {
+                if !self.waiting(Tick::DevPorts) {
+                    self.after(Tick::DevPorts, 0);
+                }
+            } else {
+                self.cancel(Tick::DevPorts);
+            }
+            if self.widget_active("updates") {
+                if !self.waiting(Tick::AppUpdates) {
+                    self.after(Tick::AppUpdates, 0);
+                }
+            } else {
+                self.cancel(Tick::AppUpdates);
+            }
+            let had_tweaks = was.bar.order.contains(&Island::Card("tweaks")) || was.board.widgets.iter().any(|w| w.id == "tweaks");
+            if !had_tweaks && self.widget_active("tweaks") {
+                jobs::refresh_tweaks(&self.link, self.st.cfg.tweaks.guarded.clone());
             }
         }
         if was.ai != now.ai {
@@ -2613,6 +2807,15 @@ impl App {
     }
 }
 
+/// Whether localhost dev-port polling should run: only when `dev-ports` is pinned to a visible bar,
+/// or when the Win+W board (containing `dev-ports`) or the standalone `dev-ports` card is open.
+fn dev_ports_polling_active(cfg: &Config, panel: Option<&What>, bar_visible: bool) -> bool {
+    let on_bar = bar_visible && cfg.bar.order.contains(&Island::Card("dev-ports"));
+    let on_open_board = panel == Some(&What::Board) && cfg.board.widgets.iter().any(|w| w.id == "dev-ports");
+    let on_open_card = panel == Some(&What::Card("dev-ports"));
+    on_bar || on_open_board || on_open_card
+}
+
 /// Start the interface and stay in it until the end.
 pub fn start(run: Run) -> Result<()> {
     unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
@@ -2623,4 +2826,36 @@ pub fn start(run: Run) -> Result<()> {
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
     App::new(run)?.main_loop();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soul_core::config::PinnedWidget;
+
+    #[test]
+    fn dev_ports_polling_pauses_when_board_and_bar_pill_are_hidden() {
+        let mut cfg = Config::default();
+        if !cfg.board.widgets.iter().any(|w| w.id == "dev-ports") {
+            cfg.board.widgets.push(PinnedWidget { id: "dev-ports".into(), size: soul_core::config::WidgetSize::Compact });
+        }
+        cfg.bar.order.retain(|i| *i != Island::Card("dev-ports"));
+
+        // Closed board & unpinned bar pill -> paused even when on the board.
+        assert!(!dev_ports_polling_active(&cfg, None, true));
+        assert!(!dev_ports_polling_active(&cfg, Some(&What::Home), true));
+
+        // Opening Win+W board or the standalone card resumes polling.
+        assert!(dev_ports_polling_active(&cfg, Some(&What::Board), true));
+        assert!(dev_ports_polling_active(&cfg, Some(&What::Card("dev-ports")), false));
+
+        // Removing dev-ports from the board keeps it paused even while the board is open.
+        cfg.board.widgets.retain(|w| w.id != "dev-ports");
+        assert!(!dev_ports_polling_active(&cfg, Some(&What::Board), true));
+
+        // Pinning dev-ports to the bar polls only while the bar is visible.
+        cfg.bar.order.push(Island::Card("dev-ports"));
+        assert!(dev_ports_polling_active(&cfg, None, true));
+        assert!(!dev_ports_polling_active(&cfg, None, false));
+    }
 }
