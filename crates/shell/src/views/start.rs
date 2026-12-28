@@ -32,6 +32,14 @@ fn searching(st: &State) -> bool {
     !st.draft(Field::Search).trim().is_empty()
 }
 
+/// Height of the inline expanded folder card when a Start folder is open.
+fn folder_panel_height(st: &State) -> f32 {
+    let Some(fid) = st.start_folder.as_deref() else { return 0.0 };
+    let Some(f) = st.cfg.bar.start_folders.iter().find(|f| f.id == fid) else { return 0.0 };
+    let rows = f.apps.len().div_ceil(COLS).max(1) as f32;
+    12.0 + 46.0 + rows * TILE + 12.0
+}
+
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     if searching(st) {
         let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE);
@@ -40,10 +48,11 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
     }
     let pins = pinned(st).len().div_ceil(COLS).clamp(1, 3) as f32;
+    let folder_h = folder_panel_height(st);
     let recent = if st.cfg.search.recent { st.recent.len().min(6).div_ceil(2) as f32 } else { 0.0 };
     // Pins, recent files and the beginning of all apps, so that it is clear there is more below.
     let apps = if listed(st).is_empty() { 0.0 } else { 34.0 + 2.4 * TILE };
-    let list = 30.0 + pins * TILE + if recent > 0.0 { 34.0 + recent * 48.0 } else { 0.0 } + apps;
+    let list = 30.0 + pins * TILE + folder_h + if recent > 0.0 { 34.0 + recent * 48.0 } else { 0.0 } + apps;
     (640.0, (PAD + 48.0 + 12.0 + list + 10.0 + 40.0 + PAD).min(ctx.h - 24.0))
 }
 
@@ -60,6 +69,7 @@ pub fn draw(ui: &mut Ui) {
     a.cut_bottom(10.0);
     let list = 30.0
         + pinned(st).len().div_ceil(COLS).max(1) as f32 * TILE
+        + folder_panel_height(st)
         + if recent(st) > 0 { 34.0 + recent(st).div_ceil(2) as f32 * 48.0 } else { 0.0 }
         + if listed(st).is_empty() { 0.0 } else { 34.0 + listed(st).len().div_ceil(COLS) as f32 * TILE };
     ui.out.body = Some((a, list));
@@ -90,13 +100,35 @@ fn recent(st: &State) -> usize {
     }
 }
 
-fn tile(ui: &mut Ui, r: Rect, id: &str) {
+fn tile(ui: &mut Ui, r: Rect, id: &str, drag: Option<String>) {
     let name = ui.st.app_name(id);
     let q = r.inset(4.0, 3.0);
-    ui.spot(q, &name, 16.0, Act::Launch(id.into())).alt = Act::Open(What::Menu(Menu::StartApp(id.into())));
+    let s = ui.spot(q, &name, 16.0, Act::Launch(id.into()));
+    s.alt = Act::Open(What::Menu(Menu::StartApp(id.into())));
+    s.drag = drag;
     let key = ui.st.cfg.bar.icons.get(id).map_or(id, |s| s.as_str());
     ui.picture(&IconRef::App(key.into()), rect(q.cx() - 20.0, q.y + 12.0, 40.0, 40.0));
     ui.center(&name, rect(q.x + 5.0, q.bottom() - 28.0, q.w - 10.0, 20.0), 12.0, 400, ui.c.text);
+}
+
+fn folder_tile(ui: &mut Ui, r: Rect, folder: &soul_core::config::StartFolder, entry: &str, open: bool) {
+    let c = ui.c;
+    let q = r.inset(4.0, 3.0);
+    let s = ui.spot(q, &folder.name, 16.0, Act::StartFolderOpen(folder.id.clone()));
+    s.alt = Act::Open(What::Menu(Menu::StartFolder(folder.id.clone())));
+    s.drag = Some(format!("pin:{entry}"));
+    let box_r = rect(q.cx() - 22.0, q.y + 10.0, 44.0, 44.0);
+    ui.p.fill(box_r, 12.0, if open { c.accent.alpha(0.22) } else { c.track });
+    ui.p.stroke(box_r, 12.0, 1.0, if open { c.accent } else { c.line });
+    // 2×2 mini-icon preview of up to 4 apps inside the folder.
+    for (idx, app_id) in folder.apps.iter().take(4).enumerate() {
+        let col = (idx % 2) as f32;
+        let row = (idx / 2) as f32;
+        let mini = rect(box_r.x + 4.5 + col * 18.0, box_r.y + 4.5 + row * 18.0, 17.0, 17.0);
+        let key = ui.st.cfg.bar.icons.get(app_id).map_or(app_id.as_str(), |s| s.as_str());
+        ui.picture(&IconRef::App(key.into()), mini);
+    }
+    ui.center(&folder.name, rect(q.x + 5.0, q.bottom() - 28.0, q.w - 10.0, 20.0), 12.0, 500, if open { c.accent } else { c.text });
 }
 
 pub fn body(ui: &mut Ui) {
@@ -104,12 +136,52 @@ pub fn body(ui: &mut Ui) {
     let mut a = ui.p.area();
     ui.text(tr("Pinned"), a.cut_top(30.0).inset(6.0, 0.0), 13.0, 600, c.dim);
     let pins = pinned(st);
+    let drag_target = st.start_drag.as_ref().and_then(|d| d.target.clone());
     if pins.is_empty() {
         ui.text(tr("Right-click an app to pin it here"), a.cut_top(TILE).inset(6.0, 0.0), 13.0, 400, c.faint);
     }
-    for row in pins.chunks(COLS) {
-        for (id, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
-            tile(ui, r, id);
+    for (row_idx, row) in pins.chunks(COLS).enumerate() {
+        for (col_idx, (entry, r)) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)).enumerate() {
+            let idx = row_idx * COLS + col_idx;
+            if let Some(fid) = soul_core::start_pins::folder_id(entry) {
+                if let Some(folder) = st.cfg.bar.start_folders.iter().find(|f| f.id == fid) {
+                    let open = st.start_folder.as_deref() == Some(fid);
+                    folder_tile(ui, r, folder, entry, open);
+                }
+            } else {
+                tile(ui, r, entry, Some(format!("pin:{entry}")));
+            }
+            match &drag_target {
+                Some(StartDrop::Group(target)) if target == entry => {
+                    ui.p.stroke(r.inset(4.0, 3.0), 16.0, 2.0, c.accent);
+                }
+                Some(StartDrop::Reorder(to)) | Some(StartDrop::Extract(Some(to))) if *to == idx => {
+                    ui.p.fill(rect(r.x + 1.0, r.y + 10.0, 3.0, r.h - 20.0), 1.5, c.accent);
+                }
+                _ => {}
+            }
+        }
+    }
+    // Inline expanded Start folder panel with editable name and draggable member apps.
+    if let Some(fid) = st.start_folder.as_deref() {
+        if let Some(folder) = st.cfg.bar.start_folders.iter().find(|f| f.id == fid) {
+            a.cut_top(6.0);
+            let h = folder_panel_height(st) - 12.0;
+            let card = a.cut_top(h).inset(4.0, 0.0);
+            ui.card(card);
+            let mut inner = card.inset(10.0, 8.0);
+            let mut hdr = inner.cut_top(36.0);
+            let close_r = hdr.cut_right(36.0);
+            ui.icon_button(close_r.center(32.0, 32.0), g::CLOSE, tr("Close"), Act::StartFolderClose);
+            hdr.cut_right(6.0);
+            ui.field(hdr, Field::FolderName, tr("Folder name"), Some(g::FOLDER), 13.5);
+            inner.cut_top(4.0);
+            for row in folder.apps.chunks(COLS) {
+                for (app_id, r) in row.iter().zip(inner.cut_top(TILE).columns(COLS, 0.0)) {
+                    tile(ui, r, app_id, Some(format!("in:{fid}:{app_id}")));
+                }
+            }
+            a.cut_top(6.0);
         }
     }
     if recent(st) > 0 {
@@ -131,7 +203,7 @@ pub fn body(ui: &mut Ui) {
     }
     for row in listed(st).chunks(COLS) {
         for (app, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
-            tile(ui, r, &app.id);
+            tile(ui, r, &app.id, None);
         }
     }
 }

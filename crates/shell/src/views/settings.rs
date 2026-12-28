@@ -259,8 +259,19 @@ fn rows(l: &mut List, p: Page) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
                 l.ui.slider(r, (sc - 0.70) / 0.65, None, tr("Fine scale"), Slide::BarScale);
             }
-            l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
+            l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top, tr("Left") => Edge::Left, tr("Right") => Edge::Right));
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
+            l.pick(
+                tr("Windows on bars"),
+                tr("Which open windows each screen shows"),
+                picks!(
+                    cfg.bar.monitor_filter,
+                    bar.monitor_filter;
+                    tr("All screens") => MonitorFilter::All,
+                    tr("Own screen") => MonitorFilter::PerMonitor,
+                    tr("Main + own") => MonitorFilter::MainAndLocal
+                ),
+            );
             l.pick(
                 tr("Hide by itself"),
                 tr("Touch the edge of the screen to bring it back"),

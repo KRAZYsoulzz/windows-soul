@@ -37,6 +37,22 @@ pub fn pins_first(order: &mut [String], pins: &[String]) {
     order.sort_by_key(|id| pins.iter().position(|p| p == id).unwrap_or(pins.len()));
 }
 
+/// Filters `tasks` for a single monitor according to `mode`, preserving global pin order
+/// and keeping pinned apps accessible on every monitor.
+pub fn filter_for_monitor(tasks: &[Task], win_monitor: impl Fn(isize) -> Option<isize>, monitor: isize, is_primary: bool, mode: crate::config::MonitorFilter) -> Vec<Task> {
+    use crate::config::MonitorFilter;
+    if mode == MonitorFilter::All || (mode == MonitorFilter::MainAndLocal && is_primary) {
+        return tasks.to_vec();
+    }
+    tasks
+        .iter()
+        .filter_map(|t| {
+            let windows: Vec<isize> = t.windows.iter().copied().filter(|&h| win_monitor(h) == Some(monitor)).collect();
+            (t.pinned || !windows.is_empty()).then(|| Task { id: t.id.clone(), windows, pinned: t.pinned })
+        })
+        .collect()
+}
+
 /// Finds the installed app a window belongs to. `apps` are `(id, program behind the shortcut)`.
 pub fn match_app(aumid: &str, exe: &str, apps: &[(&str, &str)]) -> Option<usize> {
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
@@ -199,5 +215,43 @@ mod tests {
         assert_eq!(match_app("", r"C:\L\Discord\app-1.0\Tool.exe", &apps), None);
         assert_eq!(match_app("Unknown", r"C:\L\tool.exe", &apps), None);
         assert_eq!(match_app("", "", &[("a", "")]), None);
+    }
+    #[test]
+    fn filter_for_monitor_respects_all_modes_and_preserves_pins() {
+        use crate::config::MonitorFilter;
+        let mut o = vec![];
+        let w = [(1, "x".to_string()), (2, "b".into()), (3, "y".into()), (4, "x".into())];
+        let tasks = arrange(&mut o, &s(&["a", "b"]), &w, &[]);
+        // Window 1 & 2 on monitor 10 (primary), window 3 & 4 on monitor 20 (secondary).
+        let mon = |h: isize| match h {
+            1 | 2 => Some(10),
+            3 | 4 => Some(20),
+            _ => None,
+        };
+
+        // All: both monitors see everything.
+        assert_eq!(ids(&filter_for_monitor(&tasks, mon, 10, true, MonitorFilter::All)), "abxy");
+        assert_eq!(ids(&filter_for_monitor(&tasks, mon, 20, false, MonitorFilter::All)), "abxy");
+
+        // PerMonitor: primary gets pins (a, b) + x (only win 1); secondary gets pins (a, b) + x (only win 4) + y (win 3).
+        let m1 = filter_for_monitor(&tasks, mon, 10, true, MonitorFilter::PerMonitor);
+        assert_eq!(ids(&m1), "abx");
+        assert_eq!(m1[1].windows, vec![2]);
+        assert_eq!(m1[2].windows, vec![1]);
+
+        let m2 = filter_for_monitor(&tasks, mon, 20, false, MonitorFilter::PerMonitor);
+        assert_eq!(ids(&m2), "abxy");
+        assert!(m2[1].windows.is_empty(), "pinned app b has no window on monitor 20");
+        assert_eq!(m2[2].windows, vec![4]);
+        assert_eq!(m2[3].windows, vec![3]);
+
+        // MainAndLocal: primary gets all windows; secondary gets only its local windows + pins.
+        let main = filter_for_monitor(&tasks, mon, 10, true, MonitorFilter::MainAndLocal);
+        assert_eq!(ids(&main), "abxy");
+        assert_eq!(main[2].windows, vec![1, 4]);
+        let sec = filter_for_monitor(&tasks, mon, 20, false, MonitorFilter::MainAndLocal);
+        assert_eq!(ids(&sec), "abxy");
+        assert_eq!(sec[2].windows, vec![4]);
+        assert!(sec[1].windows.is_empty());
     }
 }

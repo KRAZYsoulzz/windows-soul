@@ -78,6 +78,8 @@ pub enum Quick {
 pub enum Menu {
     App(String),
     StartApp(String),
+    /// Right-click menu on a Start menu folder tile.
+    StartFolder(String),
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
@@ -164,6 +166,8 @@ pub enum Field {
     TotpAdd,
     /// Add a quick text snippet (`trigger | body`).
     SnippetAdd,
+    /// Inline rename input for an open Start menu folder.
+    FolderName,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -206,6 +210,11 @@ pub enum Act {
     Pin(String),
     Unpin(String),
     StartPin(String, bool),
+    StartFolderOpen(String),
+    StartFolderClose,
+    StartFolderRename(String),
+    StartFolderUngroup(String),
+    StartFolderExtract(String, String),
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
@@ -448,6 +457,21 @@ pub struct Shot {
     pub away: bool,
 }
 
+/// Live drop target while dragging a Start pinned tile or folder item.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StartDrop {
+    Reorder(usize),
+    Group(String),
+    Extract(Option<usize>),
+}
+
+/// Visual drag state while dragging a tile in Start.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StartDrag {
+    pub key: String,
+    pub target: Option<StartDrop>,
+}
+
 /// What the pill is showing while closed; the first that applies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pill {
@@ -609,6 +633,9 @@ pub struct State {
     pub totp_error: String,
     pub totp_copied_id: Option<(String, Instant)>,
     pub monitor: isize,
+    pub primary_monitor: isize,
+    pub start_folder: Option<String>,
+    pub start_drag: Option<StartDrag>,
     pub claude_ready: bool,
     pub autostart: bool,
 }
@@ -737,6 +764,9 @@ impl State {
             totp_error: String::new(),
             totp_copied_id: None,
             monitor: 0,
+            primary_monitor: 0,
+            start_folder: None,
+            start_drag: None,
             claude_ready: false,
             autostart: false,
         }
@@ -796,6 +826,11 @@ impl State {
     }
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
+    }
+    /// Tasks filtered for `monitor` according to `cfg.bar.monitor_filter`, preserving global pin order.
+    pub fn tasks_for(&self, monitor: isize) -> Vec<Task> {
+        let is_primary = monitor == 0 || self.primary_monitor == 0 || monitor == self.primary_monitor;
+        soul_core::tasks::filter_for_monitor(&self.tasks, |hwnd| self.wins.iter().find(|w| w.hwnd == hwnd).map(|w| w.monitor), monitor, is_primary, self.cfg.bar.monitor_filter)
     }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();

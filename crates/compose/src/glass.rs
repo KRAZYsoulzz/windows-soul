@@ -450,10 +450,15 @@ impl Glass {
     }
     /// Rise towards the pointer by `dy` pixels; 0 to lie down again.
     pub fn lift(&self, dy: f32, on: Option<Spring>) -> Result<()> {
-        if self.lifted.replace(dy) == dy {
+        self.lift_axis(dy, false, on)
+    }
+    /// Rise towards the pointer along Y (horizontal bar) or X (vertical bar); 0 to lie down again.
+    pub fn lift_axis(&self, delta: f32, vertical: bool, on: Option<Spring>) -> Result<()> {
+        if self.lifted.replace(delta) == delta {
             return Ok(());
         }
-        go(&self.root, h!("Offset.Y"), None, dy, on, Duration::ZERO)
+        let prop = if vertical { h!("Offset.X") } else { h!("Offset.Y") };
+        go(&self.root, prop, None, delta, on, Duration::ZERO)
     }
     /// The point that stays while the glass grows, for expressions about it.
     pub(crate) fn rest(&self, v: &Visual) -> Result<()> {

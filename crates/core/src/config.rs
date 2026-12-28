@@ -15,7 +15,19 @@ macro_rules! choice {
     };
 }
 
-choice!(Edge { Bottom, Top });
+choice!(Edge { Bottom, Top, Left, Right });
+impl Edge {
+    pub fn vertical(self) -> bool {
+        matches!(self, Edge::Left | Edge::Right)
+    }
+    pub fn horizontal(self) -> bool {
+        !self.vertical()
+    }
+}
+choice!(
+    /// Which open windows each monitor's taskbar shows.
+    MonitorFilter { All, PerMonitor, MainAndLocal }
+);
 choice!(
     /// When the bar leaves by itself.
     Hide { Never, Covered, Always }
@@ -322,6 +334,15 @@ pub struct Look {
     pub pill_progress: bool,
 }
 
+/// A named folder of pinned apps inside the Start menu.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StartFolder {
+    pub id: String,
+    pub name: String,
+    pub apps: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bar {
@@ -331,6 +352,7 @@ pub struct Bar {
     #[serde(deserialize_with = "deserialize_order")]
     pub order: Vec<Island>,
     pub all_screens: bool,
+    pub monitor_filter: MonitorFilter,
     pub hide: Hide,
     /// Only while the bar never hides.
     pub reserve_space: bool,
@@ -343,6 +365,7 @@ pub struct Bar {
     pub hidden_apps: Vec<String>,
     pub icons: BTreeMap<String, String>,
     pub start_pins: Option<Vec<String>>,
+    pub start_folders: Vec<StartFolder>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -481,6 +504,7 @@ impl Default for Bar {
             scale: 1.0,
             order: vec![Disk, Memory, Cpu, Gpu, Status, Pill, Apps, Ai, Hearth, Board],
             all_screens: true,
+            monitor_filter: MonitorFilter::All,
             hide: Hide::Never,
             reserve_space: true,
             magnify: true,
@@ -490,6 +514,7 @@ impl Default for Bar {
             hidden_apps: vec![],
             icons: BTreeMap::new(),
             start_pins: None,
+            start_folders: vec![],
         }
     }
 }
@@ -670,6 +695,11 @@ impl Config {
         }
         let mut wseen = std::collections::HashSet::new();
         self.board.widgets.retain(|w| crate::widgets::find(&w.id).is_some() && wseen.insert(w.id.clone()));
+        if let Some(pins) = &mut self.bar.start_pins {
+            crate::start_pins::cleanup_folders(pins, &mut self.bar.start_folders);
+        } else {
+            self.bar.start_folders.retain(|f| !f.id.is_empty() && !f.apps.is_empty());
+        }
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
@@ -706,7 +736,24 @@ mod tests {
         c.feeds.sports_teams = "nfl:DAL, nba:DAL".into();
         c.bar.order.push(Island::Card("audio-mixer"));
         c.bar.order.push(Island::Card("beam"));
+        c.bar.edge = Edge::Left;
+        c.bar.monitor_filter = MonitorFilter::MainAndLocal;
+        c.bar.start_pins = Some(vec!["folder:1".into(), "notepad".into()]);
+        c.bar.start_folders = vec![StartFolder { id: "1".into(), name: "Work".into(), apps: vec!["code".into(), "term".into()] }];
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+    #[test]
+    fn partial_legacy_bar_keeps_defaults_for_new_fields() {
+        let c = Config::parse("[bar]\nedge = \"top\"\nall_screens = false\nstart_pins = [\"a\", \"b\"]\n");
+        assert_eq!(c.bar.edge, Edge::Top);
+        assert!(!c.bar.all_screens);
+        assert_eq!(c.bar.monitor_filter, MonitorFilter::All);
+        assert_eq!(c.bar.start_pins, Some(vec!["a".into(), "b".into()]));
+        assert!(c.bar.start_folders.is_empty());
+        // Dangling folder refs and empty folders are cleaned up on repair.
+        let c2 = Config::parse("[bar]\nstart_pins = [\"folder:1\", \"folder:missing\", \"a\"]\n[[bar.start_folders]]\nid = \"1\"\nname = \"Empty\"\napps = []\n");
+        assert_eq!(c2.bar.start_pins, Some(vec!["a".into()]));
+        assert!(c2.bar.start_folders.is_empty());
     }
     #[test]
     fn one_bad_value_costs_one_value() {

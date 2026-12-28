@@ -79,12 +79,73 @@ impl App {
                 self.set(|c| c.bar.pins = Some(v));
             }
             Act::StartPin(id, on) => {
-                let mut v = crate::views::start::pinned(&self.st);
-                v.retain(|p| *p != id);
+                let mut pins = crate::views::start::pinned(&self.st);
+                let mut folders = self.st.cfg.bar.start_folders.clone();
                 if on {
-                    v.push(id);
+                    soul_core::start_pins::pin_app(&mut pins, &folders, id);
+                } else {
+                    soul_core::start_pins::unpin_app(&mut pins, &mut folders, &id);
+                    if self.st.start_folder.as_deref().is_some_and(|fid| !folders.iter().any(|f| f.id == fid)) {
+                        self.st.start_folder = None;
+                    }
                 }
-                self.set(|c| c.bar.start_pins = Some(v));
+                self.set(|c| {
+                    c.bar.start_pins = Some(pins);
+                    c.bar.start_folders = folders;
+                });
+            }
+            Act::StartFolderOpen(fid) => {
+                self.commit_field();
+                if self.st.start_folder.as_deref() == Some(fid.as_str()) {
+                    self.st.start_folder = None;
+                    self.set_field(None);
+                } else if let Some(name) = self.st.cfg.bar.start_folders.iter().find(|f| f.id == fid).map(|f| f.name.clone()) {
+                    self.st.start_folder = Some(fid);
+                    self.st.drafts.insert(Field::FolderName, soul_core::edit::TextBox::new(&name));
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::StartFolderClose => {
+                self.commit_field();
+                self.set_field(None);
+                self.st.start_folder = None;
+                self.dirty |= topic::VIEW;
+            }
+            Act::StartFolderRename(fid) => {
+                if let Some(name) = self.st.cfg.bar.start_folders.iter().find(|f| f.id == fid).map(|f| f.name.clone()) {
+                    self.st.start_folder = Some(fid);
+                    let mut tb = soul_core::edit::TextBox::new(&name);
+                    tb.select_all();
+                    self.st.drafts.insert(Field::FolderName, tb);
+                    self.set_field(Some(Field::FolderName));
+                    self.dirty |= topic::VIEW | topic::EDIT;
+                }
+            }
+            Act::StartFolderUngroup(fid) => {
+                let mut pins = crate::views::start::pinned(&self.st);
+                let mut folders = self.st.cfg.bar.start_folders.clone();
+                if soul_core::start_pins::ungroup_folder(&mut pins, &mut folders, &fid) {
+                    if self.st.start_folder.as_deref() == Some(fid.as_str()) {
+                        self.st.start_folder = None;
+                    }
+                    self.set(|c| {
+                        c.bar.start_pins = Some(pins);
+                        c.bar.start_folders = folders;
+                    });
+                }
+            }
+            Act::StartFolderExtract(fid, app_id) => {
+                let mut pins = crate::views::start::pinned(&self.st);
+                let mut folders = self.st.cfg.bar.start_folders.clone();
+                if soul_core::start_pins::extract_from_folder(&mut pins, &mut folders, &fid, &app_id, None) {
+                    if self.st.start_folder.as_deref() == Some(fid.as_str()) && !folders.iter().any(|f| f.id == fid) {
+                        self.st.start_folder = None;
+                    }
+                    self.set(|c| {
+                        c.bar.start_pins = Some(pins);
+                        c.bar.start_folders = folders;
+                    });
+                }
             }
             Act::Uninstall(id) => {
                 self.expect();
@@ -1291,7 +1352,7 @@ impl App {
                     }
                 }
             }
-            Field::Name | Field::Font | Field::Github | Field::NflTeam | Field::SportsTeams | Field::AutoQuiet | Field::GlowColor => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::NflTeam | Field::SportsTeams | Field::AutoQuiet | Field::GlowColor | Field::FolderName => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -1326,6 +1387,14 @@ impl App {
                     });
                 } else {
                     self.say(tr("Invalid hex colour"), tr("Use #rrggbb (e.g. #ff55aa)"));
+                }
+            }
+            Field::FolderName => {
+                if let Some(fid) = self.st.start_folder.clone() {
+                    let mut folders = self.st.cfg.bar.start_folders.clone();
+                    if soul_core::start_pins::rename_folder(&mut folders, &fid, &t) {
+                        self.set(|c| c.bar.start_folders = folders);
+                    }
                 }
             }
             _ => {}
