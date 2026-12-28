@@ -86,7 +86,7 @@ pub enum Tick {
     Awake,
     /// Periodic latency probe (only while Network panel or Board is open).
     Ping,
-    /// Periodic localhost dev-port scan (only when `dev-ports` is pinned or on the board).
+    /// Periodic localhost dev-port scan (only when `dev-ports` is visible on the bar or open in a panel).
     DevPorts,
     /// Periodic WinGet app update scan (only when `updates` is pinned or on the board).
     AppUpdates,
@@ -587,6 +587,12 @@ impl App {
         } else if !want_ping {
             self.cancel(Tick::Ping);
         }
+        let want_dev_ports = dev_ports_polling_active(&self.st.cfg, self.panel(), bar);
+        if want_dev_ports && !self.waiting(Tick::DevPorts) {
+            self.after(Tick::DevPorts, if self.st.dev_ports.is_empty() { 150 } else { DEV_PORTS_POLL });
+        } else if !want_dev_ports {
+            self.cancel(Tick::DevPorts);
+        }
         // When does what the pill shows run out?
         let now = Instant::now();
         let ends = [self.st.volume_until, self.st.toast.as_ref().filter(|t| !t.sticky).map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
@@ -775,7 +781,8 @@ impl App {
                 self.dirty |= topic::APPS | topic::PILL | topic::VIEW;
             }
             Tick::DevPorts => {
-                if self.widget_active("dev-ports") {
+                let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
+                if dev_ports_polling_active(&self.st.cfg, self.panel(), bar) {
                     jobs::dev_ports(&self.link);
                     self.after(Tick::DevPorts, DEV_PORTS_POLL);
                 }
@@ -2598,7 +2605,8 @@ impl App {
             } else {
                 self.after(Tick::Agents, 0);
             }
-            if self.widget_active("dev-ports") {
+            let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
+            if dev_ports_polling_active(&self.st.cfg, self.panel(), bar) {
                 if !self.waiting(Tick::DevPorts) {
                     self.after(Tick::DevPorts, 0);
                 }
@@ -2785,6 +2793,15 @@ impl App {
     }
 }
 
+/// Whether localhost dev-port polling should run: only when `dev-ports` is pinned to a visible bar,
+/// or when the Win+W board (containing `dev-ports`) or the standalone `dev-ports` card is open.
+fn dev_ports_polling_active(cfg: &Config, panel: Option<&What>, bar_visible: bool) -> bool {
+    let on_bar = bar_visible && cfg.bar.order.contains(&Island::Card("dev-ports"));
+    let on_open_board = panel == Some(&What::Board) && cfg.board.widgets.iter().any(|w| w.id == "dev-ports");
+    let on_open_card = panel == Some(&What::Card("dev-ports"));
+    on_bar || on_open_board || on_open_card
+}
+
 /// Start the interface and stay in it until the end.
 pub fn start(run: Run) -> Result<()> {
     unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
@@ -2795,4 +2812,36 @@ pub fn start(run: Run) -> Result<()> {
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
     App::new(run)?.main_loop();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soul_core::config::PinnedWidget;
+
+    #[test]
+    fn dev_ports_polling_pauses_when_board_and_bar_pill_are_hidden() {
+        let mut cfg = Config::default();
+        if !cfg.board.widgets.iter().any(|w| w.id == "dev-ports") {
+            cfg.board.widgets.push(PinnedWidget { id: "dev-ports".into(), size: soul_core::config::WidgetSize::Compact });
+        }
+        cfg.bar.order.retain(|i| *i != Island::Card("dev-ports"));
+
+        // Closed board & unpinned bar pill -> paused even when on the board.
+        assert!(!dev_ports_polling_active(&cfg, None, true));
+        assert!(!dev_ports_polling_active(&cfg, Some(&What::Home), true));
+
+        // Opening Win+W board or the standalone card resumes polling.
+        assert!(dev_ports_polling_active(&cfg, Some(&What::Board), true));
+        assert!(dev_ports_polling_active(&cfg, Some(&What::Card("dev-ports")), false));
+
+        // Removing dev-ports from the board keeps it paused even while the board is open.
+        cfg.board.widgets.retain(|w| w.id != "dev-ports");
+        assert!(!dev_ports_polling_active(&cfg, Some(&What::Board), true));
+
+        // Pinning dev-ports to the bar polls only while the bar is visible.
+        cfg.bar.order.push(Island::Card("dev-ports"));
+        assert!(dev_ports_polling_active(&cfg, None, true));
+        assert!(!dev_ports_polling_active(&cfg, None, false));
+    }
 }

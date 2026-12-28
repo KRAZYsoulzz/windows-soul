@@ -1059,3 +1059,6 @@ Hidden tray icons = Ukryte ikony zasobnika
 Show hidden tray icons = Pokaż ukryte ikony zasobnika
 Hidden tray icon = Ukryta ikona zasobnika
 Show all = Pokaż wszystkie
+No location set = Nie ustawiono lokalizacji
+Idle = Bezczynny
+Night = Noc

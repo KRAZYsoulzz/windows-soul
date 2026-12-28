@@ -113,7 +113,7 @@ fn detail(st: &State, i: Island) -> String {
 /// Active operational quick toggles (Quiet, Focus, Mic mute, Keep awake, Night light).
 fn active_quick_toggles(st: &State) -> Vec<&'static str> {
     let mut on = Vec::with_capacity(5);
-    if st.cfg.alerts.do_not_disturb {
+    if st.dnd_active() {
         on.push(tr("Quiet"));
     }
     if st.timer.as_ref().is_some_and(|t| t.focus) {
