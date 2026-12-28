@@ -815,6 +815,10 @@ impl App {
             }
             VK_RETURN | VK_SPACE if self.focus.is_some() => return self.press_focus(false),
             VK_SPACE if self.panel() == Some(&What::Peek) => return self.close(true),
+            VK_LEFT | VK_RIGHT if self.panel() == Some(&What::Peek) && self.focus.is_none() && matches!(self.st.peek.as_ref().map(|p| &p.kind), Some(soul_platform::peek::PeekKind::Pdf { .. })) => {
+                self.act(Act::PeekPage(if k == VK_LEFT { -1 } else { 1 }), self.keyboard());
+                return;
+            }
             VK_APPS | VK_F10 if (k == VK_APPS || shift) && !menu => return self.press_focus(true),
             _ => {}
         }

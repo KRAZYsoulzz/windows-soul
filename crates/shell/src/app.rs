@@ -1271,11 +1271,23 @@ impl App {
             Msg::PeekLoaded(data) => {
                 if let Some(p) = data {
                     st.peek_img = match &p.kind {
-                        os::peek::PeekKind::Image { pixels, .. } => Some(Bitmap::new(pixels.w, pixels.h, pixels.bgra.clone())),
+                        os::peek::PeekKind::Image { pixels, .. } | os::peek::PeekKind::Pdf { pixels, .. } | os::peek::PeekKind::Thumbnail { pixels, .. } => {
+                            Some(Bitmap::new(pixels.w, pixels.h, pixels.bgra.clone()))
+                        }
                         _ => None,
                     };
                     st.peek = Some(p);
                     self.open(What::Peek, Some(self.here()), None);
+                }
+            }
+            Msg::PeekPdfPage { path, rendered } => {
+                if let (Some(p), Some((page, page_count, pixels))) = (st.peek.as_mut(), rendered) {
+                    if p.path == path {
+                        st.peek_img = Some(Bitmap::new(pixels.w, pixels.h, pixels.bgra.clone()));
+                        let (width, height) = (pixels.w, pixels.h);
+                        p.kind = os::peek::PeekKind::Pdf { page, page_count, width, height, pixels };
+                        self.dirty |= topic::VIEW;
+                    }
                 }
             }
             Msg::ShelfZipped(res) => match res {
