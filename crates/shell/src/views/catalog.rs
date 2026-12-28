@@ -186,7 +186,7 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             let nl = st.night_light == Some(true);
             let dark = c.dark;
             let items: [(char, &str, bool, Act); 6] = [
-                (g::BELL, tr("Quiet"), st.cfg.alerts.do_not_disturb, Act::Set(Rc::new(|cfg| cfg.alerts.do_not_disturb ^= true))),
+                (g::BELL, tr("Quiet"), st.dnd_active(), Act::ToggleDnd),
                 (g::FOCUS, tr("Focus"), focus, if focus { Act::TimerStop } else { Act::Focus }),
                 (if st.sound.mic_muted { g::MIC_OFF } else { g::MIC }, tr("Mic mute"), st.sound.mic_muted, Act::MicMute),
                 (g::COFFEE, tr("Keep awake"), awake, Act::KeepAwake(if awake { None } else { Some(60) })),

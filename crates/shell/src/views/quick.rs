@@ -181,7 +181,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
     let ambient_on = st.ambient != soul_platform::ambient::Soundscape::Off;
     let tile_spec = |key: &str| -> (char, &'static str, Option<bool>, Act) {
         match key {
-            "quiet" => (g::BELL, tr("Quiet"), Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
+            "quiet" => (g::BELL, tr("Quiet"), Some(st.dnd_active()), Act::ToggleDnd),
             "focus" => (g::FOCUS, tr("Focus"), Some(focus), if focus { Act::TimerStop } else { Act::Focus }),
             "theme" => (
                 g::BRUSH,

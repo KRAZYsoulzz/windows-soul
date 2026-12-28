@@ -2102,24 +2102,8 @@ impl App {
                 }
             }
             notify::Event::FocusAssist { status, external } => {
-                self.st.focus_sync = status;
-                if let notify::FocusSync::Synced(level) = status {
-                    let focus_active = self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none());
-                    if external || !focus_active {
-                        let os_quiet = level != notify::FocusLevel::Off;
-                        if external && self.st.cfg.alerts.do_not_disturb != os_quiet {
-                            self.st.cfg.alerts.do_not_disturb = os_quiet;
-                            self.unsaved.config = true;
-                            self.after(Tick::Save, 400);
-                        } else if !external && self.st.cfg.alerts.do_not_disturb != os_quiet {
-                            // On startup, reflect OS Focus Assist if local DND was off, or push local DND if on.
-                            if self.st.cfg.alerts.do_not_disturb {
-                                self.sync_focus_assist();
-                            } else {
-                                self.st.cfg.alerts.do_not_disturb = os_quiet;
-                            }
-                        }
-                    }
+                if self.st.apply_focus_assist(status, external) {
+                    self.sync_focus_assist();
                 }
                 self.dirty |= topic::VIEW;
             }
@@ -2135,18 +2119,18 @@ impl App {
     }
     /// Push the effective Soul quiet/focus state to Windows Focus Assist (non-blocking).
     pub(crate) fn sync_focus_assist(&self) {
-        let active = self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none());
+        let active = self.st.dnd_active() || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none());
         let level = if active { notify::FocusLevel::from(self.st.cfg.alerts.focus_profile) } else { notify::FocusLevel::Off };
         let _ = self.to.notes.send(notify::Cmd::SetFocusAssist(level));
     }
     /// Restore Windows Focus Assist after a Focus timer stops or finishes.
     pub(crate) fn restore_focus_assist(&mut self) {
         let prior = self.focus_prior.take();
-        let target = if self.st.cfg.alerts.do_not_disturb { notify::FocusLevel::from(self.st.cfg.alerts.focus_profile) } else { prior.unwrap_or(notify::FocusLevel::Off) };
+        let target = if self.st.dnd_active() { notify::FocusLevel::from(self.st.cfg.alerts.focus_profile) } else { prior.unwrap_or(notify::FocusLevel::Off) };
         let _ = self.to.notes.send(notify::Cmd::SetFocusAssist(target));
     }
     pub fn quiet(&self) -> bool {
-        if self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none()) {
+        if self.st.dnd_active() || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none()) {
             return true;
         }
         // Auto-quiet apps (e.g. Zoom, Teams, OBS) silence non-urgent pill toasts while focused.
@@ -2482,6 +2466,9 @@ impl App {
             self.drop_shot();
         }
         if was.alerts.do_not_disturb != now.alerts.do_not_disturb || was.alerts.focus_profile != now.alerts.focus_profile {
+            if was.alerts.do_not_disturb != now.alerts.do_not_disturb {
+                self.st.focus_override = None;
+            }
             self.sync_focus_assist();
         }
         if was.weather.town != now.weather.town {

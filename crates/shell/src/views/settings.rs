@@ -383,7 +383,7 @@ fn rows(l: &mut List, p: Page) {
                 FocusSync::Unavailable => tr("Local only — Windows Focus Assist unavailable on this build"),
                 FocusSync::Unknown => tr("Syncing with Windows Focus Assist…"),
             };
-            l.toggle(tr("Do not disturb"), dnd_sub, cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
+            l.switch(tr("Do not disturb"), dnd_sub, st.dnd_active(), Act::ToggleDnd);
             l.pick(
                 tr("Focus Assist profile"),
                 tr("Windows Focus Assist level used during Quiet or Focus mode"),

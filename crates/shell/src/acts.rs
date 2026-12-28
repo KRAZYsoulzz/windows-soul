@@ -416,6 +416,16 @@ impl App {
                 }
                 self.dirty |= topic::NOTES;
             }
+            Act::ToggleDnd => {
+                let next = !self.st.dnd_active();
+                let was_cfg = self.st.cfg.alerts.do_not_disturb;
+                self.st.focus_override = None;
+                self.set(|c| c.alerts.do_not_disturb = next);
+                if was_cfg == next {
+                    self.sync_focus_assist();
+                    self.dirty |= topic::VIEW | topic::NOTES;
+                }
+            }
             Act::CopyCode => {
                 if let Some(c) = self.st.code.clone() {
                     if self.copy(&c.digits) {
@@ -1159,7 +1169,7 @@ impl App {
         if focus && self.focus_prior.is_none() {
             self.focus_prior = match self.st.focus_sync {
                 notify::FocusSync::Synced(level) => Some(level),
-                _ => Some(if self.st.cfg.alerts.do_not_disturb { notify::FocusLevel::from(self.st.cfg.alerts.focus_profile) } else { notify::FocusLevel::Off }),
+                _ => Some(if self.st.dnd_active() { notify::FocusLevel::from(self.st.cfg.alerts.focus_profile) } else { notify::FocusLevel::Off }),
             };
         }
         self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus });

@@ -158,9 +158,12 @@ fn tag_attrs<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     }
 }
 
+/// Blocked URI schemes that can launch local executables, scripts, or known Windows handler exploits.
+const BLOCKED_PROTOCOL_SCHEMES: &[&str] = &["file", "javascript", "vbscript", "ms-msdt", "search-ms", "ms-officecmd", "cmd", "shell"];
+
 /// Validate a protocol toast URI before passing it to `ShellExecuteW`.
 /// Requires an RFC 3986 scheme of at least 2 characters (blocking drive paths like `C:\...`),
-/// rejects `file:` and control characters, and requires a non-empty scheme-specific part.
+/// rejects risky local/script Windows handlers and control characters, and requires a non-empty scheme-specific part.
 pub fn valid_protocol_uri(raw: &str) -> Option<&str> {
     let s = raw.trim();
     if s.is_empty() || s.bytes().any(|b| b < 0x20 || b == 0x7f) {
@@ -168,7 +171,7 @@ pub fn valid_protocol_uri(raw: &str) -> Option<&str> {
     }
     let colon = s.find(':')?;
     let (scheme, rest) = (&s[..colon], &s[colon + 1..]);
-    if scheme.len() < 2 || rest.is_empty() || scheme.eq_ignore_ascii_case("file") {
+    if scheme.len() < 2 || rest.is_empty() || BLOCKED_PROTOCOL_SCHEMES.iter().any(|b| scheme.eq_ignore_ascii_case(b)) {
         return None;
     }
     let mut bytes = scheme.bytes();
@@ -347,7 +350,27 @@ mod tests {
         assert_eq!(valid_protocol_uri("https://example.com/a?b=1"), Some("https://example.com/a?b=1"));
         assert_eq!(valid_protocol_uri("  ms-settings:notifications  "), Some("ms-settings:notifications"));
         assert_eq!(valid_protocol_uri("msteams://chat/123"), Some("msteams://chat/123"));
-        for bad in ["", "   ", "no-scheme", "C:\\Windows\\notepad.exe", "file:///C:/a.txt", "https:", "1bad://host", "http://a\nb", "://missing"] {
+        for bad in [
+            "",
+            "   ",
+            "no-scheme",
+            "C:\\Windows\\notepad.exe",
+            "file:///C:/a.txt",
+            "FILE:///C:/a.txt",
+            "javascript:alert(1)",
+            "JavaScript:void(0)",
+            "vbscript:msgbox(1)",
+            "ms-msdt:/id PCWDiagnostic",
+            "MS-MSDT:/id PCWDiagnostic",
+            "search-ms:query=secret",
+            "ms-officecmd:%7B%7D",
+            "cmd:/c calc.exe",
+            "shell:AppsFolder",
+            "https:",
+            "1bad://host",
+            "http://a\nb",
+            "://missing",
+        ] {
             assert_eq!(valid_protocol_uri(bad), None, "{bad}");
         }
     }

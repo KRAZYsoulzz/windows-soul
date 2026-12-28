@@ -258,6 +258,8 @@ pub enum Act {
     /// Dismiss all notifications grouped under an app key.
     NoteDismissApp(String),
     NotesClear,
+    /// Toggle Do Not Disturb / Quiet mode explicitly from user interaction.
+    ToggleDnd,
     CopyCode,
     Day(Date),
     Month,
@@ -537,6 +539,8 @@ pub struct State {
     pub notes_denied: bool,
     /// Live Windows Focus Assist sync status (from WNF).
     pub focus_sync: os::notify::FocusSync,
+    /// Transient runtime DND override from OS-initiated Focus Assist changes (never persisted to config.toml).
+    pub focus_override: Option<bool>,
     pub toast: Option<Toast>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
@@ -684,6 +688,7 @@ impl State {
             notes: vec![],
             notes_denied: false,
             focus_sync: os::notify::FocusSync::Unknown,
+            focus_override: None,
             toast: None,
             code: None,
             shot: None,
@@ -896,6 +901,32 @@ impl State {
     pub fn unread(&self) -> usize {
         self.notes.len()
     }
+    /// Effective Do Not Disturb state, factoring in transient OS Focus Assist changes
+    /// without mutating the user's persisted `cfg.alerts.do_not_disturb`.
+    pub fn dnd_active(&self) -> bool {
+        self.focus_override.unwrap_or(self.cfg.alerts.do_not_disturb)
+    }
+    /// Apply a WNF Focus Assist update to runtime state without mutating persisted `cfg`.
+    /// Returns `true` when startup should push the user's persisted DND setting to Windows.
+    pub fn apply_focus_assist(&mut self, status: os::notify::FocusSync, external: bool) -> bool {
+        self.focus_sync = status;
+        let os::notify::FocusSync::Synced(level) = status else { return false };
+        let focus_active = self.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none());
+        if !external && focus_active {
+            return false;
+        }
+        let os_quiet = level != os::notify::FocusLevel::Off;
+        if external {
+            self.focus_override = (os_quiet != self.cfg.alerts.do_not_disturb).then_some(os_quiet);
+            false
+        } else if self.cfg.alerts.do_not_disturb && !os_quiet {
+            self.focus_override = None;
+            true
+        } else {
+            self.focus_override = (os_quiet != self.cfg.alerts.do_not_disturb).then_some(os_quiet);
+            false
+        }
+    }
 }
 
 #[cfg(test)]
@@ -930,5 +961,35 @@ mod tests {
         // Turning antigravity off hides it again when alerts.agents is Off.
         st.cfg.alerts.antigravity = false;
         assert!(st.busy_agents().is_empty());
+    }
+
+    #[test]
+    fn transient_os_focus_assist_does_not_overwrite_persisted_dnd() {
+        use os::notify::{FocusLevel, FocusSync};
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        assert!(!st.cfg.alerts.do_not_disturb);
+        assert!(!st.dnd_active());
+
+        // OS enables Focus Assist (e.g. Game Mode): runtime DND becomes true, config stays false.
+        assert!(!st.apply_focus_assist(FocusSync::Synced(FocusLevel::PriorityOnly), true));
+        assert!(st.dnd_active());
+        assert!(!st.cfg.alerts.do_not_disturb);
+
+        // OS disables Focus Assist when Game Mode ends: runtime DND returns to false.
+        assert!(!st.apply_focus_assist(FocusSync::Synced(FocusLevel::Off), true));
+        assert!(!st.dnd_active());
+        assert_eq!(st.focus_override, None);
+        assert!(!st.cfg.alerts.do_not_disturb);
+
+        // Startup with persisted DND = true while Windows Focus Assist is Off requests push-sync.
+        st.cfg.alerts.do_not_disturb = true;
+        assert!(st.apply_focus_assist(FocusSync::Synced(FocusLevel::Off), false));
+        assert!(st.dnd_active());
+        assert!(st.cfg.alerts.do_not_disturb);
+
+        // External Windows toggle turning Focus Assist Off updates runtime without mutating config.
+        assert!(!st.apply_focus_assist(FocusSync::Synced(FocusLevel::Off), true));
+        assert!(!st.dnd_active());
+        assert!(st.cfg.alerts.do_not_disturb);
     }
 }
