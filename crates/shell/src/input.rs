@@ -1269,20 +1269,83 @@ impl App {
             Some((x, y)) => {
                 self.at_the_edge(n);
                 let (x, y) = self.screens[n].point(x, y);
-                let on_pill = matches!(self.screens[n].hit(&self.st, x, y), Some((Slot::Bar(Island::Pill), _)));
-                if on_pill && self.shown.panel.is_none() {
-                    if let (m, Some(r)) = (self.screens[n].m.id, self.screens[n].island(Island::Pill)) {
-                        self.open_soft(What::Shelf, m, r);
+                match self.screens[n].hit(&self.st, x, y) {
+                    Some((Slot::Bar(Island::Pill), _)) => {
+                        self.drag_hover = None;
+                        self.drag_window = None;
+                        self.cancel(Tick::DragDwell);
+                        if self.shown.panel.is_none() {
+                            if let (m, Some(r)) = (self.screens[n].m.id, self.screens[n].island(Island::Pill)) {
+                                self.open_soft(What::Shelf, m, r);
+                            }
+                        }
+                    }
+                    Some((Slot::Bar(Island::Apps), Some(place))) => {
+                        self.drag_window = None;
+                        if let Some((Act::App(id), r)) = self.screens[n].spot(Slot::Bar(Island::Apps), place).map(|(s, r)| (s.act.clone(), r)) {
+                            if self.drag_hover.as_ref().map(|d| d.1.as_str()) != Some(id.as_str()) {
+                                self.drag_hover = Some((self.screens[n].m.id, id, r));
+                                self.later(Tick::DragDwell, 450);
+                            }
+                        } else {
+                            self.drag_hover = None;
+                            self.cancel(Tick::DragDwell);
+                        }
+                    }
+                    Some((Slot::Pop, Some(place))) if matches!(self.panel(), Some(What::Windows(_))) => {
+                        self.drag_hover = None;
+                        if let Some((Act::Window(target_h), _)) = self.screens[n].spot(Slot::Pop, place).map(|(s, r)| (s.act.clone(), r)) {
+                            if self.drag_window != Some(target_h) {
+                                self.drag_window = Some(target_h);
+                                self.later(Tick::DragDwell, 450);
+                            }
+                        } else {
+                            self.drag_window = None;
+                            self.cancel(Tick::DragDwell);
+                        }
+                    }
+                    _ => {
+                        self.drag_hover = None;
+                        self.drag_window = None;
+                        self.cancel(Tick::DragDwell);
                     }
                 }
                 self.cancel(Tick::Unhover);
             }
-            None => self.after(Tick::Unhover, 350),
+            None => {
+                self.drag_hover = None;
+                self.drag_window = None;
+                self.cancel(Tick::DragDwell);
+                self.after(Tick::Unhover, 350);
+            }
         }
     }
-    pub fn dropped(&mut self, _h: isize, files: Vec<String>, text: Option<String>) {
+    pub fn dropped(&mut self, h: isize, at: (i32, i32), files: Vec<String>, text: Option<String>) {
         use soul_core::stash::StashKind;
+        self.drag_hover = None;
+        self.drag_window = None;
+        self.cancel(Tick::DragDwell);
         if !files.is_empty() {
+            // Check whether files were dropped directly onto a taskbar app icon.
+            if let Some(n) = self.index(h) {
+                let (x, y) = self.screens[n].point(at.0, at.1);
+                if let Some((Slot::Bar(Island::Apps), Some(place))) = self.screens[n].hit(&self.st, x, y) {
+                    if let Some(Act::App(id)) = self.screens[n].spot(Slot::Bar(Island::Apps), place).map(|(s, _)| s.act.clone()) {
+                        let target = self
+                            .st
+                            .app(&id)
+                            .map(|a| a.target.clone())
+                            .filter(|t| !t.is_empty())
+                            .or_else(|| self.st.wins.iter().find(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == &id) && !w.exe.is_empty()).map(|w| w.exe.clone()))
+                            .unwrap_or_default();
+                        self.expect();
+                        self.starts(&id);
+                        soul_platform::apps::open_files_with(&id, &target, &files);
+                        self.after(Tick::Unhover, 350);
+                        return;
+                    }
+                }
+            }
             let added = self.st.shelf.add_paths(&files, util::now());
             self.keep(StashKind::Files(files));
             if added > 0 {

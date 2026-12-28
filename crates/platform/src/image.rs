@@ -195,6 +195,30 @@ pub fn from_hicon(icon: HICON) -> Option<Pixels> {
         Some(p)
     }
 }
+/// Extract all icons from a Win32 `HIMAGELIST` (capped at 64 entries). Frees only temporary `HICON`s.
+pub fn from_himagelist(himl: isize) -> Vec<Option<Pixels>> {
+    use windows::Win32::UI::Controls::{ImageList_GetIcon, ImageList_GetImageCount, HIMAGELIST, ILD_TRANSPARENT};
+    if himl == 0 {
+        return vec![];
+    }
+    unsafe {
+        let list = HIMAGELIST(himl as _);
+        let count = ImageList_GetImageCount(list).clamp(0, 64);
+        let mut out = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let icon = ImageList_GetIcon(list, i, ILD_TRANSPARENT);
+            let p = if !icon.is_invalid() {
+                let px = from_hicon(icon);
+                let _ = DestroyIcon(icon);
+                px
+            } else {
+                None
+            };
+            out.push(p);
+        }
+        out
+    }
+}
 /// Trim transparent margins, so icons from different sources end up the same size.
 pub fn trim(p: Pixels) -> Pixels {
     let (w, h) = (p.w as usize, p.h as usize);

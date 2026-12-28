@@ -37,6 +37,9 @@ impl App {
                 if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| !owns_panel(p, i))) {
                     self.close(false);
                 }
+                if let Menu::App(ref id) = m {
+                    self.load_jumplist(id);
+                }
                 self.open_menu(What::Menu(m), at.monitor, at.x, at.y)
             }
             // It must not take the keyboard from whatever the screenshot is for.
@@ -155,6 +158,17 @@ impl App {
                 } else {
                     self.say(tr("This window stays where it is"), tr("It runs as administrator, so Windows does not let others move it."));
                 }
+            }
+            Act::ThumbButton(h, btn_id, dismiss) => {
+                wins::thumb_click(h, btn_id);
+                if dismiss {
+                    self.close(false);
+                }
+            }
+            Act::JumpItem(target, args, dir) => {
+                self.expect();
+                self.close(false);
+                apps::launch_jump(&target, &args, &dir);
             }
             Act::HearthToggleChore(idx) => {
                 if let Some(h) = &mut self.st.hearth {

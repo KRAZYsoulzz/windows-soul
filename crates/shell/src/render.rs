@@ -565,7 +565,21 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
                 62 => "Recipes",
                 _ => "Ideas for the garden",
             };
-            st.wins.push(os::wins::Win { hwnd: *w, title: title.into(), aumid: t.id.clone(), exe: String::new(), pid: 1, minimized: w % 4 == 3, topmost: *w == 41, monitor: 1 });
+            st.wins.push(os::wins::Win {
+                hwnd: *w,
+                title: title.into(),
+                aumid: t.id.clone(),
+                exe: String::new(),
+                pid: 1,
+                minimized: w % 4 == 3,
+                topmost: *w == 41,
+                monitor: 1,
+                progress_state: os::wins::ProgressState::None,
+                progress_value: 0.0,
+                overlay_icon: None,
+                overlay_desc: String::new(),
+                thumb_buttons: vec![],
+            });
         }
     }
     st.active = 21;

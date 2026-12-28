@@ -8,6 +8,7 @@ pub mod edit;
 pub mod feeds;
 pub mod i18n;
 pub mod ics;
+pub mod jumplist;
 pub mod layout;
 pub mod qr;
 pub mod quickadd;

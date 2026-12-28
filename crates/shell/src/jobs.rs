@@ -95,6 +95,8 @@ pub enum Msg {
     AppUpdates(Result<Vec<os::apps_mgr::AppUpdate>, String>),
     AppUpgraded(Option<String>, Result<(), String>),
     StartupItems(Vec<os::apps_mgr::StartupItem>),
+    /// Parsed Jump List for an app id.
+    JumpList(String, soul_core::jumplist::JumpList),
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -1331,5 +1333,14 @@ pub fn refresh_startup(link: &Link) {
     let link = link.clone();
     thread("startup-list", move || {
         link.send(Msg::StartupItems(os::apps_mgr::list_startup()));
+    });
+}
+
+/// Load Jump List items asynchronously for an app when its right-click menu opens.
+pub fn jumplist(link: &Link, id: String, candidates: Vec<String>) {
+    let link = link.clone();
+    thread("jumplist", move || {
+        let list = os::apps::jumplist(&candidates);
+        link.send(Msg::JumpList(id, list));
     });
 }

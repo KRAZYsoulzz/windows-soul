@@ -20,6 +20,31 @@ use windows::Win32::UI::Shell::PropertiesSystem::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// Taskbar progress indicator state (`ITaskbarList3::SetProgressState`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProgressState {
+    #[default]
+    None,
+    Indeterminate,
+    Normal,
+    Error,
+    Paused,
+}
+
+/// Interactive button displayed in a window's hover preview (`ITaskbarList3::ThumbBarAddButtons`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThumbButton {
+    pub id: u32,
+    pub tooltip: String,
+    pub icon: Option<std::sync::Arc<crate::image::Pixels>>,
+    pub bitmap_index: Option<u32>,
+    pub enabled: bool,
+    pub hidden: bool,
+    pub dismiss_on_click: bool,
+    pub no_background: bool,
+    pub non_interactive: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Win {
     pub hwnd: isize,
@@ -31,6 +56,11 @@ pub struct Win {
     pub minimized: bool,
     pub topmost: bool,
     pub monitor: isize,
+    pub progress_state: ProgressState,
+    pub progress_value: f32,
+    pub overlay_icon: Option<std::sync::Arc<crate::image::Pixels>>,
+    pub overlay_desc: String,
+    pub thumb_buttons: Vec<ThumbButton>,
 }
 
 #[derive(Clone)]
@@ -149,7 +179,21 @@ impl Lister {
                 let o = owners.entry(id(h)).or_insert_with(|| owner_of(h)).clone();
                 let monitor = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize };
                 let ex = unsafe { WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32) };
-                Some(Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: unsafe { IsIconic(h).as_bool() }, topmost: ex.contains(WS_EX_TOPMOST), monitor })
+                Some(Win {
+                    hwnd: id(h),
+                    title: t,
+                    aumid: o.aumid,
+                    exe: o.exe,
+                    pid: o.pid,
+                    minimized: unsafe { IsIconic(h).as_bool() },
+                    topmost: ex.contains(WS_EX_TOPMOST),
+                    monitor,
+                    progress_state: ProgressState::None,
+                    progress_value: 0.0,
+                    overlay_icon: None,
+                    overlay_desc: String::new(),
+                    thumb_buttons: vec![],
+                })
             })
             .collect();
         let live: std::collections::HashSet<isize> = out.iter().map(|w| w.hwnd).collect();
@@ -172,6 +216,16 @@ pub fn pid(h: HWND) -> u32 {
 }
 pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
+}
+/// Deliver a thumbnail toolbar button click (`WM_COMMAND` with `THBN_CLICKED`) to the owning window.
+pub fn thumb_click(h: isize, button_id: u32) {
+    unsafe {
+        if !IsWindow(Some(hwnd(h))).as_bool() {
+            return;
+        }
+        let wparam = WPARAM(((THBN_CLICKED as usize) << 16) | (button_id as u16 as usize));
+        let _ = PostMessageW(Some(hwnd(h)), WM_COMMAND, wparam, LPARAM(0));
+    }
 }
 pub fn activate(h: isize) {
     unsafe {

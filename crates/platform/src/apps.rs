@@ -398,6 +398,96 @@ fn link_target(lnk: &str) -> Option<String> {
     }
 }
 
+/// Load and merge `AutomaticDestinations` and `CustomDestinations` Jump Lists for an app.
+/// Slow (disk I/O); call on a background thread.
+pub fn jumplist(candidates: &[String]) -> soul_core::jumplist::JumpList {
+    let Some(app_data) = std::env::var_os("APPDATA") else {
+        return Default::default();
+    };
+    let local_app = std::env::var("LOCALAPPDATA").ok();
+    let roaming_app = std::env::var("APPDATA").ok();
+    let recent = PathBuf::from(app_data).join(r"Microsoft\Windows\Recent");
+    let auto_dir = recent.join("AutomaticDestinations");
+    let custom_dir = recent.join("CustomDestinations");
+
+    let mut hashes: Vec<String> = Vec::new();
+    for raw in candidates {
+        for cand in soul_core::jumplist::known_folder_candidates(raw, local_app.as_deref(), roaming_app.as_deref()) {
+            let h = soul_core::jumplist::appid_hex(&cand);
+            if !hashes.contains(&h) {
+                hashes.push(h);
+            }
+        }
+    }
+
+    let mut auto = soul_core::jumplist::JumpList::default();
+    let mut custom = soul_core::jumplist::JumpList::default();
+    for hex in &hashes {
+        if auto.is_empty() {
+            let p = auto_dir.join(format!("{hex}.automaticDestinations-ms"));
+            if let Ok(bytes) = std::fs::read(&p) {
+                auto = soul_core::jumplist::parse_automatic(&bytes);
+            }
+        }
+        if custom.is_empty() {
+            let p = custom_dir.join(format!("{hex}.customDestinations-ms"));
+            if let Ok(bytes) = std::fs::read(&p) {
+                custom = soul_core::jumplist::parse_custom(&bytes);
+            }
+        }
+        if !auto.is_empty() && !custom.is_empty() {
+            break;
+        }
+    }
+    soul_core::jumplist::merge(auto, custom)
+}
+
+/// Launch a Jump List target with optional arguments and working directory.
+pub fn launch_jump(target: &str, args: &str, working_dir: &str) -> bool {
+    if target.is_empty() {
+        return false;
+    }
+    let dir = if working_dir.is_empty() { Path::new(target).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default() } else { working_dir.to_string() };
+    unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(target), &HSTRING::from(args), &HSTRING::from(&dir), windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL).0 as isize > 32 }
+}
+
+/// Open dropped files directly in a taskbar app (desktop executable or Store AUMID).
+pub fn open_files_with(id: &str, target: &str, files: &[String]) -> bool {
+    if files.is_empty() {
+        return false;
+    }
+    // 1. Desktop executable: pass quoted paths as arguments.
+    let exe = if !target.is_empty() && target.contains(":\\") {
+        Some(target)
+    } else if id.contains(":\\") {
+        Some(id)
+    } else {
+        None
+    };
+    if let Some(exe) = exe {
+        let args = files.iter().map(|f| format!("\"{}\"", f.replace('"', "\\\""))).collect::<Vec<_>>().join(" ");
+        return crate::util::run(exe, &args, false);
+    }
+    // 2. Store / UWP app with AUMID: activate via IApplicationActivationManager::ActivateForFile.
+    if id.contains('!') {
+        let activate = || -> Result<u32> {
+            unsafe {
+                let mgr: IApplicationActivationManager = CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_ALL)?;
+                if let Some(first) = files.first() {
+                    let one: IShellItemArray = SHCreateShellItemArrayFromShellItem(&item(first)?)?;
+                    return mgr.ActivateForFile(&HSTRING::from(id), &one, w!("open"));
+                }
+                Err(E_FAIL.into())
+            }
+        };
+        if activate().is_ok() {
+            return true;
+        }
+    }
+    // 3. Fallback: launch the app or open the first file via default association.
+    files.iter().any(|f| crate::util::open(f))
+}
+
 /// Put a shortcut to a program in a folder.
 pub fn write_link(at: &Path, exe: &str, args: &str, about: &str) -> Result<()> {
     unsafe {

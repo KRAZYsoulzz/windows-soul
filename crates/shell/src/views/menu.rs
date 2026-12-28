@@ -36,6 +36,44 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             let open = t.is_some_and(|t| !t.windows.is_empty());
             let game = id.starts_with("steam:");
             let mut v = vec![];
+            if let Some(jl) = st.jumplists.get(id).filter(|j| !j.is_empty()) {
+                let hdr = |title: &str| Some(Item { glyph: QUESTION, label: title.into(), act: Act::None, bad: false });
+                let jump = |glyph: char, item: &soul_core::jumplist::JumpItem| {
+                    Some(Item { glyph, label: item.title.clone(), act: Act::JumpItem(item.target.clone(), item.args.clone(), item.working_dir.clone()), bad: false })
+                };
+                if !jl.pinned.is_empty() {
+                    v.push(hdr(tr("Pinned")));
+                    for item in jl.pinned.iter().take(5) {
+                        v.push(jump(g::PIN, item));
+                    }
+                    v.push(None);
+                }
+                if !jl.recent.is_empty() {
+                    v.push(hdr(tr("Recent")));
+                    for item in jl.recent.iter().take(6) {
+                        v.push(jump(g::FILE, item));
+                    }
+                    v.push(None);
+                }
+                for (cat, list) in jl.custom.iter().take(2) {
+                    if !list.is_empty() {
+                        if !cat.is_empty() {
+                            v.push(hdr(cat));
+                        }
+                        for item in list.iter().take(5) {
+                            v.push(jump(g::FILE, item));
+                        }
+                        v.push(None);
+                    }
+                }
+                if !jl.tasks.is_empty() {
+                    v.push(hdr(tr("Tasks")));
+                    for item in jl.tasks.iter().take(6) {
+                        v.push(jump(g::BOLT, item));
+                    }
+                    v.push(None);
+                }
+            }
             if open && !game {
                 v.push(i(g::ADD, tr("New window"), Act::NewWindow(id.clone())));
             } else if !open {

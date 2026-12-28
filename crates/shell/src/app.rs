@@ -88,6 +88,8 @@ pub enum Tick {
     Ping,
     /// Multi-Monitor Window Rescue check after monitors settle post-wake/change.
     Rescue,
+    /// Hover dwell over a taskbar app icon while dragging files.
+    DragDwell,
 }
 
 /// After this many failures the taskbar comes back while we keep trying.
@@ -182,6 +184,10 @@ pub struct App {
     pub soft: bool,
     /// Where the pointer was when `open_soft` triggered (anchor for the diagonal hover corridor).
     pub soft_anchor: Option<(f32, f32)>,
+    /// Taskbar app icon currently hovered during an external OLE file drag: `(monitor, app_id, spot_rect)`.
+    pub drag_hover: Option<(isize, String, Rect)>,
+    /// Specific window card hovered in `What::Windows` during an external OLE file drag.
+    pub drag_window: Option<isize>,
     /// Whose keyboard it was before a panel took it.
     before: isize,
     active: bool,
@@ -298,6 +304,8 @@ impl App {
             focus_name: String::new(),
             soft: false,
             soft_anchor: None,
+            drag_hover: None,
+            drag_window: None,
             before: 0,
             passing: None,
             active: false,
@@ -743,6 +751,19 @@ impl App {
                     }
                 }
             }
+            Tick::DragDwell => {
+                if let Some(h) = self.drag_window.take() {
+                    wins::activate(h);
+                } else if let Some((monitor, id, from)) = self.drag_hover.take() {
+                    if let Some(t) = self.st.tasks.iter().find(|t| t.id == id) {
+                        if t.windows.len() == 1 {
+                            wins::activate(t.windows[0]);
+                        } else if t.windows.len() > 1 {
+                            self.open_soft(What::Windows(id), monitor, from);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -822,7 +843,7 @@ impl App {
             }
             Ev::Call(Call::Quit) => self.quit(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
-            Ev::Drop(h, files, text) => self.dropped(h, files, text),
+            Ev::Drop(h, at, files, text) => self.dropped(h, at, files, text),
             Ev::Drag(h, at) => self.dragged(h, at),
             Ev::Ask(h, n, a) => self.asked(h, n, a),
             e => self.input(e),
@@ -1371,6 +1392,12 @@ impl App {
                 self.st.startup_items = list;
                 self.dirty |= topic::VIEW;
             }
+            Msg::JumpList(id, list) => {
+                if self.st.jumplists.get(&id) != Some(&list) {
+                    self.st.jumplists.insert(id, list);
+                    self.dirty |= topic::VIEW;
+                }
+            }
         }
     }
 
@@ -1586,8 +1613,18 @@ impl App {
 
     /// Read the list of windows and match them with apps.
     pub fn windows(&mut self) {
-        let list = self.lister.list();
+        let mut list = self.lister.list();
         let st = &mut self.st;
+        // Merge persistent per-window ITaskbarList3 state onto freshly enumerated windows.
+        for w in &mut list {
+            if let Some(tb) = st.taskbar.get(&w.hwnd) {
+                w.progress_state = tb.progress_state;
+                w.progress_value = tb.progress_value;
+                w.overlay_icon = tb.overlay_icon.clone();
+                w.overlay_desc = tb.overlay_desc.clone();
+                w.thumb_buttons = tb.thumb_buttons.clone();
+            }
+        }
         let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
         let mut owner = HashMap::new();
         for w in &list {
@@ -1622,6 +1659,16 @@ impl App {
             self.dirty |= topic::APPS;
         }
         st.attention.retain(|h| owner.contains_key(h));
+        st.taskbar.retain(|h, _| owner.contains_key(h));
+        st.icons.borrow_mut().retain(|k, _| {
+            if let Some(rest) = k.strip_prefix("overlay:") {
+                rest.parse::<isize>().is_ok_and(|h| owner.contains_key(&h))
+            } else if let Some(rest) = k.strip_prefix("thumb:") {
+                rest.split(':').next().and_then(|s| s.parse::<isize>().ok()).is_some_and(|h| owner.contains_key(&h))
+            } else {
+                true
+            }
+        });
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
         self.activated();
         if let Some(p) = &self.passing {
@@ -2153,7 +2200,159 @@ impl App {
                     self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None });
                 }
             }
+            tray::Event::ProgressValue { hwnd, value, indeterminate } => {
+                let entry = self.st.taskbar.entry(hwnd).or_default();
+                if indeterminate {
+                    entry.progress_state = wins::ProgressState::Indeterminate;
+                } else {
+                    entry.progress_value = value;
+                    if entry.progress_state == wins::ProgressState::None {
+                        entry.progress_state = wins::ProgressState::Normal;
+                    }
+                }
+                if let Some(w) = self.st.wins.iter_mut().find(|w| w.hwnd == hwnd) {
+                    w.progress_state = entry.progress_state;
+                    w.progress_value = entry.progress_value;
+                }
+                self.dirty |= topic::APPS;
+            }
+            tray::Event::ProgressState { hwnd, state } => {
+                let entry = self.st.taskbar.entry(hwnd).or_default();
+                entry.progress_state = state;
+                if state == wins::ProgressState::None {
+                    entry.progress_value = 0.0;
+                }
+                if let Some(w) = self.st.wins.iter_mut().find(|w| w.hwnd == hwnd) {
+                    w.progress_state = entry.progress_state;
+                    w.progress_value = entry.progress_value;
+                }
+                self.dirty |= topic::APPS;
+            }
+            tray::Event::OverlayIcon { hwnd, icon, desc } => {
+                let entry = self.st.taskbar.entry(hwnd).or_default();
+                entry.overlay_icon = icon.clone();
+                entry.overlay_desc = desc.clone();
+                let key = format!("overlay:{hwnd}");
+                let mut icons = self.st.icons.borrow_mut();
+                match &icon {
+                    Some(p) => {
+                        icons.insert(key, Some(Bitmap::new(p.w, p.h, p.bgra.clone())));
+                    }
+                    None => {
+                        icons.remove(&key);
+                    }
+                }
+                drop(icons);
+                if let Some(w) = self.st.wins.iter_mut().find(|w| w.hwnd == hwnd) {
+                    w.overlay_icon = icon;
+                    w.overlay_desc = desc;
+                }
+                self.dirty |= topic::APPS;
+            }
+            tray::Event::ThumbImageList { hwnd, images } => {
+                let entry = self.st.taskbar.entry(hwnd).or_default();
+                entry.thumb_images = images;
+                let mut icons = self.st.icons.borrow_mut();
+                for btn in &mut entry.thumb_buttons {
+                    if btn.icon.is_none() {
+                        if let Some(px) = btn.bitmap_index.and_then(|i| entry.thumb_images.get(i as usize)).and_then(|o| o.clone()) {
+                            btn.icon = Some(px.clone());
+                            icons.insert(format!("thumb:{hwnd}:{}", btn.id), Some(Bitmap::new(px.w, px.h, px.bgra.clone())));
+                        }
+                    }
+                }
+                drop(icons);
+                let btns = entry.thumb_buttons.clone();
+                if let Some(w) = self.st.wins.iter_mut().find(|w| w.hwnd == hwnd) {
+                    w.thumb_buttons = btns;
+                }
+                self.dirty |= topic::APPS | topic::VIEW;
+            }
+            tray::Event::ThumbButtons { hwnd, update, buttons } => {
+                let entry = self.st.taskbar.entry(hwnd).or_default();
+                let apply_flags = |btn: &mut wins::ThumbButton, flags: u32| {
+                    btn.enabled = flags & 0x1 == 0; // THBF_DISABLED
+                    btn.dismiss_on_click = flags & 0x2 != 0; // THBF_DISMISSONCLICK
+                    btn.no_background = flags & 0x4 != 0; // THBF_NOBACKGROUND
+                    btn.hidden = flags & 0x8 != 0; // THBF_HIDDEN
+                    btn.non_interactive = flags & 0x10 != 0; // THBF_NONINTERACTIVE
+                };
+                if !update {
+                    entry.thumb_buttons.clear();
+                    for p in buttons.into_iter().take(7) {
+                        let resolved_icon = p.icon.or_else(|| p.bitmap_index.and_then(|i| entry.thumb_images.get(i as usize)).and_then(|o| o.clone()));
+                        let mut btn = wins::ThumbButton {
+                            id: p.id,
+                            tooltip: p.tooltip.unwrap_or_default(),
+                            icon: resolved_icon,
+                            bitmap_index: p.bitmap_index,
+                            enabled: true,
+                            hidden: false,
+                            dismiss_on_click: false,
+                            no_background: false,
+                            non_interactive: false,
+                        };
+                        if let Some(f) = p.flags {
+                            apply_flags(&mut btn, f);
+                        }
+                        entry.thumb_buttons.push(btn);
+                    }
+                } else {
+                    for p in buttons {
+                        if let Some(btn) = entry.thumb_buttons.iter_mut().find(|b| b.id == p.id) {
+                            if let Some(idx) = p.bitmap_index {
+                                btn.bitmap_index = Some(idx);
+                                if let Some(px) = entry.thumb_images.get(idx as usize).and_then(|o| o.clone()) {
+                                    btn.icon = Some(px);
+                                }
+                            }
+                            if let Some(ic) = p.icon {
+                                btn.icon = Some(ic);
+                            }
+                            if let Some(tip) = p.tooltip {
+                                btn.tooltip = tip;
+                            }
+                            if let Some(f) = p.flags {
+                                apply_flags(btn, f);
+                            }
+                        }
+                    }
+                }
+                let mut icons = self.st.icons.borrow_mut();
+                icons.retain(|k, _| !k.starts_with(&format!("thumb:{hwnd}:")));
+                for btn in &entry.thumb_buttons {
+                    if let Some(px) = &btn.icon {
+                        icons.insert(format!("thumb:{hwnd}:{}", btn.id), Some(Bitmap::new(px.w, px.h, px.bgra.clone())));
+                    }
+                }
+                drop(icons);
+                let btns = entry.thumb_buttons.clone();
+                if let Some(w) = self.st.wins.iter_mut().find(|w| w.hwnd == hwnd) {
+                    w.thumb_buttons = btns;
+                }
+                self.dirty |= topic::APPS | topic::VIEW;
+            }
         }
+    }
+    /// Load Jump List items asynchronously for an app when its right-click menu opens.
+    pub fn load_jumplist(&self, id: &str) {
+        let mut candidates = vec![id.to_string()];
+        if let Some(a) = self.st.app(id) {
+            if !a.target.is_empty() && !candidates.contains(&a.target) {
+                candidates.push(a.target.clone());
+            }
+        }
+        for w in &self.st.wins {
+            if self.st.owner.get(&w.hwnd).is_some_and(|o| o == id) {
+                if !w.aumid.is_empty() && !candidates.contains(&w.aumid) {
+                    candidates.push(w.aumid.clone());
+                }
+                if !w.exe.is_empty() && !candidates.contains(&w.exe) {
+                    candidates.push(w.exe.clone());
+                }
+            }
+        }
+        jobs::jumplist(&self.link, id.to_string(), candidates);
     }
     /// Say when a limit is nearly used up, and when it is back.
     fn limits(&mut self) {

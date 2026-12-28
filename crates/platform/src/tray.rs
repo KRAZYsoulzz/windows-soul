@@ -2,9 +2,11 @@
 //! this one stands in front of Explorer's, keeps a copy, and passes every message on.
 use crate::image::{self, Pixels};
 use crate::util::{hwnd, id, text};
+use crate::wins::ProgressState;
 use crate::Post;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use std::sync::Arc;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -32,6 +34,17 @@ impl Icon {
     }
 }
 
+/// A parsed `THUMBBUTTON` patch from `ITaskbarList3::ThumbBarAddButtons` / `ThumbBarUpdateButtons`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThumbButtonPatch {
+    pub mask: u32,
+    pub id: u32,
+    pub bitmap_index: Option<u32>,
+    pub icon: Option<Arc<Pixels>>,
+    pub tooltip: Option<String>,
+    pub flags: Option<u32>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Icons(Vec<Icon>),
@@ -40,6 +53,34 @@ pub enum Event {
         hwnd: isize,
         title: String,
         body: String,
+    },
+    /// `ITaskbarList3::SetProgressValue` (`value` in `0.0..=1.0`, or `indeterminate` if `0xFFFF`).
+    ProgressValue {
+        hwnd: isize,
+        value: f32,
+        indeterminate: bool,
+    },
+    /// `ITaskbarList3::SetProgressState`.
+    ProgressState {
+        hwnd: isize,
+        state: ProgressState,
+    },
+    /// `ITaskbarList3::SetOverlayIcon` (`icon: None` clears the badge).
+    OverlayIcon {
+        hwnd: isize,
+        icon: Option<Arc<Pixels>>,
+        desc: String,
+    },
+    /// `ITaskbarList3::ThumbBarAddButtons` (`update: false`) or `ThumbBarUpdateButtons` (`update: true`).
+    ThumbButtons {
+        hwnd: isize,
+        update: bool,
+        buttons: Vec<ThumbButtonPatch>,
+    },
+    /// `ITaskbarList3::ThumbBarSetImageList`.
+    ThumbImageList {
+        hwnd: isize,
+        images: Vec<Option<Arc<Pixels>>>,
     },
 }
 
@@ -161,38 +202,168 @@ fn forward(m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
 
 const RAISE: usize = 1;
 
+// Undocumented Shell_TrayWnd ITaskbarList3 message codes (forwarded unchanged to Explorer).
+const TB_SETPROGRESSVALUE: u32 = WM_USER + 64;
+const TB_SETPROGRESSSTATE: u32 = WM_USER + 65;
+const TB_SETOVERLAYICON: u32 = WM_USER + 67;
+const TB_THUMBBARSETIMAGELIST: u32 = WM_USER + 70;
+
+const COPYDATA_THUMBBAR_ADD: usize = 4;
+const COPYDATA_THUMBBAR_UPDATE: usize = 5;
+const COPYDATA_OVERLAY_ICON: usize = 6;
+
+fn decode_progress_state(flags: usize) -> ProgressState {
+    match flags as u32 {
+        0 => ProgressState::None,
+        1 => ProgressState::Indeterminate,
+        2 => ProgressState::Normal,
+        4 => ProgressState::Error,
+        8 => ProgressState::Paused,
+        _ => ProgressState::None,
+    }
+}
+
+fn decode_progress_value(raw: isize) -> (f32, bool) {
+    let v = (raw as usize) & 0xFFFF;
+    if v == 0xFFFF {
+        (0.0, true)
+    } else {
+        ((v as f32 / 65534.0).clamp(0.0, 1.0), false)
+    }
+}
+
+fn parse_overlay_copydata(b: &[u8], image: impl Fn(isize) -> Option<Pixels>) -> Option<(isize, Option<Arc<Pixels>>, String)> {
+    // Defensive layout: [hwnd: u32/u64, hicon: u32/u64, optional UTF-16 description]
+    if b.len() < 8 {
+        return None;
+    }
+    let u32_at = |at: usize| b.get(at..at + 4).map(|x| u32::from_le_bytes(x.try_into().unwrap()));
+    let (h, hicon, desc_off) = if b.len() >= 16 && u32_at(4) == Some(0) {
+        // 64-bit aligned header: hwnd (8) + hicon (8)
+        let h = u64::from_le_bytes(b[0..8].try_into().ok()?) as isize;
+        let hi = u64::from_le_bytes(b[8..16].try_into().ok()?) as isize;
+        (h, hi, 16usize)
+    } else {
+        let h = u32_at(0)? as i32 as isize;
+        let hi = u32_at(4)? as i32 as isize;
+        (h, hi, 8usize)
+    };
+    if h == 0 {
+        return None;
+    }
+    let desc = b.get(desc_off..).map(|s| text(&s.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>())).unwrap_or_default();
+    let icon = if hicon == 0 { None } else { image(hicon).map(Arc::new) };
+    Some((h, icon, desc))
+}
+
+fn parse_thumb_buttons_copydata(b: &[u8], image: impl Fn(isize) -> Option<Pixels>) -> Option<(isize, Vec<ThumbButtonPatch>)> {
+    // Defensive layout: header [hwnd (4 or 8), count (4)] followed by `count` THUMBBUTTON entries.
+    // On x64, THUMBBUTTON is 544 bytes (mask:4, id:4, bitmap:4, pad:4, hicon:8, tip:520, flags:4, pad:4)
+    // or 540 bytes packed. On x86/32-bit wire layout: 536 bytes (mask:4, id:4, bitmap:4, hicon:4, tip:520, flags:4).
+    if b.len() < 12 {
+        return None;
+    }
+    let u32_at = |at: usize| b.get(at..at + 4).map(|x| u32::from_le_bytes(x.try_into().unwrap()));
+    // Detect header size (8 bytes: hwnd32 + count32, or 16 bytes: hwnd64 + count32 + pad)
+    let (h, count, base, stride, hicon_off, hicon_wide, tip_off, flags_off) = {
+        let h32 = u32_at(0)? as i32 as isize;
+        let c32 = u32_at(4)? as usize;
+        let h64 = b.get(0..8).map(|x| u64::from_le_bytes(x.try_into().unwrap()) as isize).unwrap_or(0);
+        let c64 = u32_at(8).unwrap_or(0) as usize;
+        if (1..=7).contains(&c64) && b.len() >= 16 + c64 * 544 {
+            (h64, c64, 16usize, 544usize, 16usize, true, 24usize, 544usize - 8)
+        } else if (1..=7).contains(&c64) && b.len() >= 12 + c64 * 544 {
+            (h64, c64, 12usize, 544usize, 16usize, true, 24usize, 544usize - 8)
+        } else if (1..=7).contains(&c32) && b.len() >= 8 + c32 * 540 {
+            (h32, c32, 8usize, 540usize, 12usize, false, 16usize, 536usize)
+        } else if (1..=7).contains(&c32) && b.len() >= 8 + c32 * 536 {
+            (h32, c32, 8usize, 536usize, 12usize, false, 16usize, 532usize)
+        } else {
+            return None;
+        }
+    };
+    if h == 0 {
+        return None;
+    }
+    let mut buttons = Vec::with_capacity(count);
+    for idx in 0..count {
+        let off = base + idx * stride;
+        let Some(entry) = b.get(off..off + stride) else { break };
+        let rd32 = |at: usize| entry.get(at..at + 4).map(|x| u32::from_le_bytes(x.try_into().unwrap())).unwrap_or(0);
+        let mask = rd32(0);
+        let btn_id = rd32(4);
+        let bitmap_idx = rd32(8);
+        let hicon = if hicon_wide { entry.get(hicon_off..hicon_off + 8).map(|x| u64::from_le_bytes(x.try_into().unwrap()) as isize).unwrap_or(0) } else { rd32(hicon_off) as i32 as isize };
+        let tip = entry.get(tip_off..tip_off + 520).map(|s| text(&s.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>())).unwrap_or_default();
+        let flags = rd32(flags_off);
+        buttons.push(ThumbButtonPatch {
+            mask,
+            id: btn_id,
+            bitmap_index: (mask & THB_BITMAP.0 as u32 != 0).then_some(bitmap_idx),
+            icon: if mask & THB_ICON.0 as u32 != 0 && hicon != 0 { image(hicon).map(Arc::new) } else { None },
+            tooltip: (mask & THB_TOOLTIP.0 as u32 != 0).then_some(tip),
+            flags: (mask & THB_FLAGS.0 as u32 != 0).then_some(flags),
+        });
+    }
+    Some((h, buttons))
+}
+
+fn post_event(e: Event) {
+    let post = HOST.with_borrow(|host| host.as_ref().map(|h| h.post.clone()));
+    if let Some(p) = post {
+        p(e);
+    }
+}
+
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match m {
             WM_COPYDATA => {
                 let c = &*(l.0 as *const COPYDATASTRUCT);
                 let through = forward(m, w, l);
-                if c.dwData != 1 || c.lpData.is_null() {
+                if c.lpData.is_null() {
                     return through;
                 }
                 let bytes = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize);
-                let Some(r) = parse(bytes) else { return through };
-                let mut ok = through;
-                let mut events = vec![];
-                HOST.with_borrow_mut(|host| {
-                    let Some(host) = host else { return };
-                    match apply(&mut host.icons, &r, |i| image::from_hicon(HICON(i as _))) {
-                        Some(changed) => {
-                            ok = LRESULT(1);
-                            if changed {
-                                events.push((host.post.clone(), Event::Icons(host.icons.clone())));
+                match c.dwData {
+                    1 => {
+                        let Some(r) = parse(bytes) else { return through };
+                        let mut ok = through;
+                        let mut events = vec![];
+                        HOST.with_borrow_mut(|host| {
+                            let Some(host) = host else { return };
+                            match apply(&mut host.icons, &r, |i| image::from_hicon(HICON(i as _))) {
+                                Some(changed) => {
+                                    ok = LRESULT(1);
+                                    if changed {
+                                        events.push((host.post.clone(), Event::Icons(host.icons.clone())));
+                                    }
+                                }
+                                None => ok = LRESULT(0),
                             }
+                            if r.what <= MODIFY && r.flags & NIF_INFO.0 != 0 && !r.info.is_empty() {
+                                events.push((host.post.clone(), Event::Balloon { hwnd: r.hwnd, title: r.title.clone(), body: r.info.clone() }));
+                            }
+                        });
+                        for (p, e) in events {
+                            p(e);
                         }
-                        None => ok = LRESULT(0),
+                        ok
                     }
-                    if r.what <= MODIFY && r.flags & NIF_INFO.0 != 0 && !r.info.is_empty() {
-                        events.push((host.post.clone(), Event::Balloon { hwnd: r.hwnd, title: r.title.clone(), body: r.info.clone() }));
+                    COPYDATA_THUMBBAR_ADD | COPYDATA_THUMBBAR_UPDATE => {
+                        if let Some((target, buttons)) = parse_thumb_buttons_copydata(bytes, |i| image::from_hicon(HICON(i as _))) {
+                            post_event(Event::ThumbButtons { hwnd: target, update: c.dwData == COPYDATA_THUMBBAR_UPDATE, buttons });
+                        }
+                        through
                     }
-                });
-                for (p, e) in events {
-                    p(e);
+                    COPYDATA_OVERLAY_ICON => {
+                        if let Some((target, icon, desc)) = parse_overlay_copydata(bytes, |i| image::from_hicon(HICON(i as _))) {
+                            post_event(Event::OverlayIcon { hwnd: target, icon, desc });
+                        }
+                        through
+                    }
+                    _ => through,
                 }
-                ok
             }
             WM_TIMER => {
                 // Explorer raises its own window now and then; whoever is in front gets the icons.
@@ -218,8 +389,32 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 PostQuitMessage(0);
                 LRESULT(0)
             }
-            // Everything else that programs ask of the taskbar goes to the real one.
-            _ if m >= WM_USER => forward(m, w, l),
+            // Everything else that programs ask of the taskbar goes to the real one unchanged.
+            _ if m >= WM_USER => {
+                let through = forward(m, w, l);
+                let target = w.0 as isize;
+                if target != 0 {
+                    match m {
+                        TB_SETPROGRESSVALUE => {
+                            let (value, indeterminate) = decode_progress_value(l.0);
+                            post_event(Event::ProgressValue { hwnd: target, value, indeterminate });
+                        }
+                        TB_SETPROGRESSSTATE => {
+                            post_event(Event::ProgressState { hwnd: target, state: decode_progress_state(l.0 as usize) });
+                        }
+                        TB_SETOVERLAYICON => {
+                            let icon = if l.0 == 0 { None } else { image::from_hicon(HICON(l.0 as _)).map(Arc::new) };
+                            post_event(Event::OverlayIcon { hwnd: target, icon, desc: String::new() });
+                        }
+                        TB_THUMBBARSETIMAGELIST => {
+                            let images = image::from_himagelist(l.0).into_iter().map(|p| p.map(Arc::new)).collect();
+                            post_event(Event::ThumbImageList { hwnd: target, images });
+                        }
+                        _ => {}
+                    }
+                }
+                through
+            }
             _ => DefWindowProcW(h, m, w, l),
         }
     }
@@ -239,7 +434,9 @@ pub fn start(post: Post<Event>) {
         // Programs look for the notification area inside.
         let _ = CreateWindowExW(Default::default(), w!("Static"), None, WS_CHILD, 0, 0, 0, 0, Some(h), None, Some(hi.into()), None);
         // Programs running as administrator are allowed to talk to us, and so are the ones below.
-        let _ = ChangeWindowMessageFilterEx(h, WM_COPYDATA, MSGFLT_ALLOW, None);
+        for msg in [WM_COPYDATA, TB_SETPROGRESSVALUE, TB_SETPROGRESSSTATE, TB_SETOVERLAYICON, TB_THUMBBARSETIMAGELIST] {
+            let _ = ChangeWindowMessageFilterEx(h, msg, MSGFLT_ALLOW, None);
+        }
         let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         WINDOW.store(id(h), Relaxed);
         SetTimer(Some(h), RAISE, 2000, None);
@@ -377,5 +574,45 @@ mod tests {
         assert_eq!(parse(&[]), None);
         assert_eq!(parse(&[1; 40]), None);
         assert!(parse(&wire(ADD, 1, 0, "a")[..40]).is_some_and(|r| r.tip.is_empty()));
+        assert_eq!(parse_overlay_copydata(&[], |_| None), None);
+        assert_eq!(parse_thumb_buttons_copydata(&[0; 24], |_| None), None);
+    }
+    #[test]
+    fn decodes_progress_and_overlay_and_thumbbar() {
+        assert_eq!(decode_progress_state(0), ProgressState::None);
+        assert_eq!(decode_progress_state(1), ProgressState::Indeterminate);
+        assert_eq!(decode_progress_state(2), ProgressState::Normal);
+        assert_eq!(decode_progress_state(4), ProgressState::Error);
+        assert_eq!(decode_progress_state(8), ProgressState::Paused);
+        assert_eq!(decode_progress_value(0xFFFF), (0.0, true));
+        let (v, ind) = decode_progress_value(32767);
+        assert!(!ind && (v - 0.5).abs() < 0.01);
+
+        let mut ov = Vec::new();
+        ov.extend_from_slice(&42u64.to_le_bytes());
+        ov.extend_from_slice(&0u64.to_le_bytes());
+        for u in "3 unread".encode_utf16() {
+            ov.extend_from_slice(&u.to_le_bytes());
+        }
+        let (h, icon, desc) = parse_overlay_copydata(&ov, |_| None).unwrap();
+        assert_eq!((h, icon, desc.as_str()), (42, None, "3 unread"));
+
+        // 1 THUMBBUTTON (x64 544-byte stride, 16-byte header)
+        let mut tb = vec![0u8; 16 + 544];
+        tb[0..8].copy_from_slice(&99u64.to_le_bytes());
+        tb[8..12].copy_from_slice(&1u32.to_le_bytes());
+        let mask = (THB_BITMAP.0 | THB_TOOLTIP.0 | THB_FLAGS.0) as u32;
+        tb[16..20].copy_from_slice(&mask.to_le_bytes());
+        tb[20..24].copy_from_slice(&7u32.to_le_bytes());
+        tb[24..28].copy_from_slice(&2u32.to_le_bytes());
+        for (i, u) in "Play".encode_utf16().enumerate() {
+            tb[16 + 24 + i * 2..][..2].copy_from_slice(&u.to_le_bytes());
+        }
+        let (th, btns) = parse_thumb_buttons_copydata(&tb, |_| None).unwrap();
+        assert_eq!(th, 99);
+        assert_eq!(btns.len(), 1);
+        assert_eq!(btns[0].id, 7);
+        assert_eq!(btns[0].bitmap_index, Some(2));
+        assert_eq!(btns[0].tooltip.as_deref(), Some("Play"));
     }
 }

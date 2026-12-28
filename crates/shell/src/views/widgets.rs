@@ -565,12 +565,43 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool) {
         ui.spot(pin, tr("Always on top"), 11.0, Act::ToggleTopmost(w.hwnd)).role = Role::Toggle(w.topmost);
     }
     ui.text(&w.title, h, 12.0, 400, ui.c.text);
-    let shot = rect(r.x + 8.0, r.y + 34.0, r.w - 16.0, r.h - 42.0);
+    let visible_btns: Vec<_> = if closes { w.thumb_buttons.iter().filter(|b| !b.hidden).take(7).collect() } else { vec![] };
+    let bar_h = if visible_btns.is_empty() { 0.0 } else { 30.0 };
+    let shot = rect(r.x + 8.0, r.y + 34.0, r.w - 16.0, r.h - 42.0 - bar_h);
     ui.p.fill(shot, 9.0, ui.c.card);
     if let Some(id) = ui.st.owner.get(&w.hwnd) {
         ui.picture(&IconRef::App(id.clone()), shot.center(40.0, 40.0));
     }
     ui.out.thumbs.push((w.hwnd, shot));
+    if !visible_btns.is_empty() {
+        let bw = 26.0;
+        let bh = 24.0;
+        let gap = 4.0;
+        let total = visible_btns.len() as f32 * bw + (visible_btns.len().saturating_sub(1)) as f32 * gap;
+        let mut bx = r.cx() - total / 2.0;
+        let by = r.bottom() - bh - 6.0;
+        for btn in visible_btns {
+            let br = rect(bx, by, bw, bh);
+            bx += bw + gap;
+            if !btn.no_background {
+                ui.p.fill(br, 6.0, ui.c.track.alpha(if btn.enabled { 0.85 } else { 0.35 }));
+            }
+            let opacity = if btn.enabled { 1.0 } else { 0.4 };
+            let key = format!("thumb:{}:{}", w.hwnd, btn.id);
+            if let Some(bmp) = ui.st.icon(&key) {
+                ui.p.image_fit(&bmp, br.center(16.0, 16.0), opacity);
+            } else {
+                ui.p.icon(g::BOLT, br, 12.0, if btn.enabled { ui.c.text } else { ui.c.faint });
+            }
+            if btn.enabled && !btn.non_interactive {
+                let label = if btn.tooltip.is_empty() { tr("Action").to_string() } else { btn.tooltip.clone() };
+                let s = ui.spot(br, &label, 6.0, Act::ThumbButton(w.hwnd, btn.id, btn.dismiss_on_click));
+                if !btn.tooltip.is_empty() {
+                    s.tip = Some(btn.tooltip.clone());
+                }
+            }
+        }
+    }
 }
 
 /// Multi-agent mission control panel for Antigravity & T3 Code sessions.

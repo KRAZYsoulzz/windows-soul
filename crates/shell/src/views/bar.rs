@@ -753,7 +753,30 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let on = t.windows.contains(&st.active);
             let alert = st.alert(t);
             let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows", ["okno", "okna", "okien"])) };
-            let s = ui.spot(r.center(38.0, 34.0), &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
+            let slot = r.center(38.0, 34.0);
+            let (pstate, pval) = st.task_progress(t);
+            if pstate != soul_platform::wins::ProgressState::None {
+                use soul_platform::wins::ProgressState;
+                let (tint, bar_col, frac) = match pstate {
+                    ProgressState::Indeterminate => (c.good.alpha(0.24), c.good, 1.0),
+                    ProgressState::Normal => (c.good.alpha(0.22), c.good, pval.clamp(0.0, 1.0)),
+                    ProgressState::Paused => (c.warn.alpha(0.26), c.warn, pval.clamp(0.0, 1.0).max(0.15)),
+                    ProgressState::Error => (c.bad.alpha(0.28), c.bad, pval.clamp(0.0, 1.0).max(0.15)),
+                    ProgressState::None => (c.good.alpha(0.0), c.good, 0.0),
+                };
+                if pstate == ProgressState::Indeterminate {
+                    ui.p.fill(slot, 11.0, tint);
+                    let bw = (slot.w * 0.45).max(12.0);
+                    ui.p.fill(rect(slot.cx() - bw / 2.0, slot.bottom() - 3.5, bw, 2.5), 1.25, bar_col);
+                } else if frac > 0.0 {
+                    let fw = (slot.w * frac).max(6.0);
+                    ui.p.clip(slot);
+                    ui.p.fill(rect(slot.x, slot.y, fw, slot.h), 11.0, tint);
+                    ui.p.fill(rect(slot.x + 3.0, slot.bottom() - 3.5, (fw - 6.0).max(4.0), 2.5), 1.25, bar_col);
+                    ui.p.unclip();
+                }
+            }
+            let s = ui.spot(slot, &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
             s.tip = Some(name.clone());
             s.drag = Some(t.id.clone());
@@ -765,6 +788,13 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 None => Drawn::Letter(name),
             };
             ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
+            if let Some(ov_hwnd) = st.task_overlay(t) {
+                if let Some(b) = ui.st.icon(&format!("overlay:{ov_hwnd}")) {
+                    let bs = 14.0;
+                    let badge = rect(icon.right() - bs + 3.0, icon.bottom() - bs + 2.0, bs, bs);
+                    ui.out.sprites.push(Sprite { key: format!("badge:{}", t.id), r: badge, draw: Drawn::Icon(b, 1.0), magnify: false });
+                }
+            }
             if !t.windows.is_empty() {
                 let w = if on {
                     16.0

@@ -218,6 +218,10 @@ pub enum Act {
     MinimizeWindow(isize),
     ToggleTopmost(isize),
     SnapWindow(isize, SnapZone),
+    /// Click a thumbnail toolbar button (`hwnd`, `button_id`, `dismiss_on_click`).
+    ThumbButton(isize, u32, bool),
+    /// Launch a Jump List item (`target`, `args`, `working_dir`).
+    JumpItem(String, String, String),
     HearthToggleChore(usize),
     HearthAddGrocery(String),
     HearthSendMsg(String),
@@ -608,9 +612,24 @@ pub struct State {
     pub totp_accounts: Vec<soul_core::totp::TotpAccount>,
     pub totp_error: String,
     pub totp_copied_id: Option<(String, Instant)>,
+    /// Per-window `ITaskbarList3` progress, overlay icon, and thumbnail toolbar state.
+    pub taskbar: HashMap<isize, TaskbarWindowState>,
+    /// Cached parsed Jump Lists keyed by app id.
+    pub jumplists: HashMap<String, soul_core::jumplist::JumpList>,
     pub monitor: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+}
+
+/// Persistent per-window `ITaskbarList3` state merged into `Win` across refreshes.
+#[derive(Clone, Debug, Default)]
+pub struct TaskbarWindowState {
+    pub progress_state: os::wins::ProgressState,
+    pub progress_value: f32,
+    pub overlay_icon: Option<Arc<Pixels>>,
+    pub overlay_desc: String,
+    pub thumb_buttons: Vec<os::wins::ThumbButton>,
+    pub thumb_images: Vec<Option<Arc<Pixels>>>,
 }
 
 impl State {
@@ -736,6 +755,8 @@ impl State {
             totp_accounts: vec![],
             totp_error: String::new(),
             totp_copied_id: None,
+            taskbar: Default::default(),
+            jumplists: Default::default(),
             monitor: 0,
             claude_ready: false,
             autostart: false,
@@ -843,6 +864,38 @@ impl State {
     /// Whether any window of `t` is pinned Always-on-Top.
     pub fn has_topmost(&self, t: &Task) -> bool {
         t.windows.iter().any(|h| self.wins.iter().any(|w| w.hwnd == *h && w.topmost))
+    }
+    /// Aggregate taskbar progress state and value across all windows of `t`.
+    pub fn task_progress(&self, t: &Task) -> (os::wins::ProgressState, f32) {
+        use os::wins::ProgressState;
+        let rank = |s: ProgressState| match s {
+            ProgressState::None => 0u8,
+            ProgressState::Indeterminate => 1,
+            ProgressState::Normal => 2,
+            ProgressState::Paused => 3,
+            ProgressState::Error => 4,
+        };
+        let mut best = ProgressState::None;
+        let mut val = 0.0f32;
+        for h in &t.windows {
+            if let Some(w) = self.wins.iter().find(|w| w.hwnd == *h) {
+                let r = rank(w.progress_state);
+                if r > rank(best) {
+                    best = w.progress_state;
+                    val = w.progress_value;
+                } else if r == rank(best) && r > 0 {
+                    val = val.max(w.progress_value);
+                }
+            }
+        }
+        (best, val)
+    }
+    /// Window handle carrying an overlay icon badge for `t`, if any (prefers active window).
+    pub fn task_overlay(&self, t: &Task) -> Option<isize> {
+        if t.windows.contains(&self.active) && self.wins.iter().any(|w| w.hwnd == self.active && w.overlay_icon.is_some()) {
+            return Some(self.active);
+        }
+        t.windows.iter().copied().find(|h| self.wins.iter().any(|w| w.hwnd == *h && w.overlay_icon.is_some()))
     }
     /// Agents that haven't been dismissed at their current phase.
     pub fn visible_agents(&self) -> Vec<&Agent> {
