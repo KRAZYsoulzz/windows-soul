@@ -262,6 +262,7 @@ pub enum Act {
     Wifi(bool),
     Bluetooth(bool),
     Connect(String, bool),
+    ForgetWifi(String),
     Disconnect,
     Output(String),
     Mute,
