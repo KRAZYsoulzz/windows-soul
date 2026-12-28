@@ -266,6 +266,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Update => update::body(ui),
         What::Board => board::body(ui),
         What::Shelf => tools::shelf_body(ui),
+        What::Peek => tools::peek_body(ui),
         What::Beam => tools::beam_body(ui),
         What::Totp => tools::totp_body(ui),
         What::AppsMgr => tools::apps_mgr_body(ui),

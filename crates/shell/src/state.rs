@@ -302,6 +302,7 @@ pub enum Act {
     ShelfDragAll,
     ShelfDragOne(String),
     Peek(String),
+    PeekPage(i32),
     PlainPaste,
     PasteSnippet(String),
     DeleteSnippet(String),

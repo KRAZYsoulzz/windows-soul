@@ -686,6 +686,18 @@ impl App {
                 self.shown.menu = None;
                 jobs::peek_path(&self.link, path);
             }
+            Act::PeekPage(delta) => {
+                if let Some(p) = &self.st.peek {
+                    if let soul_platform::peek::PeekKind::Pdf { page, page_count, .. } = p.kind {
+                        if page_count > 1 {
+                            let target = (page as i64 + delta as i64).clamp(0, (page_count - 1) as i64) as u32;
+                            if target != page {
+                                jobs::peek_pdf_page(&self.link, p.path.clone(), target);
+                            }
+                        }
+                    }
+                }
+            }
             Act::PlainPaste => {
                 let direct = self.shown.panel.is_none();
                 if let Some(clipboard::Clip::Text(t)) = clipboard::read(self.link_host()) {
