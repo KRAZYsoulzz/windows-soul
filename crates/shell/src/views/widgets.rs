@@ -622,7 +622,15 @@ fn agents_body(ui: &mut Ui, mut a: Rect) {
         let dot = q.cut_right(14.0);
         ui.p.circle(dot.cx(), dot.cy(), 4.0, col);
         ui.text(&ag.title, rect(q.x, q.y, q.w, 19.0), 13.0, 600, c.text);
-        let sub = if ag.project.is_empty() { doing(ag.phase).to_string() } else { format!("{} · {}", doing(ag.phase), ag.project) };
+        let badge = soul_core::agents::provider_display_name(&ag.provider_id);
+        let mut parts = vec![doing(ag.phase)];
+        if !ag.project.is_empty() {
+            parts.push(ag.project.as_str());
+        }
+        if !ag.provider_id.is_empty() && !ag.project.eq_ignore_ascii_case(badge) {
+            parts.push(badge);
+        }
+        let sub = parts.join(" · ");
         ui.text(&sub, rect(q.x, q.y + 19.0, q.w, 16.0), 11.5, 400, if ag.phase.waits() { c.warn } else { c.dim });
     }
 }

@@ -390,6 +390,8 @@ pub struct Alerts {
     pub agents: Agents,
     /// Watch local Antigravity agent sessions.
     pub antigravity: bool,
+    /// Per-provider enable/disable overrides for local agent providers (`"t3"`, `"antigravity"`, `"claude-code"`, `"codex"`, `"cursor"`, `"copilot"`, `"windsurf"`).
+    pub agent_providers: BTreeMap<String, bool>,
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
     pub shots: bool,
     pub muted: Vec<String>,
@@ -424,6 +426,8 @@ pub struct Ai {
     pub codex: bool,
     /// Read Gemini limits from `gemini-limits.json` in the data folder.
     pub gemini: bool,
+    /// Per-provider enable/disable overrides for registered usage providers.
+    pub providers: BTreeMap<String, bool>,
     /// Files and https addresses with numbers of one's own.
     pub sources: Vec<String>,
     pub number: Number,
@@ -518,6 +522,7 @@ impl Default for Alerts {
             seconds: 6,
             agents: Agents::Off,
             antigravity: true,
+            agent_providers: BTreeMap::new(),
             shots: true,
             muted: vec![],
             auto_quiet: vec!["zoom".into(), "ms-teams".into(), "obs64".into()],
@@ -572,10 +577,62 @@ impl Default for QuickCfg {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, codex: true, gemini: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self {
+            t3: true,
+            codex: true,
+            gemini: true,
+            providers: BTreeMap::new(),
+            sources: vec![],
+            number: Number::Fullest,
+            count: Count::Left,
+            detail: Detail::Rings,
+            warn: true,
+            accounts: BTreeMap::new(),
+        }
+    }
+}
+impl Alerts {
+    /// Whether a registered agent provider is enabled (defaults to true, respecting legacy `antigravity`).
+    pub fn agent_provider_enabled(&self, id: &str) -> bool {
+        if let Some(&v) = self.agent_providers.get(id) {
+            return v;
+        }
+        if id == "antigravity" {
+            return self.antigravity;
+        }
+        true
+    }
+    /// Set whether a registered agent provider is enabled.
+    pub fn set_agent_provider_enabled(&mut self, id: &str, enabled: bool) {
+        self.agent_providers.insert(id.to_string(), enabled);
+        if id == "antigravity" {
+            self.antigravity = enabled;
+        }
     }
 }
 impl Ai {
+    /// Whether a registered usage provider is enabled (defaults to true, respecting legacy `t3`, `codex`, `gemini`).
+    pub fn provider_enabled(&self, id: &str) -> bool {
+        if let Some(&v) = self.providers.get(id) {
+            return v;
+        }
+        match id {
+            "t3" => self.t3,
+            "codex" => self.codex,
+            "gemini" => self.gemini,
+            _ => true,
+        }
+    }
+    /// Set whether a registered usage provider is enabled.
+    pub fn set_provider_enabled(&mut self, id: &str, enabled: bool) {
+        self.providers.insert(id.to_string(), enabled);
+        match id {
+            "t3" => self.t3 = enabled,
+            "codex" => self.codex = enabled,
+            "gemini" => self.gemini = enabled,
+            _ => {}
+        }
+    }
     /// What to show for a limit of which this share, 0–1, is used.
     pub fn shown(&self, used: f32) -> f32 {
         match self.count {
@@ -757,5 +814,23 @@ widgets = [
         assert_eq!(c.bar.order, vec![Island::Status, Island::Pill, Island::Apps, Island::Hearth, Island::Card("updates"), Island::Card("window-rescue"), Island::Disk, Island::Card("beam"),]);
         let ids: Vec<&str> = c.board.widgets.iter().map(|w| w.id.as_str()).collect();
         assert_eq!(ids, vec!["clock", "updates", "window-rescue", "disks", "beam"]);
+    }
+    #[test]
+    fn provider_toggles_preserve_legacy_fields_and_round_trip() {
+        let mut c = Config::default();
+        assert!(c.ai.provider_enabled("t3") && c.ai.provider_enabled("ollama"));
+        assert!(c.alerts.agent_provider_enabled("antigravity") && c.alerts.agent_provider_enabled("cursor"));
+        c.ai.set_provider_enabled("gemini", false);
+        c.ai.set_provider_enabled("ollama", false);
+        c.alerts.set_agent_provider_enabled("antigravity", false);
+        c.alerts.set_agent_provider_enabled("windsurf", false);
+        assert!(!c.ai.gemini && !c.ai.provider_enabled("gemini") && !c.ai.provider_enabled("ollama"));
+        assert!(!c.alerts.antigravity && !c.alerts.agent_provider_enabled("antigravity") && !c.alerts.agent_provider_enabled("windsurf"));
+        let parsed = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert_eq!(parsed, c);
+        // Legacy config without [ai.providers] still honors legacy booleans.
+        let legacy = Config::parse("[ai]\ncodex = false\n[alerts]\nantigravity = false\n");
+        assert!(!legacy.ai.provider_enabled("codex") && legacy.ai.provider_enabled("cursor"));
+        assert!(!legacy.alerts.agent_provider_enabled("antigravity") && legacy.alerts.agent_provider_enabled("claude-code"));
     }
 }

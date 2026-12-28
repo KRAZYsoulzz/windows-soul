@@ -118,7 +118,7 @@ impl List<'_, '_, '_> {
         }
         Some(r)
     }
-    fn toggle(&mut self, title: &str, sub: &str, on: bool, f: fn(&mut Config)) {
+    fn toggle(&mut self, title: &str, sub: &str, on: bool, f: impl Fn(&mut Config) + 'static) {
         self.switch(title, sub, on, Act::Set(Rc::new(f)));
     }
     fn switch(&mut self, title: &str, sub: &str, on: bool, act: Act) {
@@ -388,7 +388,16 @@ fn rows(l: &mut List, p: Page) {
                 tr("The pill shows active and waiting sessions; click opens Mission Control"),
                 picks!(cfg.alerts.agents, alerts.agents; tr("Off") => Agents::Off, tr("When needed") => Agents::Needed, tr("Also when done") => Agents::All),
             );
-            l.toggle("Antigravity", tr("Watch local Antigravity brain transcripts"), cfg.alerts.antigravity, |c| c.alerts.antigravity ^= true);
+            let agent_providers = if st.agent_providers.is_empty() { soul_platform::agents::provider_catalog() } else { st.agent_providers.clone() };
+            for p in &agent_providers {
+                let enabled = cfg.alerts.agent_provider_enabled(p.id);
+                let sub = provider_health_sub(p, enabled, "session", "sessions");
+                let pid = p.id;
+                l.toggle(p.name, &sub, enabled, move |c| {
+                    let next = !c.alerts.agent_provider_enabled(pid);
+                    c.alerts.set_agent_provider_enabled(pid, next);
+                });
+            }
             l.section(tr("Auto-quiet apps"));
             l.field(tr("Silence toasts while focused"), tr("Comma-separated executable names (e.g. zoom, ms-teams, obs64)"), Field::AutoQuiet, "zoom, ms-teams, obs64");
             l.section(tr("From other programs"));
@@ -487,22 +496,19 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Ai => {
             l.section(tr("Where the numbers come from"));
-            match st.found.t3 {
-                Some(n) => {
-                    let sub = format!("{} {}", tr("Found:"), plural(n as u64, "account with limits", "accounts with limits", ["konto z limitami", "konta z limitami", "kont z limitami"]));
-                    l.toggle("T3 Code", &sub, cfg.ai.t3, |c| c.ai.t3 ^= true)
-                }
-                None => {
-                    l.row("T3 Code", tr("Not on this PC. It knows the limits of all accounts you use in it"), 0.0);
-                }
+            let usage_providers = if st.found.providers.is_empty() { crate::jobs::usage_provider_catalog() } else { st.found.providers.clone() };
+            for p in &usage_providers {
+                let enabled = cfg.ai.provider_enabled(p.id);
+                let sub = provider_health_sub(p, enabled, "account", "accounts");
+                let pid = p.id;
+                l.toggle(p.name, &sub, enabled, move |c| {
+                    let next = !c.ai.provider_enabled(pid);
+                    c.ai.set_provider_enabled(pid, next);
+                });
             }
-            if st.claude_ready {
-                l.row("Claude Code", tr("Connected: limits update while you use it"), 0.0);
-            } else {
-                l.button("Claude Code", tr("Reads your limits from its status line, never your account"), tr("Connect"), Act::ClaudeSetup);
+            if !st.claude_ready {
+                l.button("Claude Code status line", tr("Optional: connect live status-line updates in addition to local logs"), tr("Connect"), Act::ClaudeSetup);
             }
-            l.toggle("Gemini", "Reads gemini-limits.json in your Windows Soul data folder", cfg.ai.gemini, |c| c.ai.gemini ^= true);
-            l.toggle("Codex", tr("Reads what it writes down on this PC"), cfg.ai.codex, |c| c.ai.codex ^= true);
             for (i, s) in cfg.ai.sources.iter().enumerate() {
                 let name = if s.starts_with("https://") { short_url(s) } else { soul_platform::util::file_stem(s) };
                 let sub = match st.found.own.get(i) {
@@ -756,4 +762,21 @@ fn accent(l: &mut List) {
 fn short_url(u: &str) -> String {
     let host = u.split("//").nth(1).unwrap_or(u).split('/').next().unwrap_or(u);
     format!("{host}/…")
+}
+
+fn provider_health_sub(p: &soul_core::agents::ProviderStatus, enabled: bool, singular: &str, plural_word: &str) -> String {
+    use soul_core::agents::ProviderHealth;
+    if !enabled {
+        return format!("Disabled · {}", p.description);
+    }
+    match &p.health {
+        ProviderHealth::Active(n) => {
+            let unit = if *n == 1 { singular } else { plural_word };
+            format!("Active ({n} {unit}) · {}", p.description)
+        }
+        ProviderHealth::Idle => format!("Ready · {}", p.description),
+        ProviderHealth::NotInstalled => format!("Not detected · {}", p.description),
+        ProviderHealth::Disabled => format!("Disabled · {}", p.description),
+        ProviderHealth::Error(msg) => format!("Error: {msg}"),
+    }
 }

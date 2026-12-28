@@ -201,6 +201,54 @@ pub fn let_forward() {
     }
 }
 
+/// Deterministically select or invoke a matching tab/list/tree item inside `h` via Windows UI Automation.
+/// Never synthesizes keystrokes and safely returns `false` if the window does not expose a matching element.
+pub fn focus_uia_item(h: isize, query: &str) -> bool {
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+    let q = query.trim();
+    if q.len() < 3 || !exists(h) {
+        return false;
+    }
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let should_uninit = init.is_ok();
+        let matched = (|| -> Result<bool> {
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+            let root = uia.ElementFromHandle(hwnd(h))?;
+            let cond = uia.CreateTrueCondition()?;
+            let arr = root.FindAll(TreeScope_Descendants, &cond)?;
+            let len = arr.Length()?.min(256);
+            for i in 0..len {
+                let Ok(el) = arr.GetElement(i) else { continue };
+                let Ok(name) = el.CurrentName() else { continue };
+                let name_str = name.to_string();
+                if !crate::agents::window_matches_conversation(&name_str, q) {
+                    continue;
+                }
+                if let Ok(sel) = el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
+                    if sel.Select().is_ok() {
+                        return Ok(true);
+                    }
+                }
+                if let Ok(inv) = el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
+                    if inv.Invoke().is_ok() {
+                        return Ok(true);
+                    }
+                }
+                if el.SetFocus().is_ok() {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })()
+        .unwrap_or(false);
+        if should_uninit {
+            CoUninitialize();
+        }
+        matched
+    }
+}
+
 /// Where a window ends up when it is dropped somewhere.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Landing {

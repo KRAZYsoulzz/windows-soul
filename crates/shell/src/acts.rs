@@ -329,42 +329,16 @@ impl App {
                     self.st.toast = None;
                     self.dirty |= topic::NOTES;
                 }
-                if id.starts_with("agy:") {
-                    let conv_title = self.st.agents.iter().flatten().find(|a| a.id == id).map(|a| a.title.clone()).unwrap_or_default();
-                    let agy_wins: Vec<_> = self.st.wins.iter().filter(|w| w.exe.to_ascii_lowercase().contains("antigravity")).collect();
-                    let exact = agy_wins.iter().find(|w| soul_platform::agents::window_matches_conversation(&w.title, &conv_title)).map(|w| w.hwnd);
-                    let first = agy_wins.first().map(|w| w.hwnd);
-                    if let Some(hwnd) = exact {
-                        self.close(false);
-                        wins::activate(hwnd);
-                    } else if let Some(hwnd) = first {
-                        self.close(false);
-                        wins::activate(hwnd);
-                        if !conv_title.is_empty() && !conv_title.eq_ignore_ascii_case("Antigravity") {
-                            util::thread("agy-jump", move || {
-                                for _ in 0..20 {
-                                    std::thread::sleep(Duration::from_millis(25));
-                                    if wins::foreground() == hwnd && !soul_platform::keys::busy() {
-                                        break;
-                                    }
-                                }
-                                if wins::foreground() == hwnd {
-                                    soul_platform::keys::send_ctrl_k();
-                                    std::thread::sleep(Duration::from_millis(160));
-                                    soul_platform::keys::type_text(&conv_title);
-                                    std::thread::sleep(Duration::from_millis(260));
-                                    soul_platform::keys::send_enter();
-                                }
-                            });
-                        }
-                    } else if let Some(app_id) =
-                        self.st.apps.iter().find(|a| a.name.to_ascii_lowercase().contains("antigravity") || a.target.to_ascii_lowercase().contains("antigravity")).map(|a| a.id.clone())
-                    {
-                        self.act(Act::Launch(app_id), at);
+                let agent = self.st.agents.iter().flatten().find(|a| a.id == id).cloned();
+                let nav = agent.as_ref().map(|a| a.nav.clone()).unwrap_or_else(|| {
+                    // Legacy fallback if clicked from a stale toast after the agent disappeared from the list.
+                    if let Some(uri) = soul_platform::agents::root().and_then(|r| soul_platform::agents::link(&r, &id)) {
+                        soul_core::agents::NavTarget::Uri { uri, fallback_exe: "T3 Code".into(), fallback_title: String::new(), workspace_path: String::new() }
+                    } else {
+                        soul_core::agents::NavTarget::None
                     }
-                } else if let Some(link) = soul_platform::agents::root().and_then(|r| soul_platform::agents::link(&r, &id)) {
-                    self.act(Act::Url(link), at);
-                }
+                });
+                self.navigate_agent(nav, at);
             }
             Act::NoteOpen(id) => {
                 let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
@@ -1347,6 +1321,82 @@ impl App {
             self.say(tr("Copied"), &hex);
         } else {
             self.cursor_tip(hex, x, y);
+        }
+    }
+
+    /// Deterministically jump to an agent session via typed `NavTarget`:
+    /// tries URI deep links first, then exact window or Windows UI Automation matching,
+    /// and falls back safely to focusing/launching the app window with zero keystroke injection.
+    fn navigate_agent(&mut self, nav: soul_core::agents::NavTarget, at: At) {
+        use soul_core::agents::NavTarget;
+        match nav {
+            NavTarget::Uri { uri, fallback_exe, fallback_title, workspace_path } => {
+                if !uri.trim().is_empty() {
+                    self.act(Act::Url(uri), at);
+                } else {
+                    self.focus_matching_window(&fallback_exe, &fallback_title, &workspace_path, None, at);
+                }
+            }
+            NavTarget::Window { exe_hint, title_hint, workspace_path, uia_query } => {
+                self.focus_matching_window(&exe_hint, &title_hint, &workspace_path, uia_query, at);
+            }
+            NavTarget::App { exe_hint, workspace_path } => {
+                self.focus_matching_window(&exe_hint, "", &workspace_path, None, at);
+            }
+            NavTarget::None => {}
+        }
+    }
+
+    fn focus_matching_window(&mut self, exe_hint: &str, title_hint: &str, workspace_path: &str, uia_query: Option<String>, at: At) {
+        let hint_lower = exe_hint.to_ascii_lowercase();
+        let is_terminal = hint_lower == "windowsterminal";
+        let matching_wins: Vec<_> = self
+            .st
+            .wins
+            .iter()
+            .filter(|w| {
+                if hint_lower.is_empty() {
+                    return false;
+                }
+                let exe = w.exe.to_ascii_lowercase();
+                if is_terminal {
+                    exe.contains("windowsterminal") || exe.contains("pwsh") || exe.contains("powershell") || exe.contains("cmd.exe") || exe.contains("wezterm") || exe.contains("alacritty")
+                } else {
+                    exe.contains(&hint_lower)
+                }
+            })
+            .collect();
+
+        let ws_name = soul_core::agents::path_project_name(workspace_path);
+        let exact = matching_wins
+            .iter()
+            .find(|w| {
+                (!title_hint.is_empty() && soul_platform::agents::window_matches_conversation(&w.title, title_hint))
+                    || (!ws_name.is_empty() && soul_platform::agents::window_matches_conversation(&w.title, &ws_name))
+            })
+            .map(|w| w.hwnd);
+
+        if let Some(hwnd) = exact {
+            self.close(false);
+            wins::activate(hwnd);
+            return;
+        }
+
+        if let Some(hwnd) = matching_wins.first().map(|w| w.hwnd) {
+            self.close(false);
+            wins::activate(hwnd);
+            if let Some(query) = uia_query.filter(|q| q.trim().len() >= 3) {
+                util::thread("agent-uia", move || {
+                    let _ = wins::focus_uia_item(hwnd, &query);
+                });
+            }
+            return;
+        }
+
+        if !hint_lower.is_empty() {
+            if let Some(app_id) = self.st.apps.iter().find(|a| a.name.to_ascii_lowercase().contains(&hint_lower) || a.target.to_ascii_lowercase().contains(&hint_lower)).map(|a| a.id.clone()) {
+                self.act(Act::Launch(app_id), at);
+            }
         }
     }
 

@@ -67,8 +67,8 @@ pub enum Msg {
     Fetched(f32),
     /// It is in place, or what went wrong.
     Updated(Result<(), String>),
-    /// The threads of T3 Code, if they could be read.
-    Agents(Option<Vec<Agent>>),
+    /// Normalized agent sessions and per-provider health statuses from the AgentProvider registry.
+    Agents(Option<Vec<Agent>>, Vec<soul_core::agents::ProviderStatus>),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
     Wallpapers(Vec<String>),
@@ -382,6 +382,8 @@ pub struct Found {
     pub t3: Option<usize>,
     /// Accounts in each source of one's own.
     pub own: Vec<usize>,
+    /// Live health status of every registered UsageProvider.
+    pub providers: Vec<soul_core::agents::ProviderStatus>,
 }
 
 /// Where T3 Code keeps the state of its providers, one file for each.
@@ -952,162 +954,373 @@ pub fn sports_games(link: &Link, spec: String) {
     });
 }
 
-/// Reads live & recent top-level Antigravity conversations from `conversation_summaries.db`
-/// (with exact titles, real `CASCADE_RUN_STATUS_RUNNING` state, and workspace names),
-/// falling back to scanning `brain/` transcripts if the SQLite database isn't present.
-fn antigravity_agents() -> Vec<Agent> {
-    if let Some(rows) = os::agents::read_antigravity(24) {
-        let brain = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(r".gemini\antigravity\brain"));
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            let waiting = brain.as_ref().is_some_and(|b| antigravity_waiting(&b.join(&row.id).join(r".system_generated\logs\transcript.jsonl")));
-            let phase = if waiting {
-                soul_core::agents::Phase::Question
-            } else if row.running {
-                soul_core::agents::Phase::Working
-            } else {
-                soul_core::agents::Phase::Done
-            };
-            let title = if row.title.trim().is_empty() { "Antigravity".into() } else { row.title };
-            let project = if row.workspace.is_empty() { "Antigravity".into() } else { row.workspace };
-            out.push(Agent { id: format!("agy:{}", row.id), title, project, run: row.step_count, phase });
+/// Poll all registered local `AgentProvider`s with per-provider error isolation.
+pub fn agents(link: &Link, cfg: &soul_core::config::Alerts) {
+    let (link, cfg) = (link.clone(), cfg.clone());
+    thread("agents", move || {
+        use soul_core::agents::{Phase, ProviderHealth, ProviderStatus};
+        let mut all: Vec<Agent> = vec![];
+        let mut statuses: Vec<ProviderStatus> = vec![];
+        for provider in os::agents::default_providers() {
+            if !cfg.agent_provider_enabled(provider.id()) {
+                statuses.push(ProviderStatus { id: provider.id(), name: provider.name(), description: provider.description(), health: ProviderHealth::Disabled });
+                continue;
+            }
+            let poll = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| provider.poll()));
+            match poll {
+                Ok(res) => {
+                    all.extend(res.data);
+                    statuses.push(ProviderStatus { id: provider.id(), name: provider.name(), description: provider.description(), health: res.health });
+                }
+                Err(_) => {
+                    statuses.push(ProviderStatus { id: provider.id(), name: provider.name(), description: provider.description(), health: ProviderHealth::Error("Provider failed".into()) });
+                }
+            }
         }
-        out.sort_by_key(|a| (!a.phase.waits(), a.phase != soul_core::agents::Phase::Working));
-        return out;
-    }
-    antigravity_agents_fallback()
+        all.sort_by_key(|a| (!a.phase.waits(), a.phase != Phase::Working));
+        link.send(Msg::Agents((!all.is_empty()).then_some(all), statuses));
+    });
 }
 
-fn antigravity_waiting(log: &std::path::Path) -> bool {
-    use std::io::{Read, Seek, SeekFrom};
-    let Ok(meta) = std::fs::metadata(log) else { return false };
-    let Ok(mod_time) = meta.modified() else { return false };
-    let secs = std::time::SystemTime::now().duration_since(mod_time).unwrap_or_default().as_secs();
-    if secs > 600 {
-        return false;
+fn usage_health(plans: &[Plan]) -> soul_core::agents::ProviderHealth {
+    if plans.is_empty() {
+        soul_core::agents::ProviderHealth::Idle
+    } else {
+        soul_core::agents::ProviderHealth::Active(plans.len())
     }
-    let Ok(mut f) = std::fs::File::open(log) else { return false };
-    let _ = f.seek(SeekFrom::Start(meta.len().saturating_sub(8 * 1024)));
-    let mut buf = vec![];
-    if f.read_to_end(&mut buf).is_err() {
-        return false;
-    }
-    let tail = String::from_utf8_lossy(&buf);
-    let last_line = tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
-    last_line.contains("ask_question") || last_line.contains("\"RequestFeedback\":true")
 }
 
-fn antigravity_agents_fallback() -> Vec<Agent> {
-    let Some(home) = std::env::var_os("USERPROFILE") else { return vec![] };
-    let brain = PathBuf::from(home).join(r".gemini\antigravity\brain");
-    let Ok(entries) = std::fs::read_dir(&brain) else { return vec![] };
-    let now = std::time::SystemTime::now();
-    let mut out = vec![];
-    for e in entries.flatten() {
-        let path = e.path();
-        if !path.is_dir() {
-            continue;
+struct T3UsageProvider;
+impl usage::UsageProvider for T3UsageProvider {
+    fn id(&self) -> &'static str {
+        "t3"
+    }
+    fn name(&self) -> &'static str {
+        "T3 Code"
+    }
+    fn description(&self) -> &'static str {
+        "Reads local T3 Code provider caches (read-only)"
+    }
+    fn poll(&self) -> soul_core::agents::ProviderPoll<Vec<Plan>> {
+        let Some(files) = t3_files() else {
+            return soul_core::agents::ProviderPoll { data: vec![], health: soul_core::agents::ProviderHealth::NotInstalled };
+        };
+        let mut plans: Vec<Plan> = files.iter().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
+        let newest = plans.iter().map(|p| p.seen).max().unwrap_or(0);
+        plans.retain(|p| p.seen > newest - 86400);
+        let health = usage_health(&plans);
+        soul_core::agents::ProviderPoll { data: plans, health }
+    }
+}
+
+struct ClaudeUsageProvider;
+impl usage::UsageProvider for ClaudeUsageProvider {
+    fn id(&self) -> &'static str {
+        "claude"
+    }
+    fn name(&self) -> &'static str {
+        "Claude Code"
+    }
+    fn description(&self) -> &'static str {
+        "Reads Claude Code status-line cache or local ~/.claude transcripts"
+    }
+    fn poll(&self) -> soul_core::agents::ProviderPoll<Vec<Plan>> {
+        use std::io::{Read, Seek, SeekFrom};
+        let f = claude_file();
+        if let Some(plan) = std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)) {
+            return soul_core::agents::ProviderPoll { data: vec![plan], health: soul_core::agents::ProviderHealth::Active(1) };
         }
-        let log = path.join(r".system_generated\logs\transcript.jsonl");
-        let Ok(meta) = std::fs::metadata(&log) else { continue };
-        let Ok(mut mod_time) = meta.modified() else { continue };
-        if let Ok(tasks) = std::fs::read_dir(path.join(r".system_generated\tasks")) {
-            for t in tasks.flatten() {
-                if let Ok(tm) = t.metadata().and_then(|m| m.modified()) {
-                    if tm > mod_time {
-                        mod_time = tm;
+        let base = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".claude")));
+        let Some(projects_dir) = base.map(|b| b.join("projects")).filter(|d| d.is_dir()) else {
+            return soul_core::agents::ProviderPoll { data: vec![], health: soul_core::agents::ProviderHealth::NotInstalled };
+        };
+        let mut files: Vec<(i64, PathBuf)> = vec![];
+        for d in std::fs::read_dir(&projects_dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+            for p in std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "jsonl")) {
+                if let Some(at) = age(&p) {
+                    files.push((at, p));
+                }
+            }
+        }
+        files.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        let found = files.iter().take(5).find_map(|(at, path)| {
+            let mut file = std::fs::File::open(path).ok()?;
+            let len = file.metadata().ok()?.len();
+            file.seek(SeekFrom::Start(len.saturating_sub(256 << 10))).ok()?;
+            let mut b = vec![];
+            file.read_to_end(&mut b).ok()?;
+            usage::claude_jsonl(&String::from_utf8_lossy(&b), *at)
+        });
+        let plans: Vec<Plan> = found.into_iter().collect();
+        let health = usage_health(&plans);
+        soul_core::agents::ProviderPoll { data: plans, health }
+    }
+}
+
+struct CodexUsageProvider;
+impl usage::UsageProvider for CodexUsageProvider {
+    fn id(&self) -> &'static str {
+        "codex"
+    }
+    fn name(&self) -> &'static str {
+        "Codex"
+    }
+    fn description(&self) -> &'static str {
+        "Reads rate limits from local ~/.codex/sessions JSONL logs"
+    }
+    fn poll(&self) -> soul_core::agents::ProviderPoll<Vec<Plan>> {
+        let Some(root) = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(r".codex\sessions")).filter(|d| d.is_dir()) else {
+            return soul_core::agents::ProviderPoll { data: vec![], health: soul_core::agents::ProviderHealth::NotInstalled };
+        };
+        let _ = root;
+        let plans: Vec<Plan> = codex().into_iter().collect();
+        let health = usage_health(&plans);
+        soul_core::agents::ProviderPoll { data: plans, health }
+    }
+}
+
+struct GeminiUsageProvider;
+impl usage::UsageProvider for GeminiUsageProvider {
+    fn id(&self) -> &'static str {
+        "gemini"
+    }
+    fn name(&self) -> &'static str {
+        "Gemini CLI"
+    }
+    fn description(&self) -> &'static str {
+        "Reads local ~/.gemini CLI telemetry with gemini-limits.json fallback"
+    }
+    fn poll(&self) -> soul_core::agents::ProviderPoll<Vec<Plan>> {
+        let mut plans = vec![];
+        let mut installed = false;
+        if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+            let gdir = home.join(".gemini");
+            if gdir.is_dir() {
+                installed = true;
+                for name in ["quota.json", "telemetry.json", "usage.json", "stats.json"] {
+                    let p = gdir.join(name);
+                    if let Ok(raw) = std::fs::read_to_string(&p) {
+                        if let Some(plan) = usage::gemini_cli(&raw, age(&p).unwrap_or(0)) {
+                            plans.push(plan);
+                            break;
+                        }
                     }
                 }
             }
         }
-        let secs = now.duration_since(mod_time).unwrap_or_default().as_secs();
-        if secs > 900 {
-            continue;
+        // Fallback to manual `gemini-limits.json` in Soul's data directory.
+        let gf = data_dir().join("gemini-limits.json");
+        if let Ok(raw) = std::fs::read_to_string(&gf) {
+            installed = true;
+            if let Some(plan) = usage::gemini_cli(&raw, age(&gf).unwrap_or(0)) {
+                plans.push(plan);
+            }
         }
-        let conv = e.file_name().to_string_lossy().into_owned();
-        let id = format!("agy:{conv}");
-        let title = antigravity_title(&path, &log).unwrap_or_else(|| "Antigravity".into());
-        let phase = if antigravity_waiting(&log) {
-            soul_core::agents::Phase::Question
-        } else if secs <= 35 {
-            soul_core::agents::Phase::Working
-        } else {
-            soul_core::agents::Phase::Done
+        let health = if !installed { soul_core::agents::ProviderHealth::NotInstalled } else { usage_health(&plans) };
+        soul_core::agents::ProviderPoll { data: plans, health }
+    }
+}
+
+struct CursorUsageProvider;
+impl usage::UsageProvider for CursorUsageProvider {
+    fn id(&self) -> &'static str {
+        "cursor"
+    }
+    fn name(&self) -> &'static str {
+        "Cursor"
+    }
+    fn description(&self) -> &'static str {
+        "Reads Cursor local usage telemetry from state.vscdb (read-only)"
+    }
+    fn poll(&self) -> soul_core::agents::ProviderPoll<Vec<Plan>> {
+        let mut installed = false;
+        let mut plans = vec![];
+        if let Some((entries, seen)) = os::agents::read_vscdb_usage_entries("Cursor") {
+            installed = true;
+            for raw in entries {
+                if let Some(p) = usage::cursor_usage(&raw, seen) {
+                    plans.push(p);
+                    break;
+                }
+            }
+        }
+        if plans.is_empty() {
+            if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+                let p = home.join(r".cursor\usage.json");
+                if let Ok(raw) = std::fs::read_to_string(&p) {
+                    installed = true;
+                    if let Some(plan) = usage::cursor_usage(&raw, age(&p).unwrap_or(0)) {
+                        plans.push(plan);
+                    }
+                }
+            }
+        }
+        let health = if !installed { soul_core::agents::ProviderHealth::NotInstalled } else { usage_health(&plans) };
+        soul_core::agents::ProviderPoll { data: plans, health }
+    }
+}
+
+struct CopilotUsageProvider;
+impl usage::UsageProvider for CopilotUsageProvider {
+    fn id(&self) -> &'static str {
+        "copilot"
+    }
+    fn name(&self) -> &'static str {
+        "GitHub Copilot"
+    }
+    fn description(&self) -> &'static str {
+        "Reads VS Code Copilot local quota snapshots (read-only)"
+    }
+    fn poll(&self) -> soul_core::agents::ProviderPoll<Vec<Plan>> {
+        let mut installed = false;
+        let mut plans = vec![];
+        if let Some((entries, seen)) = os::agents::read_vscdb_usage_entries("Code") {
+            installed = true;
+            for raw in entries {
+                if let Some(p) = usage::copilot_usage(&raw, seen) {
+                    plans.push(p);
+                    break;
+                }
+            }
+        }
+        if plans.is_empty() {
+            for candidate in [
+                std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"github-copilot\usage.json")),
+                std::env::var_os("USERPROFILE").map(|d| PathBuf::from(d).join(r".config\github-copilot\usage.json")),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if let Ok(raw) = std::fs::read_to_string(&candidate) {
+                    installed = true;
+                    if let Some(plan) = usage::copilot_usage(&raw, age(&candidate).unwrap_or(0)) {
+                        plans.push(plan);
+                        break;
+                    }
+                }
+            }
+        }
+        let health = if !installed { soul_core::agents::ProviderHealth::NotInstalled } else { usage_health(&plans) };
+        soul_core::agents::ProviderPoll { data: plans, health }
+    }
+}
+
+struct WindsurfUsageProvider;
+impl usage::UsageProvider for WindsurfUsageProvider {
+    fn id(&self) -> &'static str {
+        "windsurf"
+    }
+    fn name(&self) -> &'static str {
+        "Windsurf"
+    }
+    fn description(&self) -> &'static str {
+        "Reads Windsurf / Codeium local credit telemetry (read-only)"
+    }
+    fn poll(&self) -> soul_core::agents::ProviderPoll<Vec<Plan>> {
+        let mut installed = false;
+        let mut plans = vec![];
+        if let Some((entries, seen)) = os::agents::read_vscdb_usage_entries("Windsurf") {
+            installed = true;
+            for raw in entries {
+                if let Some(p) = usage::windsurf_usage(&raw, seen) {
+                    plans.push(p);
+                    break;
+                }
+            }
+        }
+        if plans.is_empty() {
+            if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+                let dir = home.join(r".codeium\windsurf");
+                if dir.is_dir() {
+                    installed = true;
+                    for name in ["usage.json", "credits.json", "plan.json"] {
+                        let p = dir.join(name);
+                        if let Ok(raw) = std::fs::read_to_string(&p) {
+                            if let Some(plan) = usage::windsurf_usage(&raw, age(&p).unwrap_or(0)) {
+                                plans.push(plan);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let health = if !installed { soul_core::agents::ProviderHealth::NotInstalled } else { usage_health(&plans) };
+        soul_core::agents::ProviderPoll { data: plans, health }
+    }
+}
+
+struct OllamaUsageProvider;
+impl usage::UsageProvider for OllamaUsageProvider {
+    fn id(&self) -> &'static str {
+        "ollama"
+    }
+    fn name(&self) -> &'static str {
+        "Ollama"
+    }
+    fn description(&self) -> &'static str {
+        "Reads local Ollama loaded models from http://127.0.0.1:11434/api/ps"
+    }
+    fn poll(&self) -> soul_core::agents::ProviderPoll<Vec<Plan>> {
+        let Ok(raw) = os::web::request("GET", "http://127.0.0.1:11434/api/ps", &[], None) else {
+            return soul_core::agents::ProviderPoll { data: vec![], health: soul_core::agents::ProviderHealth::NotInstalled };
         };
-        let run = format!("{}", meta.len() / 256);
-        out.push(Agent { id, title, project: "Antigravity".into(), run, phase });
+        let plans: Vec<Plan> = usage::ollama_ps(&raw, os::util::now()).into_iter().collect();
+        let health = usage_health(&plans);
+        soul_core::agents::ProviderPoll { data: plans, health }
     }
-    out.sort_by_key(|a| (!a.phase.waits(), a.phase != soul_core::agents::Phase::Working));
-    out
 }
 
-fn antigravity_title(dir: &std::path::Path, log: &std::path::Path) -> Option<String> {
-    // 1. Prefer `# Heading` from plan.md or task.md if present.
-    for name in ["plan.md", "task.md", "implementation_plan.md"] {
-        if let Ok(s) = std::fs::read_to_string(dir.join(name)) {
-            if let Some(h) = s.lines().find_map(|l| l.trim().strip_prefix("# ").map(str::trim)).filter(|h| !h.is_empty()) {
-                return Some(h.chars().take(48).collect());
-            }
-        }
-    }
-    // 2. Otherwise inspect the opening lines of transcript.jsonl for the user's request text.
-    let mut f = std::fs::File::open(log).ok()?;
-    let mut buf = [0u8; 4096];
-    let n = std::io::Read::read(&mut f, &mut buf).ok()?;
-    let head = String::from_utf8_lossy(&buf[..n]);
-    for line in head.lines().take(6) {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-        let text = v.get("text").or_else(|| v.get("content")).or_else(|| v.pointer("/message/content")).and_then(|x| x.as_str());
-        if let Some(t) = text {
-            let clean = t.trim().trim_start_matches("<USER_REQUEST>").trim();
-            let first = clean.lines().find(|l| !l.trim().is_empty())?.trim();
-            if first.len() >= 3 {
-                return Some(first.chars().take(46).collect());
-            }
-        }
-    }
-    None
+/// Shared registry of all built-in local usage providers.
+pub fn default_usage_providers() -> &'static [Box<dyn usage::UsageProvider>] {
+    static REGISTRY: std::sync::OnceLock<Vec<Box<dyn usage::UsageProvider>>> = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        vec![
+            Box::new(T3UsageProvider),
+            Box::new(ClaudeUsageProvider),
+            Box::new(CodexUsageProvider),
+            Box::new(GeminiUsageProvider),
+            Box::new(CursorUsageProvider),
+            Box::new(CopilotUsageProvider),
+            Box::new(WindsurfUsageProvider),
+            Box::new(OllamaUsageProvider),
+        ]
+    })
 }
 
-pub fn agents(link: &Link, watch_antigravity: bool) {
-    let link = link.clone();
-    thread("agents", move || {
-        let mut all = os::agents::root().and_then(|r| os::agents::read(&r)).map(|r| soul_core::agents::agents(&r)).unwrap_or_default();
-        if watch_antigravity {
-            all.extend(antigravity_agents());
-        }
-        link.send(Msg::Agents((!all.is_empty()).then_some(all)));
-    });
+/// Static catalog of registered usage providers (used before the first poll finishes).
+pub fn usage_provider_catalog() -> Vec<soul_core::agents::ProviderStatus> {
+    default_usage_providers().iter().map(|p| soul_core::agents::ProviderStatus { id: p.id(), name: p.name(), description: p.description(), health: soul_core::agents::ProviderHealth::Idle }).collect()
 }
-/// Reads the limits the tools left on this computer, and whatever else the settings name.
+
+/// Reads the limits from all registered `UsageProvider`s and custom `cfg.sources` with per-provider error isolation.
 pub fn limits(link: &Link, cfg: &soul_core::config::Ai) {
     let (link, cfg) = (link.clone(), cfg.clone());
     thread("limits", move || {
-        let f = claude_file();
-        let mut all: Vec<Plan> = std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)).into_iter().collect();
-        if cfg.codex {
-            all.extend(codex());
-        }
-        if cfg.gemini {
-            let gf = data_dir().join("gemini-limits.json");
-            if let Ok(t) = std::fs::read_to_string(&gf) {
-                for mut p in usage::own(&t, "gemini", age(&gf).unwrap_or(0)) {
-                    if p.maker.eq_ignore_ascii_case("gemini") || p.name.to_ascii_lowercase().contains("gemini") {
-                        p.id = "gemini".into();
-                        p.maker = "Gemini".into();
+        use soul_core::agents::{ProviderHealth, ProviderStatus};
+        let mut all: Vec<Plan> = vec![];
+        let mut found = Found::default();
+        for provider in default_usage_providers() {
+            if !cfg.provider_enabled(provider.id()) {
+                found.providers.push(ProviderStatus { id: provider.id(), name: provider.name(), description: provider.description(), health: ProviderHealth::Disabled });
+                continue;
+            }
+            let poll = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| provider.poll()));
+            match poll {
+                Ok(res) => {
+                    if provider.id() == "t3" {
+                        found.t3 = match &res.health {
+                            ProviderHealth::NotInstalled => None,
+                            _ => Some(res.data.len()),
+                        };
                     }
-                    all.push(p);
+                    all.extend(res.data);
+                    found.providers.push(ProviderStatus { id: provider.id(), name: provider.name(), description: provider.description(), health: res.health });
+                }
+                Err(_) => {
+                    found.providers.push(ProviderStatus { id: provider.id(), name: provider.name(), description: provider.description(), health: ProviderHealth::Error("Provider failed".into()) });
                 }
             }
-        }
-        let files = t3_files();
-        let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
-        // It reads all accounts together, so one that stayed behind was removed there.
-        let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
-        t3.retain(|p| p.seen > newest - 86400);
-        let mut found = Found { t3: files.map(|_| t3.len()), own: vec![] };
-        if cfg.t3 {
-            all.extend(t3);
         }
         for s in &cfg.sources {
             let own = match s.starts_with("https://") {

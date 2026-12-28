@@ -698,7 +698,7 @@ impl App {
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
             }
             Tick::Agents if self.watches_agents() => {
-                jobs::agents(&self.link, self.st.cfg.alerts.antigravity || self.st.cfg.bar.order.contains(&Island::Card("ai-agents")));
+                jobs::agents(&self.link, &self.st.cfg.alerts);
                 self.after(Tick::Agents, 3000);
             }
             Tick::Agents => {
@@ -1178,7 +1178,11 @@ impl App {
                 self.st.update.stage = Stage::Failed(e);
                 self.dirty |= topic::UPDATE;
             }
-            Msg::Agents(now) => {
+            Msg::Agents(now, statuses) => {
+                if statuses != st.agent_providers {
+                    st.agent_providers = statuses;
+                    self.dirty |= topic::VIEW;
+                }
                 if now != st.agents {
                     self.agents(now);
                 }
@@ -2204,8 +2208,14 @@ impl App {
         let mut news = soul_core::agents::news(&was, now);
         news.retain(|a| a.phase.wanted(self.st.cfg.alerts.agents) || (self.st.cfg.alerts.antigravity && a.id.starts_with("agy:") && a.phase.wanted(Agents::All)));
         let Some(a) = news.into_iter().max_by_key(|a| (a.phase.waits(), a.phase == Phase::Failed)).cloned() else { return };
-        let is_agy = a.id.starts_with("agy:");
-        let app = if is_agy { self.st.antigravity().map_or(String::new(), |a| a.id.clone()) } else { self.st.t3().map_or(String::new(), |a| a.id.clone()) };
+        let is_agy = a.provider_id == "antigravity" || a.id.starts_with("agy:");
+        let app = if is_agy {
+            self.st.antigravity().map_or(String::new(), |a| a.id.clone())
+        } else if a.provider_id == "t3" || a.provider_id.is_empty() {
+            self.st.t3().map_or(String::new(), |a| a.id.clone())
+        } else {
+            String::new()
+        };
         let looking = if is_agy { self.st.antigravity_active() } else { !app.is_empty() && self.st.owner.get(&self.st.active) == Some(&app) };
         if looking || self.quiet() {
             return;
@@ -2213,7 +2223,8 @@ impl App {
         let body = [crate::views::bar::doing(a.phase), a.project.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
         self.say(&a.title, &body);
         if let Some(t) = &mut self.st.toast {
-            (t.note.app, t.note.aumid, t.to) = (if is_agy { "Antigravity" } else { "T3 Code" }.into(), app, To::Thread(a.id));
+            let badge = if is_agy { "Antigravity" } else { soul_core::agents::provider_display_name(&a.provider_id) };
+            (t.note.app, t.note.aumid, t.to) = (badge.into(), app, To::Thread(a.id));
             // Keep Antigravity alerts in the pill until clicked so finished/waiting threads are never missed.
             t.sticky = is_agy;
         }
@@ -2420,7 +2431,7 @@ impl App {
             self.st.events.clear();
             self.later(Tick::Calendars, 0);
         }
-        if was.alerts.agents != now.alerts.agents || was.alerts.antigravity != now.alerts.antigravity {
+        if was.alerts.agents != now.alerts.agents || was.alerts.antigravity != now.alerts.antigravity || was.alerts.agent_providers != now.alerts.agent_providers {
             self.after(Tick::Agents, 0);
         }
         if was.bar.order != now.bar.order {
