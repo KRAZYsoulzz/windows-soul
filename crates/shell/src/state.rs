@@ -231,7 +231,9 @@ pub enum Act {
     Timer(i64),
     Focus,
     TimerPause,
+    TimerAdd(i64),
     TimerStop,
+    PillCycle(i32),
     Tab(Tab),
     /// Copy it and put it where the user was writing.
     Paste(u64),
@@ -448,7 +450,7 @@ pub struct Shot {
     pub away: bool,
 }
 
-/// What the pill is showing while closed; the first that applies.
+/// What the pill is showing while closed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pill {
     /// Agents that wait or work, when there is nothing else to tell.
@@ -457,10 +459,40 @@ pub enum Pill {
     Toast,
     Shot,
     Code,
+    Call,
     Timer,
+    Download,
+    Transfer,
     Media,
     Next(usize),
     Idle,
+}
+
+/// Stable identity for persistent activities so user selection survives reordering and transient interrupts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PillKind {
+    Call,
+    Timer,
+    Download,
+    Transfer,
+    Media,
+    Agents,
+    Next,
+}
+
+impl Pill {
+    pub fn kind(&self) -> Option<PillKind> {
+        match self {
+            Pill::Call => Some(PillKind::Call),
+            Pill::Timer => Some(PillKind::Timer),
+            Pill::Download => Some(PillKind::Download),
+            Pill::Transfer => Some(PillKind::Transfer),
+            Pill::Media => Some(PillKind::Media),
+            Pill::Agents => Some(PillKind::Agents),
+            Pill::Next(_) => Some(PillKind::Next),
+            Pill::Volume | Pill::Toast | Pill::Shot | Pill::Code | Pill::Idle => None,
+        }
+    }
 }
 
 pub struct State {
@@ -507,6 +539,10 @@ pub struct State {
     pub removable: Vec<os::storage::RemovableDrive>,
     pub desktops: os::desktops::DesktopState,
     pub in_use: os::privacy::InUse,
+    /// Active partial downloads in the user's Downloads folder.
+    pub downloads: Vec<os::downloads::Download>,
+    /// User-selected persistent activity in the pill queue; resets only when that activity ends.
+    pub pill_selected: Option<PillKind>,
 
     pub stats: os::stats::Stats,
     pub cpu: VecDeque<f32>,
@@ -655,6 +691,8 @@ impl State {
             removable: vec![],
             desktops: Default::default(),
             in_use: Default::default(),
+            downloads: vec![],
+            pill_selected: None,
             stats: Default::default(),
             cpu: Default::default(),
             gpu: Default::default(),
@@ -797,32 +835,93 @@ impl State {
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
     }
-    pub fn pill(&self) -> Pill {
+    /// Transient interrupts that temporarily preempt persistent activities.
+    pub fn transient_pill(&self) -> Option<Pill> {
         let now = Instant::now();
         let toast = self.toast.as_ref().filter(|t| t.sticky || t.until > now).map(|t| t.until);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
         if self.volume_until.is_some_and(|t| t > now) {
-            Pill::Volume
+            Some(Pill::Volume)
         } else if shot.is_some() && shot > toast {
             // Of these two whichever came last.
-            Pill::Shot
+            Some(Pill::Shot)
         } else if toast.is_some() {
-            Pill::Toast
+            Some(Pill::Toast)
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
-            Pill::Code
-        } else if self.timer.is_some() {
-            Pill::Timer
-        } else if self.track.as_ref().is_some_and(|t| t.playing) {
-            Pill::Media
-        } else if !self.busy_agents().is_empty() || (self.cfg.alerts.antigravity && self.antigravity_open()) {
-            Pill::Agents
-        } else if let Some(i) = self.next_event() {
-            Pill::Next(i)
-        } else if self.track.is_some() {
-            Pill::Media
+            Some(Pill::Code)
         } else {
-            Pill::Idle
+            None
         }
+    }
+    /// Active persistent activities in priority order, filtered by user provider toggles.
+    pub fn persistent_activities(&self) -> Vec<Pill> {
+        let p = &self.cfg.pill;
+        let mut out = Vec::new();
+        if p.calls && (!self.in_use.microphone.is_empty() || !self.in_use.camera.is_empty()) {
+            out.push(Pill::Call);
+        }
+        if p.timer && self.timer.is_some() {
+            out.push(Pill::Timer);
+        }
+        if p.downloads && !self.downloads.is_empty() {
+            out.push(Pill::Download);
+        }
+        if p.transfers && (self.beam_url.is_some() || !self.shelf.items.is_empty()) {
+            out.push(Pill::Transfer);
+        }
+        let playing = p.media && self.track.as_ref().is_some_and(|t| t.playing);
+        if playing {
+            out.push(Pill::Media);
+        }
+        if p.agents && (!self.busy_agents().is_empty() || (self.cfg.alerts.antigravity && self.antigravity_open())) {
+            out.push(Pill::Agents);
+        }
+        if p.calendar {
+            if let Some(i) = self.next_event() {
+                out.push(Pill::Next(i));
+            }
+        }
+        if p.media && !playing && self.track.is_some() {
+            out.push(Pill::Media);
+        }
+        out
+    }
+    /// Resets the user-selected persistent activity only once that activity has ended.
+    pub fn sync_pill_selection(&mut self) {
+        if let Some(sel) = self.pill_selected {
+            let active = self.persistent_activities();
+            if !active.iter().any(|p| p.kind() == Some(sel)) {
+                self.pill_selected = None;
+            }
+        }
+    }
+    /// Cycles through active persistent activities by `delta` (+1 forward, -1 backward).
+    pub fn cycle_pill(&mut self, delta: i32) -> bool {
+        if delta == 0 || self.transient_pill().is_some() {
+            return false;
+        }
+        let active = self.persistent_activities();
+        if active.len() < 2 {
+            self.pill_selected = None;
+            return false;
+        }
+        let cur = self.pill_selected.and_then(|sel| active.iter().position(|p| p.kind() == Some(sel))).unwrap_or(0) as isize;
+        let len = active.len() as isize;
+        let next = (cur + delta as isize).rem_euclid(len) as usize;
+        self.pill_selected = active[next].kind();
+        true
+    }
+    pub fn pill(&self) -> Pill {
+        if let Some(t) = self.transient_pill() {
+            return t;
+        }
+        let active = self.persistent_activities();
+        if let Some(sel) = self.pill_selected {
+            if let Some(found) = active.iter().find(|p| p.kind() == Some(sel)) {
+                return found.clone();
+            }
+        }
+        active.into_iter().next().unwrap_or(Pill::Idle)
     }
     /// T3 Code, if it is installed.
     pub fn t3(&self) -> Option<&os::apps::App> {
@@ -890,7 +989,7 @@ mod tests {
     fn a_holiday_lasts_all_day() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
         let d = Date::new(2026, 12, 24);
-        st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true }];
+        st.events = vec![Event { title: "Holiday".into(), place: String::new(), url: None, start: d.at(0), end: d.add(2).at(0), all_day: true }];
         for day in [d, d.add(1)] {
             let v = st.agenda(day);
             assert_eq!((v.len(), v[0].0, v[0].1), (1, day.at(0), day.add(1).at(0)));
@@ -915,5 +1014,75 @@ mod tests {
         // Turning antigravity off hides it again when alerts.agents is Off.
         st.cfg.alerts.antigravity = false;
         assert!(st.busy_agents().is_empty());
+    }
+
+    #[test]
+    fn pill_queue_cycles_preserves_across_transients_and_resets_when_ended() {
+        let mut cfg = Config::default();
+        cfg.alerts.agents = Agents::All;
+        let mut st = State::new(cfg, os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        st.timer = Some(Timer { total: 300, ends: Instant::now() + Duration::from_secs(300), paused: None, focus: true });
+        st.track = Some(os::media::Track {
+            title: "Track".into(),
+            artist: "Artist".into(),
+            app: "Spotify".into(),
+            playing: true,
+            position: 10.0,
+            duration: 180.0,
+            at: Instant::now(),
+            can_prev: true,
+            can_next: true,
+            can_seek: true,
+            sources: 1,
+            cover: None,
+        });
+        st.agents = Some(vec![Agent { id: "t3:1".into(), title: "Review".into(), project: "P".into(), run: "1".into(), phase: Phase::Approval }]);
+
+        // All three persistent activities are queued in priority order.
+        assert_eq!(st.persistent_activities(), vec![Pill::Timer, Pill::Media, Pill::Agents]);
+        assert_eq!(st.pill(), Pill::Timer);
+
+        // Cycling advances through Timer -> Media -> Agents -> Timer.
+        assert!(st.cycle_pill(1));
+        assert_eq!(st.pill(), Pill::Media);
+        assert!(st.cycle_pill(1));
+        assert_eq!(st.pill(), Pill::Agents);
+        assert!(st.cycle_pill(-1));
+        assert_eq!(st.pill(), Pill::Media);
+
+        // Transient Volume preempts without losing Media selection.
+        st.volume_until = Some(Instant::now() + Duration::from_secs(2));
+        assert_eq!(st.pill(), Pill::Volume);
+        st.volume_until = None;
+        assert_eq!(st.pill(), Pill::Media);
+
+        // Ending an unrelated activity (Timer) keeps Media selected.
+        st.timer = None;
+        st.sync_pill_selection();
+        assert_eq!(st.pill(), Pill::Media);
+
+        // Ending the selected activity (Media) resets selection back to highest priority (Agents).
+        st.track = None;
+        st.sync_pill_selection();
+        assert_eq!(st.pill_selected, None);
+        assert_eq!(st.pill(), Pill::Agents);
+    }
+
+    #[test]
+    fn pill_providers_respect_config_toggles_and_priority() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        st.in_use.microphone.push("zoom.exe".into());
+        st.downloads.push(os::downloads::Download { name: "iso.zip".into(), path: "C:\\Downloads\\iso.zip.crdownload".into(), bytes: 1024, total: Some(4096), speed: 512.0, progress: Some(0.25) });
+        st.beam_url = Some("http://192.168.1.5:8080/?t=ABC".into());
+        assert_eq!(st.persistent_activities(), vec![Pill::Call, Pill::Download, Pill::Transfer]);
+        assert_eq!(st.pill(), Pill::Call);
+
+        st.cfg.pill.calls = false;
+        assert_eq!(st.persistent_activities(), vec![Pill::Download, Pill::Transfer]);
+        assert_eq!(st.pill(), Pill::Download);
+
+        st.cfg.pill.downloads = false;
+        assert_eq!(st.persistent_activities(), vec![Pill::Transfer]);
+        assert_eq!(st.pill(), Pill::Transfer);
     }
 }

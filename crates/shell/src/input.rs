@@ -631,16 +631,42 @@ impl App {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].point(x, y);
         let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
-        let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill | Island::Status)));
-        if bar {
-            // Fine wheels send many small steps.
-            self.turned += delta;
-            let steps = self.turned / 60;
-            if steps != 0 {
-                self.turned -= steps * 60;
-                self.volume(steps);
+        match self.screens[n].surface(slot).map(|s| &s.what) {
+            Some(What::Island(Island::Status)) => {
+                // Fine wheels send many small steps.
+                self.turned += delta;
+                let steps = self.turned / 60;
+                if steps != 0 {
+                    self.turned -= steps * 60;
+                    self.volume(steps);
+                }
+                return;
             }
-            return;
+            Some(What::Island(Island::Pill)) => {
+                let shift = win::held(VK_SHIFT);
+                let cycle = match self.st.cfg.pill.scroll {
+                    soul_core::config::PillScroll::Volume => shift,
+                    soul_core::config::PillScroll::Cycle => !shift,
+                };
+                self.turned += delta;
+                if cycle {
+                    let steps = self.turned / 120;
+                    if steps != 0 {
+                        self.turned -= steps * 120;
+                        if self.st.cycle_pill(-steps) {
+                            self.dirty |= topic::PILL;
+                        }
+                    }
+                } else {
+                    let steps = self.turned / 60;
+                    if steps != 0 {
+                        self.turned -= steps * 60;
+                        self.volume(steps);
+                    }
+                }
+                return;
+            }
+            _ => {}
         }
         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
             let what = s.what.clone();

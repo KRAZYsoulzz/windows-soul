@@ -325,6 +325,19 @@ fn rows(l: &mut List, p: Page) {
                     })),
                 );
             }
+            l.section(tr("Dynamic Pill"));
+            l.pick(
+                tr("Scroll over pill"),
+                tr("Hold Shift while scrolling to use the other action"),
+                picks!(cfg.pill.scroll, pill.scroll; tr("Volume") => PillScroll::Volume, tr("Switch activity") => PillScroll::Cycle),
+            );
+            l.toggle(tr("Active calls"), tr("Show microphone or camera usage with a quick Mute button"), cfg.pill.calls, |c| c.pill.calls ^= true);
+            l.toggle(tr("Timers"), tr("Show active focus and countdown timers"), cfg.pill.timer, |c| c.pill.timer ^= true);
+            l.toggle(tr("Downloads"), tr("Track active browser downloads in your Downloads folder"), cfg.pill.downloads, |c| c.pill.downloads ^= true);
+            l.toggle(tr("Transfers"), tr("Surface active Soul Beam sessions and staged Drop Shelf files"), cfg.pill.transfers, |c| c.pill.transfers ^= true);
+            l.toggle(tr("Media"), tr("Show now-playing media with inline transport controls"), cfg.pill.media, |c| c.pill.media ^= true);
+            l.toggle(tr("AI Agents"), tr("Show working and waiting agent sessions"), cfg.pill.agents, |c| c.pill.agents ^= true);
+            l.toggle(tr("Upcoming meetings"), tr("Show imminent calendar events with one-click Join"), cfg.pill.calendar, |c| c.pill.calendar ^= true);
             l.section(tr("Apps"));
             l.toggle("Open pills on hover", "Rest on any island or pill to peek, move away to fold back", cfg.bar.hover_open, |c| c.bar.hover_open ^= true);
             l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);

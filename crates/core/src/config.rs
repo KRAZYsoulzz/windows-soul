@@ -60,6 +60,10 @@ choice!(
     /// Size tier for a pinned card on the Win+W Glass Widgets Board.
     WidgetSize { Compact, Wide, Large }
 );
+choice!(
+    /// What unmodified mouse wheel scrolling over the Dynamic Pill controls.
+    PillScroll { Volume, Cycle }
+);
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -220,6 +224,27 @@ pub struct Config {
     pub board: BoardCfg,
     pub quick: QuickCfg,
     pub tweaks: TweaksCfg,
+    pub pill: PillCfg,
+}
+
+/// Live-activity providers and scroll behavior for the Dynamic Pill.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PillCfg {
+    pub calls: bool,
+    pub timer: bool,
+    pub downloads: bool,
+    pub transfers: bool,
+    pub media: bool,
+    pub agents: bool,
+    pub calendar: bool,
+    /// What unmodified mouse wheel scrolling over the pill controls (`volume` or `cycle`).
+    pub scroll: PillScroll,
+}
+impl Default for PillCfg {
+    fn default() -> Self {
+        Self { calls: true, timer: true, downloads: true, transfers: true, media: true, agents: true, calendar: true, scroll: PillScroll::Volume }
+    }
 }
 
 /// Pinned card on the Win+W Glass Widgets Board.
@@ -618,6 +643,7 @@ impl Config {
             board: section(&t, "board"),
             quick: section(&t, "quick"),
             tweaks: section(&t, "tweaks"),
+            pill: section(&t, "pill"),
         };
         c.repair();
         c
@@ -706,6 +732,8 @@ mod tests {
         c.feeds.sports_teams = "nfl:DAL, nba:DAL".into();
         c.bar.order.push(Island::Card("audio-mixer"));
         c.bar.order.push(Island::Card("beam"));
+        c.pill.downloads = false;
+        c.pill.scroll = PillScroll::Cycle;
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
     #[test]
