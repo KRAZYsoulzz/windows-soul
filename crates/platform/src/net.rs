@@ -491,22 +491,26 @@ impl Wlan {
             Ok(out)
         }
     }
-    /// `true` when a new password is being tried.
-    fn connect(&self, ssid: &str, password: Option<&str>) -> bool {
+    fn save(&self, xml: &str, replace: bool) -> std::result::Result<(), WlanProfileError> {
+        unsafe {
+            let mut why = 0;
+            let code = WlanSetProfile(self.handle, &self.interface, 0, &HSTRING::from(xml), None, replace, None, &mut why);
+            check_wlan_set_profile(code, why, !replace)
+        }
+    }
+    /// `Ok(true)` when a new password is being tried, `Ok(false)` otherwise,
+    /// or `Err` if `WlanSetProfile` rejects the generated profile.
+    fn connect(&self, ssid: &str, password: Option<&str>) -> std::result::Result<bool, WlanProfileError> {
         let list = self.list().unwrap_or_default();
         // Gone since the list was shown.
-        let Some(w) = list.iter().find(|w| w.ssid == ssid) else { return false };
+        let Some(w) = list.iter().find(|w| w.ssid == ssid) else { return Ok(false) };
         if w.security.is_enterprise() {
             crate::util::open("ms-settings:network-wifi");
-            return false;
+            return Ok(false);
         }
-        let save = |xml: String, replace: bool| unsafe {
-            let mut why = 0;
-            WlanSetProfile(self.handle, &self.interface, 0, &HSTRING::from(xml), None, replace, None, &mut why);
-        };
         let name = match password {
             Some(p) => {
-                save(profile(ssid, p, w.security, w.cipher), true);
+                self.save(&profile(ssid, p, w.security, w.cipher), true)?;
                 ssid
             }
             None if w.known => {
@@ -517,15 +521,15 @@ impl Wlan {
                 }
             }
             None if !w.security.needs_password() => {
-                save(profile(ssid, "", w.security, w.cipher), false);
+                self.save(&profile(ssid, "", w.security, w.cipher), false)?;
                 ssid
             }
-            None => return false,
+            None => return Ok(false),
         };
         let name = HSTRING::from(name);
         let c = WLAN_CONNECTION_PARAMETERS { wlanConnectionMode: wlan_connection_mode_profile, strProfile: PCWSTR(name.as_ptr()), dot11BssType: dot11_BSS_type_any, ..Default::default() };
         unsafe { WlanConnect(self.handle, &self.interface, &c, None) };
-        password.is_some()
+        Ok(password.is_some())
     }
     fn forget(&self, profile: &str) {
         unsafe {
@@ -540,6 +544,20 @@ impl Drop for Wlan {
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WlanProfileError {
+    code: u32,
+    reason: u32,
+}
+
+fn check_wlan_set_profile(code: u32, reason: u32, allow_existing: bool) -> std::result::Result<(), WlanProfileError> {
+    if code == ERROR_SUCCESS.0 || (allow_existing && code == ERROR_ALREADY_EXISTS.0) {
+        Ok(())
+    } else {
+        Err(WlanProfileError { code, reason })
+    }
+}
+
 fn escape_xml(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
 }
@@ -559,7 +577,7 @@ fn profile(ssid: &str, password: &str, security: WifiSecurity, cipher: WifiCiphe
             escape_xml(password)
         ),
         WifiSecurity::Wpa3Sae => format!(
-            "<authEncryption><authentication>WPA3SAE</authentication><encryption>{enc}</encryption><useOneX>false</useOneX><transitionMode xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v4\">true</transitionMode></authEncryption><sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey><PMF>required</PMF>",
+            "<authEncryption><authentication>WPA3SAE</authentication><encryption>{enc}</encryption><useOneX>false</useOneX><transitionMode xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v4\">true</transitionMode></authEncryption><sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>",
             escape_xml(password)
         ),
     };
@@ -810,8 +828,12 @@ pub fn start(post: Post<Net>, on_bt_toggle: Post<BluetoothToggleOutcome>) -> Sen
                 }
                 Cmd::Connect(ssid, pw) => {
                     net.failed = None;
-                    if Wlan::open().is_some_and(|w| w.connect(&ssid, pw.as_deref())) {
-                        later(&own, 1500, Cmd::Check(ssid, 10));
+                    if let Some(w) = Wlan::open() {
+                        match w.connect(&ssid, pw.as_deref()) {
+                            Ok(true) => later(&own, 1500, Cmd::Check(ssid, 10)),
+                            Ok(false) => {}
+                            Err(_) => net.failed = Some(ssid),
+                        }
                     }
                     later(&own, 2500, Cmd::Scan);
                 }
@@ -902,7 +924,9 @@ mod tests {
         let wpa3 = profile("HomeWiFi", "s3cr3t&key", WifiSecurity::Wpa3Sae, WifiCipher::Aes);
         assert!(wpa3.contains("<authentication>WPA3SAE</authentication>"));
         assert!(wpa3.contains("<encryption>AES</encryption>"));
-        assert!(wpa3.contains("<PMF>required</PMF>"));
+        assert!(wpa3.contains("<transitionMode xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v4\">true</transitionMode>"));
+        // WPA3SAE enforces PMF natively in WLAN_profile_v1; an unnamespaced <PMF> tag triggers ERROR_BAD_PROFILE (1206).
+        assert!(!wpa3.contains("<PMF>"));
         assert!(wpa3.contains("<keyMaterial>s3cr3t&amp;key</keyMaterial>"));
         assert!(wpa3.contains("<connectionMode>auto</connectionMode>"));
         assert!(!wpa3.contains("WPA2PSK"));
@@ -935,6 +959,15 @@ mod tests {
         assert!(open.contains("<encryption>none</encryption>"));
         assert!(!open.contains("sharedKey"));
         assert!(open.contains("<connectionMode>manual</connectionMode>"));
+    }
+
+    #[test]
+    fn wlan_set_profile_errors_are_propagated() {
+        assert_eq!(check_wlan_set_profile(ERROR_SUCCESS.0, 0, false), Ok(()));
+        assert_eq!(check_wlan_set_profile(ERROR_BAD_PROFILE.0, 0x0008_0001, false), Err(WlanProfileError { code: ERROR_BAD_PROFILE.0, reason: 0x0008_0001 }));
+        assert_eq!(check_wlan_set_profile(ERROR_BAD_PROFILE.0, 0x0008_0001, true), Err(WlanProfileError { code: ERROR_BAD_PROFILE.0, reason: 0x0008_0001 }));
+        assert_eq!(check_wlan_set_profile(ERROR_ALREADY_EXISTS.0, 0, true), Ok(()));
+        assert_eq!(check_wlan_set_profile(ERROR_ALREADY_EXISTS.0, 0, false), Err(WlanProfileError { code: ERROR_ALREADY_EXISTS.0, reason: 0 }));
     }
 
     #[test]
