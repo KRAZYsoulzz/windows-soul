@@ -129,8 +129,14 @@ pub fn publish(a: &App) {
                     role: Some(spot.role),
                     r: px(r.offset(f.rect.x, f.rect.y)),
                     value: spot.value,
-                    text: field.map(|x| if matches!(x, Field::WifiPassword | Field::HearthKey | Field::HearthPasscode) { String::new() } else { a.st.draft(x).to_string() }),
-                    secret: matches!(field, Some(Field::WifiPassword | Field::HearthKey | Field::HearthPasscode)),
+                    text: field.map(|x| {
+                        if matches!(x, Field::WifiPassword | Field::HearthKey | Field::HearthPasscode | Field::CalGoogleClientSecret | Field::CalDavPass) {
+                            String::new()
+                        } else {
+                            a.st.draft(x).to_string()
+                        }
+                    }),
+                    secret: matches!(field, Some(Field::WifiPassword | Field::HearthKey | Field::HearthPasscode | Field::CalGoogleClientSecret | Field::CalDavPass)),
                     hidden,
                 });
             }

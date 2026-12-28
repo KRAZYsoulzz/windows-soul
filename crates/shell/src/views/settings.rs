@@ -590,6 +590,7 @@ fn rows(l: &mut List, p: Page) {
                 l.button(tr("Calendar sync"), &status, tr("Sync now"), Act::CalSyncNow);
             }
             l.field(tr("Google OAuth Client ID"), tr("Desktop OAuth 2.0 PKCE client ID (or SOUL_GOOGLE_CLIENT_ID)"), Field::CalGoogleClientId, "….apps.googleusercontent.com");
+            l.field(tr("Google OAuth Client Secret"), tr("Desktop OAuth client secret (or SOUL_GOOGLE_CLIENT_SECRET, encrypted with DPAPI)"), Field::CalGoogleClientSecret, tr("Client secret…"));
             l.button("Google Calendar", tr("Two-way OAuth 2.0 PKCE sync with Google Meet links"), tr("Connect"), Act::CalConnectGoogle);
             l.field(tr("Outlook OAuth Client ID"), tr("Microsoft Entra app client ID (or SOUL_OUTLOOK_CLIENT_ID)"), Field::CalOutlookClientId, "xxxxxxxx-xxxx-…");
             l.button("Microsoft Outlook", tr("Two-way Microsoft Graph sync with Teams links"), tr("Connect"), Act::CalConnectOutlook);

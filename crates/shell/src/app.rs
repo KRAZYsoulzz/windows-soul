@@ -1091,14 +1091,26 @@ impl App {
                 st.towns = v;
                 self.dirty |= topic::VIEW;
             }
-            Msg::CalendarSynced(v, accounts, default_id, pending) => {
+            Msg::CalendarSynced(res) => {
                 let before = st.own.len();
-                st.own.retain(|o| o.uid.is_empty() || !v.iter().any(|e| e.uid == o.uid && e.source_id == o.source_id));
+                st.own.retain(|o| {
+                    if o.source_id.is_empty() || o.uid.is_empty() {
+                        return true;
+                    }
+                    if res.completed_creates.iter().any(|(s, u)| s == &o.source_id && u == &o.uid) {
+                        return false;
+                    }
+                    if res.events.iter().any(|e| e.source_id == o.source_id && e.uid == o.uid) {
+                        return false;
+                    }
+                    let still_pending = res.pending_creates.iter().any(|(s, u)| s == &o.source_id && u == &o.uid);
+                    still_pending || !res.events.iter().any(|e| e.source_id == o.source_id && e.title == o.title && (e.start - o.start).abs() <= 60)
+                });
                 let pruned = st.own.len() != before;
-                st.events = v;
-                st.cal_accounts = accounts;
-                st.cal_default_id = default_id;
-                st.cal_pending = pending;
+                st.events = res.events;
+                st.cal_accounts = res.accounts;
+                st.cal_default_id = res.default_id;
+                st.cal_pending = res.pending;
                 if pruned {
                     self.unsaved.own = true;
                     self.after(Tick::Save, 800);

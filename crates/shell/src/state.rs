@@ -146,6 +146,7 @@ pub enum Field {
     CustomBang,
     Calendar,
     CalGoogleClientId,
+    CalGoogleClientSecret,
     CalOutlookClientId,
     CalDavUrl,
     CalDavUser,
@@ -913,8 +914,9 @@ impl State {
             if e.start < a || e.start >= b {
                 continue;
             }
-            // Avoid duplicates once a newly created event has been synced back from the remote provider.
-            if !e.uid.is_empty() && v.iter().any(|x| x.uid == e.uid && x.source_id == e.source_id) {
+            // Avoid duplicates once a newly created event has been synced back from the remote provider
+            // (matching either by exact UID or by same source_id + title + start when the provider assigns a new server ID).
+            if !e.source_id.is_empty() && v.iter().any(|x| x.source_id == e.source_id && ((!e.uid.is_empty() && x.uid == e.uid) || (x.title == e.title && (x.start - e.start).abs() <= 60))) {
                 continue;
             }
             let all_day = soul_core::date::minutes(e.start) == 0;
@@ -992,6 +994,17 @@ mod tests {
         assert_eq!(v[0].source_id, "google-1");
         assert_eq!(v[0].description, "Daily sync");
         assert_eq!(v[0].meeting_url.as_deref(), Some("https://zoom.us/j/123456"));
+    }
+
+    #[test]
+    fn agenda_deduplicates_created_event_when_provider_assigns_server_id() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        let d = Date::new(2026, 12, 24);
+        st.own = vec![OwnEvent { title: "Dentist".into(), start: d.at(10 * 60), uid: "soul-12345-local".into(), source_id: "google-1".into() }];
+        st.events = vec![Event { title: "Dentist".into(), start: d.at(10 * 60), end: d.at(10 * 60 + 30), uid: "google-server-id-999".into(), source_id: "google-1".into(), ..Default::default() }];
+        let v = st.agenda(d);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].uid, "google-server-id-999");
     }
 
     #[test]

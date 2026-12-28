@@ -2,9 +2,9 @@
 //! with OAuth 2.0 PKCE loopback sign-in, Windows DPAPI secret encryption, incremental sync,
 //! and an offline write-back retry queue.
 use soul_core::cal::{
-    self, build_google_event_body, build_outlook_event_body, build_vevent_ics, caldav_calendar_query_xml, caldav_propfind_xml, caldav_sync_collection_xml, google_authorize_url, merge_provider_events,
-    outlook_authorize_url, parse_caldav_multistatus, parse_google_events, parse_oauth_callback, parse_outlook_events, pkce_challenge, url_encode, CalendarAccount, CalendarSyncStore, PendingOp,
-    ProviderKind, StoredCalendarAccount as StoredAccount, SyncQueue,
+    self, build_google_event_body, build_google_events_url, build_oauth_refresh_form, build_oauth_token_exchange_form, build_outlook_event_body, build_vevent_ics, caldav_calendar_query_xml,
+    caldav_propfind_xml, caldav_sync_collection_xml, google_authorize_url, merge_provider_events, outlook_authorize_url, parse_caldav_multistatus, parse_created_event_id, parse_google_events,
+    parse_oauth_callback, parse_outlook_events, pkce_challenge, url_encode, CalendarAccount, CalendarSyncStore, PendingOp, ProviderKind, StoredCalendarAccount as StoredAccount, SyncQueue,
 };
 use soul_core::date::{Date, DAY};
 use soul_core::ics::{self, Event};
@@ -139,8 +139,21 @@ pub fn generate_uid() -> String {
     format!("soul-{}-{}", now(), random_token(8))
 }
 
+/// Result of a background calendar sync cycle sent back to the UI thread.
+#[derive(Clone, Debug, Default)]
+pub struct SyncResult {
+    pub events: Vec<Event>,
+    pub accounts: Vec<CalendarAccount>,
+    pub default_id: Option<String>,
+    pub pending: usize,
+    /// `(account_id, local_uid)` pairs whose queued `Create` succeeded in this cycle.
+    pub completed_creates: Vec<(String, String)>,
+    /// `(account_id, local_uid)` pairs whose `Create` is still pending in the offline queue.
+    pub pending_creates: Vec<(String, String)>,
+}
+
 /// Starts an OAuth 2.0 PKCE loopback sign-in flow for Google Calendar or Microsoft Outlook.
-pub fn connect_oauth(provider: ProviderKind, client_id_input: &str) -> Result<CalendarAccount, String> {
+pub fn connect_oauth(provider: ProviderKind, client_id_input: &str, client_secret_input: &str) -> Result<CalendarAccount, String> {
     let env_key = match provider {
         ProviderKind::Google => "SOUL_GOOGLE_CLIENT_ID",
         ProviderKind::Outlook => "SOUL_OUTLOOK_CLIENT_ID",
@@ -156,6 +169,19 @@ pub fn connect_oauth(provider: ProviderKind, client_id_input: &str) -> Result<Ca
     };
     if client_id.is_empty() {
         return Err(format!("Enter your {} OAuth Client ID first (or set {env_key})", provider.display_name()));
+    }
+    let client_secret = if provider == ProviderKind::Google {
+        let trimmed = client_secret_input.trim();
+        if !trimmed.is_empty() {
+            trimmed.to_string()
+        } else {
+            std::env::var("SOUL_GOOGLE_CLIENT_SECRET").unwrap_or_default().trim().to_string()
+        }
+    } else {
+        String::new()
+    };
+    if provider == ProviderKind::Google && client_secret.is_empty() {
+        return Err("Enter your Google Calendar OAuth Client Secret first (or set SOUL_GOOGLE_CLIENT_SECRET)".into());
     }
 
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("Could not bind localhost OAuth callback: {e}"))?;
@@ -207,18 +233,14 @@ pub fn connect_oauth(provider: ProviderKind, client_id_input: &str) -> Result<Ca
         return Err("OAuth state mismatch — sign-in rejected".into());
     }
 
-    // Exchange authorization code + PKCE verifier for tokens.
+    // Exchange authorization code + PKCE verifier (+ client_secret for Google Desktop OAuth) for tokens.
     let token_url = match provider {
         ProviderKind::Google => GOOGLE_TOKEN_URL,
         ProviderKind::Outlook => OUTLOOK_TOKEN_URL,
         ProviderKind::CalDav => unreachable!(),
     };
-    let mut form =
-        format!("grant_type=authorization_code&client_id={}&code={}&redirect_uri={}&code_verifier={}", url_encode(&client_id), url_encode(&code), url_encode(&redirect_uri), url_encode(&verifier),);
-    if provider == ProviderKind::Outlook {
-        form.push_str("&scope=");
-        form.push_str(&url_encode("offline_access Calendars.ReadWrite User.Read"));
-    }
+    let secret_opt = (!client_secret.is_empty()).then_some(client_secret.as_str());
+    let form = build_oauth_token_exchange_form(provider, &client_id, secret_opt, &code, &redirect_uri, &verifier);
     let token_raw =
         os::web::request("POST", token_url, &[("Content-Type", "application/x-www-form-urlencoded")], Some(form.as_bytes())).map_err(|e| format!("Token exchange failed: {}", e.message()))?;
     let token_json: serde_json::Value = serde_json::from_str(&token_raw).map_err(|_| "Invalid OAuth token response".to_string())?;
@@ -261,7 +283,7 @@ pub fn connect_oauth(provider: ProviderKind, client_id_input: &str) -> Result<Ca
         random_token(6)
     );
     let meta = CalendarAccount { id: acct_id.clone(), provider, label, calendar_id, client_id, ..Default::default() };
-    let stored = StoredAccount { meta: meta.clone(), refresh_token_dpapi: protect_str(&refresh_token)?, password_dpapi: String::new() };
+    let stored = StoredAccount { meta: meta.clone(), refresh_token_dpapi: protect_str(&refresh_token)?, client_secret_dpapi: protect_str(&client_secret)?, password_dpapi: String::new() };
 
     if let Ok(mut tc) = token_cache().lock() {
         tc.insert(acct_id.clone(), (access_token, Instant::now() + Duration::from_secs(expires_in.saturating_sub(60))));
@@ -293,7 +315,7 @@ pub fn connect_caldav(url: &str, username: &str, password: &str) -> Result<Calen
     let label = ms.display_name.unwrap_or_else(|| format!("CalDAV ({username})"));
     let acct_id = format!("caldav-{}", random_token(6));
     let meta = CalendarAccount { id: acct_id.clone(), provider: ProviderKind::CalDav, label, caldav_url: url, caldav_username: username, ..Default::default() };
-    let stored = StoredAccount { meta: meta.clone(), refresh_token_dpapi: String::new(), password_dpapi: protect_str(password)? };
+    let stored = StoredAccount { meta: meta.clone(), refresh_token_dpapi: String::new(), client_secret_dpapi: String::new(), password_dpapi: protect_str(password)? };
 
     let _g = sync_lock().lock().map_err(|_| "Calendar sync lock poisoned".to_string())?;
     let mut store = load_store();
@@ -384,11 +406,18 @@ fn get_access_token(acct: &mut StoredAccount, force_refresh: bool) -> Result<Str
         ProviderKind::Outlook => OUTLOOK_TOKEN_URL,
         ProviderKind::CalDav => return Err("CalDAV does not use OAuth".into()),
     };
-    let mut form = format!("grant_type=refresh_token&client_id={}&refresh_token={}", url_encode(&acct.meta.client_id), url_encode(&refresh));
-    if acct.meta.provider == ProviderKind::Outlook {
-        form.push_str("&scope=");
-        form.push_str(&url_encode("offline_access Calendars.ReadWrite User.Read"));
-    }
+    let client_secret = if acct.meta.provider == ProviderKind::Google {
+        let dec = unprotect_str(&acct.client_secret_dpapi);
+        if !dec.is_empty() {
+            dec
+        } else {
+            std::env::var("SOUL_GOOGLE_CLIENT_SECRET").unwrap_or_default().trim().to_string()
+        }
+    } else {
+        String::new()
+    };
+    let secret_opt = (!client_secret.is_empty()).then_some(client_secret.as_str());
+    let form = build_oauth_refresh_form(acct.meta.provider, &acct.meta.client_id, secret_opt, &refresh);
     let raw = os::web::request("POST", token_url, &[("Content-Type", "application/x-www-form-urlencoded")], Some(form.as_bytes())).map_err(|e| format!("Token refresh failed: {}", e.message()))?;
     let v: serde_json::Value = serde_json::from_str(&raw).map_err(|_| "Invalid token refresh response".to_string())?;
     let access = v.get("access_token").and_then(|x| x.as_str()).unwrap_or("").to_string();
@@ -417,15 +446,27 @@ fn caldav_auth_header(acct: &StoredAccount) -> Result<String, String> {
 
 // ── Provider Write-Back (Queue Flush) ─────────────────────────────────────────
 
-fn execute_op(acct: &mut StoredAccount, op: &PendingOp) -> Result<(), String> {
+fn execute_op(acct: &mut StoredAccount, op: &PendingOp) -> Result<Option<Event>, String> {
     match (acct.meta.provider, op) {
-        (ProviderKind::Google, PendingOp::Create { title, start_utc, end_utc, all_day, .. }) => {
+        (ProviderKind::Google, PendingOp::Create { account_id, uid, title, start_utc, end_utc, all_day }) => {
             let tok = get_access_token(acct, false)?;
             let cal_id = if acct.meta.calendar_id.is_empty() { "primary" } else { &acct.meta.calendar_id };
             let url = format!("https://www.googleapis.com/calendar/v3/calendars/{}/events", url_encode(cal_id));
             let body = build_google_event_body(title, *start_utc, *end_utc, *all_day);
             let auth = format!("Bearer {tok}");
-            os::web::request("POST", &url, &[("Authorization", &auth), ("Content-Type", "application/json")], Some(body.as_bytes())).map(|_| ()).map_err(|e| e.message())
+            let resp = os::web::request("POST", &url, &[("Authorization", &auth), ("Content-Type", "application/json")], Some(body.as_bytes())).map_err(|e| e.message())?;
+            let remote_id = parse_created_event_id(&resp).unwrap_or_else(|| uid.clone());
+            Ok(Some(Event {
+                title: title.clone(),
+                place: String::new(),
+                start: if *all_day { *start_utc } else { to_local(*start_utc) },
+                end: if *all_day { *end_utc } else { to_local(*end_utc) },
+                all_day: *all_day,
+                uid: remote_id,
+                source_id: account_id.clone(),
+                description: String::new(),
+                meeting_url: None,
+            }))
         }
         (ProviderKind::Google, PendingOp::Delete { uid, .. }) => {
             let tok = get_access_token(acct, false)?;
@@ -433,41 +474,63 @@ fn execute_op(acct: &mut StoredAccount, op: &PendingOp) -> Result<(), String> {
             let url = format!("https://www.googleapis.com/calendar/v3/calendars/{}/events/{}", url_encode(cal_id), url_encode(uid));
             let auth = format!("Bearer {tok}");
             match os::web::request("DELETE", &url, &[("Authorization", &auth)], None) {
-                Ok(_) => Ok(()),
-                Err(e) if os::web::missing(&e) || os::web::is_status(&e, 410) => Ok(()),
+                Ok(_) => Ok(None),
+                Err(e) if os::web::missing(&e) || os::web::is_status(&e, 410) => Ok(None),
                 Err(e) => Err(e.message()),
             }
         }
-        (ProviderKind::Outlook, PendingOp::Create { title, start_utc, end_utc, all_day, .. }) => {
+        (ProviderKind::Outlook, PendingOp::Create { account_id, uid, title, start_utc, end_utc, all_day }) => {
             let tok = get_access_token(acct, false)?;
             let body = build_outlook_event_body(title, *start_utc, *end_utc, *all_day);
             let auth = format!("Bearer {tok}");
-            os::web::request("POST", "https://graph.microsoft.com/v1.0/me/events", &[("Authorization", &auth), ("Content-Type", "application/json")], Some(body.as_bytes()))
-                .map(|_| ())
-                .map_err(|e| e.message())
+            let resp = os::web::request("POST", "https://graph.microsoft.com/v1.0/me/events", &[("Authorization", &auth), ("Content-Type", "application/json")], Some(body.as_bytes()))
+                .map_err(|e| e.message())?;
+            let remote_id = parse_created_event_id(&resp).unwrap_or_else(|| uid.clone());
+            Ok(Some(Event {
+                title: title.clone(),
+                place: String::new(),
+                start: if *all_day { *start_utc } else { to_local(*start_utc) },
+                end: if *all_day { *end_utc } else { to_local(*end_utc) },
+                all_day: *all_day,
+                uid: remote_id,
+                source_id: account_id.clone(),
+                description: String::new(),
+                meeting_url: None,
+            }))
         }
         (ProviderKind::Outlook, PendingOp::Delete { uid, .. }) => {
             let tok = get_access_token(acct, false)?;
             let url = format!("https://graph.microsoft.com/v1.0/me/events/{}", url_encode(uid));
             let auth = format!("Bearer {tok}");
             match os::web::request("DELETE", &url, &[("Authorization", &auth)], None) {
-                Ok(_) => Ok(()),
-                Err(e) if os::web::missing(&e) => Ok(()),
+                Ok(_) => Ok(None),
+                Err(e) if os::web::missing(&e) => Ok(None),
                 Err(e) => Err(e.message()),
             }
         }
-        (ProviderKind::CalDav, PendingOp::Create { uid, title, start_utc, end_utc, all_day, .. }) => {
+        (ProviderKind::CalDav, PendingOp::Create { account_id, uid, title, start_utc, end_utc, all_day }) => {
             let auth = caldav_auth_header(acct)?;
             let url = format!("{}/{}.ics", acct.meta.caldav_url.trim_end_matches('/'), url_encode(uid));
             let body = build_vevent_ics(uid, title, *start_utc, *end_utc, *all_day);
-            os::web::request("PUT", &url, &[("Authorization", &auth), ("Content-Type", "text/calendar; charset=utf-8")], Some(body.as_bytes())).map(|_| ()).map_err(|e| e.message())
+            os::web::request("PUT", &url, &[("Authorization", &auth), ("Content-Type", "text/calendar; charset=utf-8")], Some(body.as_bytes())).map_err(|e| e.message())?;
+            Ok(Some(Event {
+                title: title.clone(),
+                place: String::new(),
+                start: if *all_day { *start_utc } else { to_local(*start_utc) },
+                end: if *all_day { *end_utc } else { to_local(*end_utc) },
+                all_day: *all_day,
+                uid: uid.clone(),
+                source_id: account_id.clone(),
+                description: String::new(),
+                meeting_url: None,
+            }))
         }
         (ProviderKind::CalDav, PendingOp::Delete { uid, .. }) => {
             let auth = caldav_auth_header(acct)?;
             let url = format!("{}/{}.ics", acct.meta.caldav_url.trim_end_matches('/'), url_encode(uid));
             match os::web::request("DELETE", &url, &[("Authorization", &auth)], None) {
-                Ok(_) => Ok(()),
-                Err(e) if os::web::missing(&e) => Ok(()),
+                Ok(_) => Ok(None),
+                Err(e) if os::web::missing(&e) => Ok(None),
                 Err(e) => Err(e.message()),
             }
         }
@@ -476,7 +539,7 @@ fn execute_op(acct: &mut StoredAccount, op: &PendingOp) -> Result<(), String> {
 
 // ── Incremental Provider Sync ─────────────────────────────────────────────────
 
-fn sync_google(acct: &mut StoredAccount, cached: &mut Vec<Event>, from_utc: i64, to_utc: i64) -> Result<(), String> {
+fn sync_google(acct: &mut StoredAccount, cached: &mut Vec<Event>, from: Date, to: Date) -> Result<(), String> {
     let mut tok = get_access_token(acct, false)?;
     let cal_id = if acct.meta.calendar_id.is_empty() { "primary".to_string() } else { acct.meta.calendar_id.clone() };
     let mut full_sync = acct.meta.sync_token.is_empty();
@@ -484,20 +547,8 @@ fn sync_google(acct: &mut StoredAccount, cached: &mut Vec<Event>, from_utc: i64,
     let mut refreshed_once = false;
 
     loop {
-        let mut url = format!("https://www.googleapis.com/calendar/v3/calendars/{}/events?maxResults=250", url_encode(&cal_id));
-        if !full_sync {
-            url.push_str("&syncToken=");
-            url.push_str(&url_encode(&acct.meta.sync_token));
-        } else {
-            url.push_str("&singleEvents=true&timeMin=");
-            url.push_str(&url_encode(&cal::format_rfc3339_utc(from_utc)));
-            url.push_str("&timeMax=");
-            url.push_str(&url_encode(&cal::format_rfc3339_utc(to_utc)));
-        }
-        if let Some(ref pt) = page_token {
-            url.push_str("&pageToken=");
-            url.push_str(&url_encode(pt));
-        }
+        let sync_tok = (!full_sync).then_some(acct.meta.sync_token.as_str());
+        let url = build_google_events_url(&cal_id, sync_tok, page_token.as_deref());
         let auth = format!("Bearer {tok}");
         let raw = match os::web::request("GET", &url, &[("Authorization", &auth)], None) {
             Ok(s) => s,
@@ -519,7 +570,7 @@ fn sync_google(acct: &mut StoredAccount, cached: &mut Vec<Event>, from_utc: i64,
         if full_sync && page_token.is_none() {
             cached.clear();
         }
-        let page = parse_google_events(&raw, &acct.meta.id, &to_local)?;
+        let page = parse_google_events(&raw, &acct.meta.id, from, to, &to_local)?;
         merge_provider_events(cached, &page);
         if let Some(st) = page.next_sync_token {
             acct.meta.sync_token = st;
@@ -694,7 +745,7 @@ fn hash(s: &str) -> u64 {
 
 /// Runs a full background sync cycle: flushes offline write queue, polls connected accounts
 /// incrementally (falling back to cached events when offline), and refreshes legacy `.ics` URLs.
-pub fn sync_all(legacy_urls: &[String]) -> (Vec<Event>, Vec<CalendarAccount>, Option<String>, usize) {
+pub fn sync_all(legacy_urls: &[String]) -> SyncResult {
     let _g = sync_lock().lock().ok();
     let today = Date::of(local_now());
     let from = today.add(-60);
@@ -707,18 +758,39 @@ pub fn sync_all(legacy_urls: &[String]) -> (Vec<Event>, Vec<CalendarAccount>, Op
     let mut queue = load_queue();
 
     // 1. Flush pending offline write-back operations.
+    let mut completed_creates = Vec::new();
     if !queue.ops.is_empty() {
         let mut remaining = Vec::new();
         for op in queue.ops.drain(..) {
             if let Some(acct) = store.accounts.iter_mut().find(|a| a.meta.id == op.account_id()) {
-                if execute_op(acct, &op).is_err() {
-                    remaining.push(op);
+                match execute_op(acct, &op) {
+                    Ok(created) => {
+                        if let PendingOp::Create { account_id, uid, .. } = &op {
+                            completed_creates.push((account_id.clone(), uid.clone()));
+                        }
+                        if let Some(ev) = created {
+                            let entry = cache.entry(ev.source_id.clone()).or_default();
+                            if !ev.uid.is_empty() {
+                                entry.retain(|e| e.uid != ev.uid);
+                            }
+                            entry.push(ev);
+                        }
+                    }
+                    Err(_) => remaining.push(op),
                 }
             }
         }
         queue.ops = remaining;
         save_queue(&queue);
     }
+    let pending_creates: Vec<(String, String)> = queue
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            PendingOp::Create { account_id, uid, .. } => Some((account_id.clone(), uid.clone())),
+            PendingOp::Delete { .. } => None,
+        })
+        .collect();
 
     // 2. Sync each connected account incrementally, falling back to cached events on offline/error.
     let mut all = Vec::new();
@@ -726,7 +798,7 @@ pub fn sync_all(legacy_urls: &[String]) -> (Vec<Event>, Vec<CalendarAccount>, Op
     for acct in &mut store.accounts {
         let entry = cache.entry(acct.meta.id.clone()).or_default();
         let res = match acct.meta.provider {
-            ProviderKind::Google => sync_google(acct, entry, from_utc, to_utc),
+            ProviderKind::Google => sync_google(acct, entry, from, to),
             ProviderKind::Outlook => sync_outlook(acct, entry, from_utc, to_utc),
             ProviderKind::CalDav => sync_caldav(acct, entry, from, to),
         };
@@ -769,5 +841,5 @@ pub fn sync_all(legacy_urls: &[String]) -> (Vec<Event>, Vec<CalendarAccount>, Op
 
     all.sort_by(|a, b| (a.start, &a.title).cmp(&(b.start, &b.title)));
     let public_accounts: Vec<CalendarAccount> = store.accounts.into_iter().map(|a| a.meta).collect();
-    (all, public_accounts, store.default_account_id, queue.ops.len())
+    SyncResult { events: all, accounts: public_accounts, default_id: store.default_account_id, pending: queue.ops.len(), completed_creates, pending_creates }
 }

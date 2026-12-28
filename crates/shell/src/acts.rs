@@ -415,14 +415,16 @@ impl App {
             }
             Act::CalConnectGoogle => {
                 let cid = self.st.draft(Field::CalGoogleClientId).trim().to_string();
+                let csec = self.st.draft(Field::CalGoogleClientSecret).trim().to_string();
+                self.st.drafts.insert(Field::CalGoogleClientSecret, TextBox::default());
                 self.st.cal_status = tr("Waiting for Google sign-in in browser…").into();
-                jobs::calendar_connect_oauth(&self.link, soul_core::cal::ProviderKind::Google, cid, self.st.cfg.feeds.calendars.clone());
+                jobs::calendar_connect_oauth(&self.link, soul_core::cal::ProviderKind::Google, cid, csec, self.st.cfg.feeds.calendars.clone());
                 self.dirty |= topic::VIEW;
             }
             Act::CalConnectOutlook => {
                 let cid = self.st.draft(Field::CalOutlookClientId).trim().to_string();
                 self.st.cal_status = tr("Waiting for Outlook sign-in in browser…").into();
-                jobs::calendar_connect_oauth(&self.link, soul_core::cal::ProviderKind::Outlook, cid, self.st.cfg.feeds.calendars.clone());
+                jobs::calendar_connect_oauth(&self.link, soul_core::cal::ProviderKind::Outlook, cid, String::new(), self.st.cfg.feeds.calendars.clone());
                 self.dirty |= topic::VIEW;
             }
             Act::CalConnectCalDav => {
@@ -1313,6 +1315,9 @@ impl App {
                 self.set_field(None);
             }
             Field::CalGoogleClientId => {
+                self.set_field(None);
+            }
+            Field::CalGoogleClientSecret => {
                 self.set_field(None);
                 self.act(Act::CalConnectGoogle, self.keyboard());
             }

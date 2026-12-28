@@ -59,13 +59,14 @@ impl Default for CalendarAccount {
 }
 
 /// Encrypted account record persisted in `calendar-sync.json`.
-/// Plaintext refresh tokens and CalDAV passwords are NEVER written to disk or logged.
+/// Plaintext refresh tokens, OAuth client secrets, and CalDAV passwords are NEVER written to disk or logged.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StoredCalendarAccount {
     #[serde(flatten)]
     pub meta: CalendarAccount,
     pub refresh_token_dpapi: String,
+    pub client_secret_dpapi: String,
     pub password_dpapi: String,
 }
 
@@ -135,16 +136,19 @@ pub struct ProviderPage {
 }
 
 /// Merges incremental provider updates into an account's cached event list.
+/// Preserves multiple occurrences sharing a master UID (e.g. expanded recurring events)
+/// while cleanly replacing or removing all prior occurrences of any updated/cancelled UID.
 pub fn merge_provider_events(existing: &mut Vec<Event>, page: &ProviderPage) {
-    if !page.removed_uids.is_empty() {
-        existing.retain(|e| !page.removed_uids.iter().any(|u| u == &e.uid));
-    }
+    let mut replace_uids: Vec<&str> = page.removed_uids.iter().map(String::as_str).collect();
     for ev in &page.events {
-        if !ev.uid.is_empty() {
-            existing.retain(|e| e.uid != ev.uid);
+        if !ev.uid.is_empty() && !replace_uids.contains(&ev.uid.as_str()) {
+            replace_uids.push(ev.uid.as_str());
         }
-        existing.push(ev.clone());
     }
+    if !replace_uids.is_empty() {
+        existing.retain(|e| !replace_uids.contains(&e.uid.as_str()));
+    }
+    existing.extend(page.events.iter().cloned());
     existing.sort_by(|a, b| (a.start, &a.title).cmp(&(b.start, &b.title)));
 }
 
@@ -256,6 +260,60 @@ pub fn outlook_authorize_url(client_id: &str, redirect_uri: &str, state: &str, c
     )
 }
 
+/// Builds the `application/x-www-form-urlencoded` body for an OAuth 2.0 PKCE authorization code exchange.
+/// Includes `client_secret` when provided (required by Google Desktop OAuth 2.0 clients even with PKCE).
+pub fn build_oauth_token_exchange_form(provider: ProviderKind, client_id: &str, client_secret: Option<&str>, code: &str, redirect_uri: &str, verifier: &str) -> String {
+    let mut form =
+        format!("grant_type=authorization_code&client_id={}&code={}&redirect_uri={}&code_verifier={}", url_encode(client_id), url_encode(code), url_encode(redirect_uri), url_encode(verifier));
+    if let Some(secret) = client_secret.map(str::trim).filter(|s| !s.is_empty()) {
+        form.push_str("&client_secret=");
+        form.push_str(&url_encode(secret));
+    }
+    if provider == ProviderKind::Outlook {
+        form.push_str("&scope=");
+        form.push_str(&url_encode("offline_access Calendars.ReadWrite User.Read"));
+    }
+    form
+}
+
+/// Builds the `application/x-www-form-urlencoded` body for an OAuth 2.0 refresh token grant.
+/// Includes `client_secret` when provided (required by Google Desktop OAuth 2.0 clients).
+pub fn build_oauth_refresh_form(provider: ProviderKind, client_id: &str, client_secret: Option<&str>, refresh_token: &str) -> String {
+    let mut form = format!("grant_type=refresh_token&client_id={}&refresh_token={}", url_encode(client_id), url_encode(refresh_token));
+    if let Some(secret) = client_secret.map(str::trim).filter(|s| !s.is_empty()) {
+        form.push_str("&client_secret=");
+        form.push_str(&url_encode(secret));
+    }
+    if provider == ProviderKind::Outlook {
+        form.push_str("&scope=");
+        form.push_str(&url_encode("offline_access Calendars.ReadWrite User.Read"));
+    }
+    form
+}
+
+/// Builds the Google Calendar API v3 `events.list` URL for initial or incremental sync.
+/// Intentionally omits `singleEvents=true`, `timeMin`, and `timeMax`, because Google Calendar
+/// does not issue `nextSyncToken` when those parameters are present.
+pub fn build_google_events_url(calendar_id: &str, sync_token: Option<&str>, page_token: Option<&str>) -> String {
+    let cal_id = if calendar_id.is_empty() { "primary" } else { calendar_id };
+    let mut url = format!("https://www.googleapis.com/calendar/v3/calendars/{}/events?maxResults=250", url_encode(cal_id));
+    if let Some(st) = sync_token.filter(|s| !s.is_empty()) {
+        url.push_str("&syncToken=");
+        url.push_str(&url_encode(st));
+    }
+    if let Some(pt) = page_token.filter(|s| !s.is_empty()) {
+        url.push_str("&pageToken=");
+        url.push_str(&url_encode(pt));
+    }
+    url
+}
+
+/// Extracts the server-assigned event `id` from a Google Calendar or Microsoft Graph create (`POST`) JSON response.
+pub fn parse_created_event_id(json: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    v.get("id").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).map(String::from)
+}
+
 /// Parses an HTTP loopback OAuth callback request line and returns `(code, state)`.
 pub fn parse_oauth_callback(http_request: &str) -> Result<(String, String), String> {
     let first_line = http_request.lines().next().unwrap_or("");
@@ -343,7 +401,35 @@ pub fn parse_iso_datetime(s: &str, assume_utc: bool, to_local: &dyn Fn(i64) -> i
 
 // ── Google Calendar REST API v3 ───────────────────────────────────────────────
 
-pub fn parse_google_events(json: &str, source_id: &str, to_local: &dyn Fn(i64) -> i64) -> Result<ProviderPage, String> {
+/// Formats a Google Calendar `start`/`end` JSON object as an iCalendar `DTSTART`/`DTEND` line
+/// so recurring master events (returned when `singleEvents` is omitted for `syncToken` support)
+/// can be expanded with `ics::events`.
+fn google_dt_to_ics_prop(prop: &str, obj: Option<&serde_json::Value>, fallback_utc: i64, all_day: bool) -> String {
+    if all_day {
+        if let Some(date) = obj.and_then(|o| o.get("date")).and_then(|x| x.as_str()).and_then(Date::parse) {
+            return format!("{prop};VALUE=DATE:{:04}{:02}{:02}", date.y, date.m, date.d);
+        }
+        let d = Date::of(fallback_utc);
+        return format!("{prop};VALUE=DATE:{:04}{:02}{:02}", d.y, d.m, d.d);
+    }
+    if let Some(dt_raw) = obj.and_then(|o| o.get("dateTime")).and_then(|x| x.as_str()).map(str::trim) {
+        let tz = obj.and_then(|o| o.get("timeZone")).and_then(|x| x.as_str()).map(str::trim).unwrap_or("");
+        let is_utc = dt_raw.ends_with('Z') || dt_raw.ends_with('z');
+        if !tz.is_empty() && !is_utc && !tz.eq_ignore_ascii_case("UTC") && !tz.eq_ignore_ascii_case("Etc/UTC") && dt_raw.len() >= 19 {
+            let ymd = &dt_raw[0..10].replace('-', "");
+            let hms = &dt_raw[11..19].replace(':', "");
+            if ymd.len() == 8 && hms.len() == 6 && ymd.bytes().all(|b| b.is_ascii_digit()) && hms.bytes().all(|b| b.is_ascii_digit()) {
+                return format!("{prop};TZID={tz}:{ymd}T{hms}");
+            }
+        }
+        if let Some((utc, false)) = parse_iso_datetime(dt_raw, true, &|u| u) {
+            return format!("{prop}:{}", format_ics_utc(utc));
+        }
+    }
+    format!("{prop}:{}", format_ics_utc(fallback_utc))
+}
+
+pub fn parse_google_events(json: &str, source_id: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -> Result<ProviderPage, String> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("Invalid Google Calendar JSON: {e}"))?;
     let mut page = ProviderPage {
         next_sync_token: v.get("nextSyncToken").and_then(|x| x.as_str()).map(String::from),
@@ -383,7 +469,30 @@ pub fn parse_google_events(json: &str, source_id: &str, to_local: &dyn Fn(i64) -
             let html_link = item.get("htmlLink").and_then(|x| x.as_str()).unwrap_or("");
             let meeting_url = ics::extract_meeting_url(conf, html_link, &place, &description);
 
-            page.events.push(Event { title, place, start, end, all_day, uid: id, source_id: source_id.to_string(), description, meeting_url });
+            let rec_lines: Vec<&str> = item.get("recurrence").and_then(|r| r.as_array()).map(|arr| arr.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+            if !rec_lines.is_empty() {
+                let start_utc = start_raw.and_then(|s| parse_iso_datetime(s, true, &|u| u)).map_or(start, |x| x.0);
+                let end_utc = end_raw.and_then(|s| parse_iso_datetime(s, true, &|u| u)).map_or(start_utc + if all_day { DAY } else { 0 }, |x| x.0).max(start_utc);
+                let dtstart = google_dt_to_ics_prop("DTSTART", start_obj, start_utc, all_day);
+                let dtend = google_dt_to_ics_prop("DTEND", end_obj, end_utc, all_day);
+                let mut vevent = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{}\r\n{}\r\n{}\r\nSUMMARY:{}\r\n", id, dtstart, dtend, ics_escape(&title));
+                for line in rec_lines {
+                    vevent.push_str(line.trim());
+                    vevent.push_str("\r\n");
+                }
+                vevent.push_str("END:VEVENT\r\nEND:VCALENDAR\r\n");
+                for mut ev in ics::events(&vevent, from, to, to_local) {
+                    ev.uid = id.clone();
+                    ev.source_id = source_id.to_string();
+                    ev.title = title.clone();
+                    ev.place = place.clone();
+                    ev.description = description.clone();
+                    ev.meeting_url = meeting_url.clone();
+                    page.events.push(ev);
+                }
+            } else {
+                page.events.push(Event { title, place, start, end, all_day, uid: id, source_id: source_id.to_string(), description, meeting_url });
+            }
         }
     }
     Ok(page)
@@ -672,7 +781,7 @@ mod tests {
                 }
             ]
         }"#;
-        let page = parse_google_events(json, "acct-g", &|u| u + 3600).unwrap();
+        let page = parse_google_events(json, "acct-g", Date::new(2026, 12, 1), Date::new(2026, 12, 31), &|u| u + 3600).unwrap();
         assert_eq!(page.next_sync_token.as_deref(), Some("tok-123"));
         assert_eq!(page.removed_uids, vec!["ev-2"]);
         assert_eq!(page.events.len(), 1);
@@ -680,6 +789,67 @@ mod tests {
         assert_eq!(page.events[0].source_id, "acct-g");
         assert_eq!(page.events[0].meeting_url.as_deref(), Some("https://meet.google.com/abc-defg-hij"));
         assert_eq!(crate::date::clock(crate::date::minutes(page.events[0].start), true), "15:00");
+    }
+
+    #[test]
+    fn google_oauth_forms_include_client_secret_and_sync_url_omits_single_events() {
+        let ex = build_oauth_token_exchange_form(ProviderKind::Google, "cid-1", Some("sec/ret+1"), "code-1", "http://127.0.0.1:9999/callback", "ver-1");
+        assert!(ex.contains("client_id=cid-1"));
+        assert!(ex.contains("client_secret=sec%2Fret%2B1"));
+        assert!(ex.contains("code_verifier=ver-1"));
+
+        let rf = build_oauth_refresh_form(ProviderKind::Google, "cid-1", Some("sec/ret+1"), "ref-1");
+        assert!(rf.contains("grant_type=refresh_token"));
+        assert!(rf.contains("client_secret=sec%2Fret%2B1"));
+
+        let outlook_ex = build_oauth_token_exchange_form(ProviderKind::Outlook, "ms-cid", None, "c", "http://127.0.0.1:1/callback", "v");
+        assert!(!outlook_ex.contains("client_secret="));
+        assert!(outlook_ex.contains("scope="));
+
+        // Initial Google sync URL MUST NOT contain singleEvents=true, timeMin, or timeMax so Google issues nextSyncToken.
+        let initial_url = build_google_events_url("primary", None, None);
+        assert!(!initial_url.contains("singleEvents"));
+        assert!(!initial_url.contains("timeMin"));
+        assert!(!initial_url.contains("timeMax"));
+        assert!(!initial_url.contains("syncToken"));
+
+        let delta_url = build_google_events_url("primary", Some("tok+1"), Some("pg-2"));
+        assert!(delta_url.contains("syncToken=tok%2B1"));
+        assert!(delta_url.contains("pageToken=pg-2"));
+        assert!(!delta_url.contains("singleEvents"));
+    }
+
+    #[test]
+    fn google_recurring_events_expand_and_merge_without_clobbering_occurrences() {
+        let json = r#"{
+            "nextSyncToken": "sync-rec-1",
+            "items": [
+                {
+                    "id": "rec-master-1",
+                    "summary": "Weekly Standup",
+                    "start": { "dateTime": "2026-12-07T09:00:00-05:00", "timeZone": "America/New_York" },
+                    "end": { "dateTime": "2026-12-07T09:30:00-05:00", "timeZone": "America/New_York" },
+                    "recurrence": ["RRULE:FREQ=WEEKLY;COUNT=3"],
+                    "hangoutLink": "https://meet.google.com/aaa-bbbb-ccc"
+                }
+            ]
+        }"#;
+        let page = parse_google_events(json, "acct-g", Date::new(2026, 12, 1), Date::new(2026, 12, 31), &|u| u).unwrap();
+        assert_eq!(page.next_sync_token.as_deref(), Some("sync-rec-1"));
+        assert_eq!(page.events.len(), 3);
+        assert!(page.events.iter().all(|e| e.uid == "rec-master-1" && e.meeting_url.as_deref() == Some("https://meet.google.com/aaa-bbbb-ccc")));
+
+        let mut cache = Vec::new();
+        merge_provider_events(&mut cache, &page);
+        assert_eq!(cache.len(), 3);
+
+        // Cancelling the master UID removes all 3 expanded occurrences.
+        let cancel = ProviderPage { removed_uids: vec!["rec-master-1".into()], ..Default::default() };
+        merge_provider_events(&mut cache, &cancel);
+        assert!(cache.is_empty());
+
+        // Created event server ID extraction.
+        assert_eq!(parse_created_event_id(r#"{"id":"srv-987","summary":"Hi"}"#).as_deref(), Some("srv-987"));
     }
 
     #[test]
