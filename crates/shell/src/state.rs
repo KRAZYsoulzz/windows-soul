@@ -164,6 +164,8 @@ pub enum Field {
     TotpAdd,
     /// Add a quick text snippet (`trigger | body`).
     SnippetAdd,
+    /// Inline reply text input for a notification (`note_id`).
+    NoteReply(u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -245,10 +247,16 @@ pub enum Act {
     TodoDone(usize),
     TodoDelete(usize),
     NoteOpen(u32),
+    /// Trigger a toast action button (`note_id`, `action_index`).
+    NoteAction(u32, usize),
+    /// Submit an inline reply for a notification (`note_id`).
+    NoteReply(u32),
     /// Show a thread of T3 Code.
     Agent(String),
     DismissAgent(String),
     NoteDismiss(u32),
+    /// Dismiss all notifications grouped under an app key.
+    NoteDismissApp(String),
     NotesClear,
     CopyCode,
     Day(Date),
@@ -527,6 +535,8 @@ pub struct State {
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
+    /// Live Windows Focus Assist sync status (from WNF).
+    pub focus_sync: os::notify::FocusSync,
     pub toast: Option<Toast>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
@@ -673,6 +683,7 @@ impl State {
             timer_count: 0,
             notes: vec![],
             notes_denied: false,
+            focus_sync: os::notify::FocusSync::Unknown,
             toast: None,
             code: None,
             shot: None,
@@ -782,10 +793,12 @@ impl State {
     }
     /// The app behind a notification. Some programs send theirs under a name of their own.
     pub fn sender(&self, n: &os::notify::Note) -> String {
-        let (id, name) = (&n.aumid, &n.app);
+        self.sender_id(&n.aumid, &n.app)
+    }
+    pub fn sender_id(&self, id: &str, name: &str) -> String {
         let under = |a: &str| id.strip_prefix(a).is_some_and(|r| r.starts_with('.'));
-        let app = self.apps.iter().find(|a| a.id == *id).or_else(|| self.apps.iter().filter(|a| under(&a.id)).max_by_key(|a| a.id.len()));
-        app.or_else(|| self.apps.iter().find(|a| !name.is_empty() && a.name == *name)).map_or(id, |a| &a.id).clone()
+        let app = self.apps.iter().find(|a| a.id == id).or_else(|| self.apps.iter().filter(|a| under(&a.id)).max_by_key(|a| a.id.len()));
+        app.or_else(|| self.apps.iter().find(|a| !name.is_empty() && a.name == name)).map_or(id, |a| a.id.as_str()).to_string()
     }
     pub fn app_name(&self, id: &str) -> String {
         if let Some(a) = self.app(id) {

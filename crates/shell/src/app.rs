@@ -225,6 +225,8 @@ pub struct App {
     last_config_save: Instant,
     /// Running Soul Beam LAN server handle (None when off).
     beam: Option<os::beam::BeamHandle>,
+    /// Prior Windows Focus Assist level saved when a Focus timer starts, restored on stop/finish.
+    pub(crate) focus_prior: Option<notify::FocusLevel>,
     quit: bool,
 }
 
@@ -325,6 +327,7 @@ impl App {
             pins_were: vec![],
             last_config_save: Instant::now(),
             beam: None,
+            focus_prior: None,
             quit: false,
         };
         a.tidy();
@@ -2087,13 +2090,60 @@ impl App {
                 // Pictures of people go when their messages do.
                 let notes = &self.st.notes;
                 self.st.icons.borrow_mut().retain(|k, _| k.strip_prefix(FACE).is_none_or(|p| notes.iter().any(|n| n.face.as_ref().is_some_and(|f| f.path == p))));
+                self.st.drafts.retain(|f, _| !matches!(f, Field::NoteReply(id) if !notes.iter().any(|n| n.id == *id)));
+                if let Some(Field::NoteReply(id)) = self.st.field {
+                    if !notes.iter().any(|n| n.id == id) {
+                        self.set_field(None);
+                    }
+                }
                 let fresh: Vec<_> = self.st.notes.iter().filter(|n| new.contains(&n.id) && !self.st.cfg.alerts.muted.contains(&n.aumid)).cloned().collect();
                 for n in fresh.into_iter().rev() {
                     self.toast(n);
                 }
             }
+            notify::Event::FocusAssist { status, external } => {
+                self.st.focus_sync = status;
+                if let notify::FocusSync::Synced(level) = status {
+                    let focus_active = self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none());
+                    if external || !focus_active {
+                        let os_quiet = level != notify::FocusLevel::Off;
+                        if external && self.st.cfg.alerts.do_not_disturb != os_quiet {
+                            self.st.cfg.alerts.do_not_disturb = os_quiet;
+                            self.unsaved.config = true;
+                            self.after(Tick::Save, 400);
+                        } else if !external && self.st.cfg.alerts.do_not_disturb != os_quiet {
+                            // On startup, reflect OS Focus Assist if local DND was off, or push local DND if on.
+                            if self.st.cfg.alerts.do_not_disturb {
+                                self.sync_focus_assist();
+                            } else {
+                                self.st.cfg.alerts.do_not_disturb = os_quiet;
+                            }
+                        }
+                    }
+                }
+                self.dirty |= topic::VIEW;
+            }
+            notify::Event::FallbackFocus { aumid, app } => {
+                if !aumid.is_empty() {
+                    let id = self.st.sender_id(&aumid, &app);
+                    self.focus_app(&id);
+                    self.close(false);
+                }
+            }
         }
         self.dirty |= topic::NOTES;
+    }
+    /// Push the effective Soul quiet/focus state to Windows Focus Assist (non-blocking).
+    pub(crate) fn sync_focus_assist(&self) {
+        let active = self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none());
+        let level = if active { notify::FocusLevel::from(self.st.cfg.alerts.focus_profile) } else { notify::FocusLevel::Off };
+        let _ = self.to.notes.send(notify::Cmd::SetFocusAssist(level));
+    }
+    /// Restore Windows Focus Assist after a Focus timer stops or finishes.
+    pub(crate) fn restore_focus_assist(&mut self) {
+        let prior = self.focus_prior.take();
+        let target = if self.st.cfg.alerts.do_not_disturb { notify::FocusLevel::from(self.st.cfg.alerts.focus_profile) } else { prior.unwrap_or(notify::FocusLevel::Off) };
+        let _ = self.to.notes.send(notify::Cmd::SetFocusAssist(target));
     }
     pub fn quiet(&self) -> bool {
         if self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none()) {
@@ -2144,7 +2194,7 @@ impl App {
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
-        let n = notify::Note { id: 0, app: soul_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None };
+        let n = notify::Note { id: 0, app: soul_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, actions: vec![], inputs: vec![] };
         self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender, sticky: false });
         crate::uia::announce(self, &format!("{title} {body}"));
         self.dirty |= topic::NOTES;
@@ -2167,7 +2217,7 @@ impl App {
                 let id = self.st.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&exe)).map_or(exe, |a| a.id.clone());
                 if !self.st.cfg.alerts.muted.contains(&id) {
                     let app = self.st.app_name(&id);
-                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None });
+                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, actions: vec![], inputs: vec![] });
                 }
             }
         }
@@ -2320,6 +2370,9 @@ impl App {
 
     fn timer_done(&mut self) {
         let Some(t) = self.st.timer.take() else { return };
+        if t.focus {
+            self.restore_focus_assist();
+        }
         unsafe {
             let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
         }
@@ -2427,6 +2480,9 @@ impl App {
         }
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
+        }
+        if was.alerts.do_not_disturb != now.alerts.do_not_disturb || was.alerts.focus_profile != now.alerts.focus_profile {
+            self.sync_focus_assist();
         }
         if was.weather.town != now.weather.town {
             self.st.weather = None;

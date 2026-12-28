@@ -37,6 +37,10 @@ choice!(
     Agents { Off, Needed, All }
 );
 choice!(
+    /// Which Windows Focus Assist level Soul activates when Quiet or Focus mode is on.
+    FocusProfile { PriorityOnly, AlarmsOnly }
+);
+choice!(
     /// Where an AI account is shown.
     Seat { Bar, Panel, Hidden }
 );
@@ -382,6 +386,8 @@ pub struct SearchCfg {
 #[serde(default)]
 pub struct Alerts {
     pub do_not_disturb: bool,
+    /// Windows Focus Assist profile used when Do not disturb or Focus mode is active.
+    pub focus_profile: FocusProfile,
     pub in_pill: bool,
     pub codes: bool,
     /// Remove the underlying Windows notification right after capturing a login code (keeps Action Center spotless).
@@ -512,6 +518,7 @@ impl Default for Alerts {
     fn default() -> Self {
         Self {
             do_not_disturb: false,
+            focus_profile: FocusProfile::PriorityOnly,
             in_pill: true,
             codes: true,
             clear_code_toast: true,
@@ -757,5 +764,13 @@ widgets = [
         assert_eq!(c.bar.order, vec![Island::Status, Island::Pill, Island::Apps, Island::Hearth, Island::Card("updates"), Island::Card("window-rescue"), Island::Disk, Island::Card("beam"),]);
         let ids: Vec<&str> = c.board.widgets.iter().map(|w| w.id.as_str()).collect();
         assert_eq!(ids, vec!["clock", "updates", "window-rescue", "disks", "beam"]);
+    }
+    #[test]
+    fn focus_profile_defaults_and_round_trips() {
+        assert_eq!(Config::default().alerts.focus_profile, FocusProfile::PriorityOnly);
+        assert_eq!(Config::parse("[alerts]\ndo_not_disturb = true\n").alerts.focus_profile, FocusProfile::PriorityOnly);
+        let c = Config::parse("[alerts]\nfocus_profile = \"alarms-only\"\n");
+        assert_eq!(c.alerts.focus_profile, FocusProfile::AlarmsOnly);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()).alerts.focus_profile, FocusProfile::AlarmsOnly);
     }
 }

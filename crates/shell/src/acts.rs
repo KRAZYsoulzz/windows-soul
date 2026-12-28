@@ -274,7 +274,10 @@ impl App {
                 self.dirty |= topic::TIMER;
             }
             Act::TimerStop => {
-                self.st.timer = None;
+                let was_focus = self.st.timer.take().is_some_and(|t| t.focus);
+                if was_focus {
+                    self.restore_focus_assist();
+                }
                 self.cancel(Tick::Second);
                 self.dirty |= topic::TIMER;
             }
@@ -373,11 +376,44 @@ impl App {
                     self.close(false);
                 }
             }
+            Act::NoteAction(id, idx) => {
+                let Some(note) = self.st.notes.iter().find(|n| n.id == id).cloned() else { return };
+                let Some(action) = note.actions.get(idx).cloned() else { return };
+                if action.activation == soul_core::toast::Activation::System {
+                    self.dismiss(id);
+                    return;
+                }
+                let mut inputs = vec![];
+                if let Some(input_id) = action.input_id.clone() {
+                    let reply = self.st.draft(Field::NoteReply(id)).trim().to_string();
+                    if reply.is_empty() {
+                        self.set_field(Some(Field::NoteReply(id)));
+                        return;
+                    }
+                    inputs.push((input_id, reply));
+                }
+                let _ = self.to.notes.send(notify::Cmd::Invoke { id, aumid: note.aumid, app: note.app, arguments: action.arguments, activation: action.activation, inputs });
+                self.drop_note_local(id);
+                if matches!(action.activation, soul_core::toast::Activation::Foreground | soul_core::toast::Activation::Protocol) {
+                    self.close(false);
+                }
+            }
+            Act::NoteReply(id) => self.send_note_reply(id),
             Act::NoteDismiss(id) => self.dismiss(id),
+            Act::NoteDismissApp(key) => {
+                let ids: Vec<u32> = self.st.notes.iter().filter(|n| crate::views::home::note_group_key(n) == key).map(|n| n.id).collect();
+                for id in ids {
+                    self.dismiss(id);
+                }
+            }
             Act::NotesClear => {
                 let _ = self.to.notes.send(notify::Cmd::Clear);
                 self.st.notes.clear();
                 self.st.toast = None;
+                self.st.drafts.retain(|f, _| !matches!(f, Field::NoteReply(_)));
+                if matches!(self.st.field, Some(Field::NoteReply(_))) {
+                    self.set_field(None);
+                }
                 self.dirty |= topic::NOTES;
             }
             Act::CopyCode => {
@@ -1082,6 +1118,9 @@ impl App {
         self.st.tasks.iter().find(|t| t.id == id).map(|t| t.windows.clone()).unwrap_or_default()
     }
     /// A click on an app: start it, bring it forward, put it away, or go to its next window.
+    pub(crate) fn focus_app(&mut self, id: &str) {
+        self.app(id);
+    }
     fn app(&mut self, id: &str) {
         let w = self.windows_of(id);
         let front = w.iter().position(|h| *h == self.st.active);
@@ -1117,22 +1156,53 @@ impl App {
         });
     }
     fn timer(&mut self, secs: i64, focus: bool) {
+        if focus && self.focus_prior.is_none() {
+            self.focus_prior = match self.st.focus_sync {
+                notify::FocusSync::Synced(level) => Some(level),
+                _ => Some(if self.st.cfg.alerts.do_not_disturb { notify::FocusLevel::from(self.st.cfg.alerts.focus_profile) } else { notify::FocusLevel::Off }),
+            };
+        }
         self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus });
+        if focus {
+            self.sync_focus_assist();
+        }
         self.cancel(Tick::Second);
         self.dirty |= topic::TIMER;
         if self.panel() == Some(&What::Start) {
             self.close(true);
         }
     }
-    fn dismiss(&mut self, id: u32) {
+    fn drop_note_local(&mut self, id: u32) {
         if id != 0 {
-            let _ = self.to.notes.send(notify::Cmd::Remove(id));
             self.st.notes.retain(|n| n.id != id);
+            self.st.drafts.remove(&Field::NoteReply(id));
+            if self.st.field == Some(Field::NoteReply(id)) {
+                self.set_field(None);
+            }
         }
         if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {
             self.st.toast = None;
         }
-        self.dirty |= topic::NOTES;
+        self.dirty |= topic::NOTES | topic::VIEW;
+    }
+    fn send_note_reply(&mut self, id: u32) {
+        let Some(note) = self.st.notes.iter().find(|n| n.id == id).cloned() else { return };
+        let reply = self.st.draft(Field::NoteReply(id)).trim().to_string();
+        if reply.is_empty() {
+            self.set_field(Some(Field::NoteReply(id)));
+            return;
+        }
+        let input_id = note.inputs.first().map(|i| i.id.clone()).unwrap_or_default();
+        let action = note.actions.iter().find(|a| a.input_id.as_deref() == Some(input_id.as_str())).or_else(|| note.actions.iter().find(|a| a.input_id.is_some()));
+        let (arguments, activation) = action.map_or((String::new(), soul_core::toast::Activation::Background), |a| (a.arguments.clone(), a.activation));
+        let _ = self.to.notes.send(notify::Cmd::Invoke { id, aumid: note.aumid, app: note.app, arguments, activation, inputs: vec![(input_id, reply)] });
+        self.drop_note_local(id);
+    }
+    fn dismiss(&mut self, id: u32) {
+        if id != 0 {
+            let _ = self.to.notes.send(notify::Cmd::Remove(id));
+        }
+        self.drop_note_local(id);
     }
     fn tray_icon(&mut self, i: usize, at: At, c: tray::Click) {
         // Keyboard users can have their pointer on an entirely different monitor.
@@ -1312,6 +1382,7 @@ impl App {
                     }
                 }
             }
+            Field::NoteReply(id) => self.send_note_reply(id),
             Field::Name | Field::Font | Field::Github | Field::NflTeam | Field::SportsTeams | Field::AutoQuiet | Field::GlowColor => self.set_field(None),
         }
     }
