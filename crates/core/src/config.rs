@@ -341,6 +341,10 @@ pub struct Bar {
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
+    /// Stable identities of tray icons pinned directly onto the floating bar.
+    pub pinned_tray: Vec<String>,
+    /// Stable identities of tray icons hidden from both the bar and Quick Settings.
+    pub hidden_tray: Vec<String>,
     pub icons: BTreeMap<String, String>,
     pub start_pins: Option<Vec<String>>,
 }
@@ -488,6 +492,8 @@ impl Default for Bar {
             hover_open: true,
             pins: None,
             hidden_apps: vec![],
+            pinned_tray: vec![],
+            hidden_tray: vec![],
             icons: BTreeMap::new(),
             start_pins: None,
         }
@@ -706,6 +712,8 @@ mod tests {
         c.feeds.sports_teams = "nfl:DAL, nba:DAL".into();
         c.bar.order.push(Island::Card("audio-mixer"));
         c.bar.order.push(Island::Card("beam"));
+        c.bar.pinned_tray = vec!["guid:50487227000000000000000000000000".into(), "exe:c:\\vpn\\app.exe:1".into()];
+        c.bar.hidden_tray = vec!["exe:c:\\noisy\\helper.exe:2".into()];
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
     #[test]

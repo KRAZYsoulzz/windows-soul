@@ -201,6 +201,8 @@ pub struct App {
     /// How many times in a row the screens could not be set up.
     failed: u32,
     pub tray_click: Option<(usize, Instant)>,
+    /// Currently hovered v4+ tray icon and last physical screen coordinates, for `NIN_POPUPCLOSE`.
+    pub tray_hover: Option<(tray::Icon, i32, i32)>,
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
     pub switch_all: Vec<isize>,
@@ -311,6 +313,7 @@ impl App {
             said: (String::new(), Instant::now()),
             failed: 0,
             tray_click: None,
+            tray_hover: None,
             starting: vec![],
             switch_all: vec![],
             pasting: None,
@@ -470,8 +473,61 @@ impl App {
             }
         }
         self.check_focus();
+        self.sync_tray_rects();
         self.demand();
         crate::uia::publish(self);
+    }
+
+    /// Convert a logical rect on `screen` into physical desktop coordinates.
+    pub fn screen_rect(screen: &Overlay, r: soul_core::Rect) -> tray::ScreenRect {
+        tray::ScreenRect {
+            left: screen.m.x + (r.x * screen.scale).round() as i32,
+            top: screen.m.y + (r.y * screen.scale).round() as i32,
+            right: screen.m.x + (r.right() * screen.scale).round() as i32,
+            bottom: screen.m.y + (r.bottom() * screen.scale).round() as i32,
+        }
+    }
+
+    /// Record the physical screen rectangles of all rendered tray icons (both pinned on the bar
+    /// and open in Quick Settings) plus the fallback Status island rectangle.
+    fn sync_tray_rects(&self) {
+        let active_mon = self.here();
+        let mut rects: Vec<tray::IconRect> = vec![];
+        let mut fallback: Option<tray::ScreenRect> = None;
+        let mut upsert = |icon: &tray::Icon, rect: tray::ScreenRect| {
+            let entry = tray::IconRect { hwnd: icon.hwnd, uid: icon.uid, guid: icon.guid, rect };
+            if let Some(slot) = rects.iter_mut().find(|e| if icon.guid != 0 && e.guid != 0 { e.guid == icon.guid } else { e.hwnd == icon.hwnd && e.uid == icon.uid }) {
+                *slot = entry;
+            } else {
+                rects.push(entry);
+            }
+        };
+        // Process non-active monitors first so the active monitor's coordinates take precedence.
+        let mut order: Vec<usize> = (0..self.screens.len()).collect();
+        order.sort_by_key(|&i| self.screens[i].m.id == active_mon);
+        for i in order {
+            let s = &self.screens[i];
+            if let Some(r) = s.island(Island::Status) {
+                fallback = Some(Self::screen_rect(s, r));
+            }
+            for slot in [Slot::Bar(Island::Status), Slot::Pop] {
+                let Some(surf) = s.surface(slot) else { continue };
+                if slot == Slot::Pop && surf.what != What::Quick(Quick::Main) {
+                    continue;
+                }
+                for p in surf.page.order() {
+                    if let (Some(spot), Some(place)) = (surf.page.spot(p), surf.page.place(p)) {
+                        if let Act::Tray(idx) = spot.act {
+                            if let Some(icon) = self.st.tray.get(idx) {
+                                let logical = place.offset(surf.rect.x, surf.rect.y);
+                                upsert(icon, Self::screen_rect(s, logical));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        tray::set_rects(rects, fallback);
     }
 
     /// Start and stop whatever costs something, depending on what is on show.
@@ -2143,9 +2199,15 @@ impl App {
                 }
                 drop(icons);
                 self.st.tray = v;
+                if let Some((old, _, _)) = &self.tray_hover {
+                    if !self.st.tray.iter().any(|i| i.same_identity(old)) {
+                        let (old, ox, oy) = self.tray_hover.take().unwrap();
+                        tray::hover(&old, false, ox, oy);
+                    }
+                }
                 self.dirty |= topic::TRAY;
             }
-            tray::Event::Balloon { hwnd, title, body } => {
+            tray::Event::Balloon { hwnd, title, body, info_flags: _, timeout: _ } => {
                 let exe = self.st.tray.iter().find(|i| i.hwnd == hwnd).and_then(|i| util::process_path(tray::owner_pid(i))).unwrap_or_default();
                 let id = self.st.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&exe)).map_or(exe, |a| a.id.clone());
                 if !self.st.cfg.alerts.muted.contains(&id) {
