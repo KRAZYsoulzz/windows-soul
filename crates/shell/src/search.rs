@@ -279,7 +279,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Colour picker", g::PICKER, Act::ColorPicker),
         ("Task Manager", g::SPEED, Act::Url("taskmgr.exe".into())),
         ("Weather", g::SUN, Act::Open(What::Weather)),
-        ("Do not disturb", g::BELL, Act::Set(std::rc::Rc::new(|c| c.alerts.do_not_disturb ^= true))),
+        ("Do not disturb", g::BELL, Act::ToggleDnd),
         ("Glass backglow", g::BRUSH, Act::Set(std::rc::Rc::new(|c| c.look.glow ^= true))),
         ("Mute microphone", g::MIC, Act::MicMute),
         ("Hearth", g::HOME, Act::Open(What::Widget(soul_core::config::Island::Hearth))),

@@ -49,6 +49,10 @@ choice!(
     Agents { Off, Needed, All }
 );
 choice!(
+    /// Which Windows Focus Assist level Soul activates when Quiet or Focus mode is on.
+    FocusProfile { PriorityOnly, AlarmsOnly }
+);
+choice!(
     /// Where an AI account is shown.
     Seat { Bar, Panel, Hidden }
 );
@@ -363,6 +367,10 @@ pub struct Bar {
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
+    /// Stable identities of tray icons pinned directly onto the floating bar.
+    pub pinned_tray: Vec<String>,
+    /// Stable identities of tray icons hidden from both the bar and Quick Settings.
+    pub hidden_tray: Vec<String>,
     pub icons: BTreeMap<String, String>,
     pub start_pins: Option<Vec<String>>,
     pub start_folders: Vec<StartFolder>,
@@ -399,12 +407,16 @@ pub struct SearchCfg {
     pub all_apps: bool,
     /// User-defined web search bangs: keyword -> URL template (with `{}` or query appended).
     pub bangs: BTreeMap<String, String>,
+    /// Extra folders or drives to index and search (in addition to default user profile folders).
+    pub roots: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Alerts {
     pub do_not_disturb: bool,
+    /// Windows Focus Assist profile used when Do not disturb or Focus mode is active.
+    pub focus_profile: FocusProfile,
     pub in_pill: bool,
     pub codes: bool,
     /// Remove the underlying Windows notification right after capturing a login code (keeps Action Center spotless).
@@ -512,6 +524,8 @@ impl Default for Bar {
             hover_open: true,
             pins: None,
             hidden_apps: vec![],
+            pinned_tray: vec![],
+            hidden_tray: vec![],
             icons: BTreeMap::new(),
             start_pins: None,
             start_folders: vec![],
@@ -530,13 +544,14 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true, bangs: BTreeMap::new() }
+        Self { engine: Engine::Google, files: true, recent: true, all_apps: true, bangs: BTreeMap::new(), roots: vec![] }
     }
 }
 impl Default for Alerts {
     fn default() -> Self {
         Self {
             do_not_disturb: false,
+            focus_profile: FocusProfile::PriorityOnly,
             in_pill: true,
             codes: true,
             clear_code_toast: true,
@@ -740,6 +755,9 @@ mod tests {
         c.bar.monitor_filter = MonitorFilter::MainAndLocal;
         c.bar.start_pins = Some(vec!["folder:1".into(), "notepad".into()]);
         c.bar.start_folders = vec![StartFolder { id: "1".into(), name: "Work".into(), apps: vec!["code".into(), "term".into()] }];
+        c.bar.pinned_tray = vec!["guid:50487227000000000000000000000000".into(), "exe:c:\\vpn\\app.exe:1".into()];
+        c.bar.hidden_tray = vec!["exe:c:\\noisy\\helper.exe:2".into()];
+        c.search.roots = vec![r"D:\Projects".into(), r"E:\Archive".into()];
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
     #[test]
@@ -804,5 +822,22 @@ widgets = [
         assert_eq!(c.bar.order, vec![Island::Status, Island::Pill, Island::Apps, Island::Hearth, Island::Card("updates"), Island::Card("window-rescue"), Island::Disk, Island::Card("beam"),]);
         let ids: Vec<&str> = c.board.widgets.iter().map(|w| w.id.as_str()).collect();
         assert_eq!(ids, vec!["clock", "updates", "window-rescue", "disks", "beam"]);
+    }
+    #[test]
+    fn focus_profile_defaults_and_round_trips() {
+        assert_eq!(Config::default().alerts.focus_profile, FocusProfile::PriorityOnly);
+        assert_eq!(Config::parse("[alerts]\ndo_not_disturb = true\n").alerts.focus_profile, FocusProfile::PriorityOnly);
+        let c = Config::parse("[alerts]\nfocus_profile = \"alarms-only\"\n");
+        assert_eq!(c.alerts.focus_profile, FocusProfile::AlarmsOnly);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()).alerts.focus_profile, FocusProfile::AlarmsOnly);
+    }
+    #[test]
+    fn search_roots_round_trip_and_default_empty() {
+        assert!(Config::default().search.roots.is_empty());
+        let toml = "[search]\nroots = [\"D:\\\\Work\", \"E:\\\\Media\"]\n";
+        let parsed = Config::parse(toml);
+        assert_eq!(parsed.search.roots, vec![r"D:\Work", r"E:\Media"]);
+        let serialized = toml::to_string_pretty(&parsed).unwrap();
+        assert_eq!(Config::parse(&serialized).search.roots, parsed.search.roots);
     }
 }

@@ -307,9 +307,8 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::MicDevice(id));
                 self.dirty |= topic::SOUND;
             }
-            Act::BluetoothToggle(id, name, on) => {
-                let _ = self.to.net.send(net::Cmd::BluetoothToggle(id, name.clone(), on));
-                self.say("Bluetooth", &format!("{name}: {}", if on { tr("Connecting…") } else { tr("Disconnecting…") }));
+            Act::BluetoothToggle(address, name, on) => {
+                let _ = self.to.net.send(net::Cmd::BluetoothToggle(address, name, on));
                 self.dirty |= topic::NET;
             }
 
@@ -336,7 +335,10 @@ impl App {
                 self.dirty |= topic::TIMER;
             }
             Act::TimerStop => {
-                self.st.timer = None;
+                let was_focus = self.st.timer.take().is_some_and(|t| t.focus);
+                if was_focus {
+                    self.restore_focus_assist();
+                }
                 self.cancel(Tick::Second);
                 self.dirty |= topic::TIMER;
             }
@@ -435,12 +437,55 @@ impl App {
                     self.close(false);
                 }
             }
+            Act::NoteAction(id, idx) => {
+                let Some(note) = self.st.notes.iter().find(|n| n.id == id).cloned() else { return };
+                let Some(action) = note.actions.get(idx).cloned() else { return };
+                if action.activation == soul_core::toast::Activation::System {
+                    self.dismiss(id);
+                    return;
+                }
+                let mut inputs = vec![];
+                if let Some(input_id) = action.input_id.clone() {
+                    let reply = self.st.draft(Field::NoteReply(id)).trim().to_string();
+                    if reply.is_empty() {
+                        self.set_field(Some(Field::NoteReply(id)));
+                        return;
+                    }
+                    inputs.push((input_id, reply));
+                }
+                let _ = self.to.notes.send(notify::Cmd::Invoke { id, aumid: note.aumid, app: note.app, arguments: action.arguments, activation: action.activation, inputs });
+                self.drop_note_local(id);
+                if matches!(action.activation, soul_core::toast::Activation::Foreground | soul_core::toast::Activation::Protocol) {
+                    self.close(false);
+                }
+            }
+            Act::NoteReply(id) => self.send_note_reply(id),
             Act::NoteDismiss(id) => self.dismiss(id),
+            Act::NoteDismissApp(key) => {
+                let ids: Vec<u32> = self.st.notes.iter().filter(|n| crate::views::home::note_group_key(n) == key).map(|n| n.id).collect();
+                for id in ids {
+                    self.dismiss(id);
+                }
+            }
             Act::NotesClear => {
                 let _ = self.to.notes.send(notify::Cmd::Clear);
                 self.st.notes.clear();
                 self.st.toast = None;
+                self.st.drafts.retain(|f, _| !matches!(f, Field::NoteReply(_)));
+                if matches!(self.st.field, Some(Field::NoteReply(_))) {
+                    self.set_field(None);
+                }
                 self.dirty |= topic::NOTES;
+            }
+            Act::ToggleDnd => {
+                let next = !self.st.dnd_active();
+                let was_cfg = self.st.cfg.alerts.do_not_disturb;
+                self.st.focus_override = None;
+                self.set(|c| c.alerts.do_not_disturb = next);
+                if was_cfg == next {
+                    self.sync_focus_assist();
+                    self.dirty |= topic::VIEW | topic::NOTES;
+                }
             }
             Act::CopyCode => {
                 if let Some(c) = self.st.code.clone() {
@@ -511,6 +556,16 @@ impl App {
                     let _ = self.to.net.send(net::Cmd::Connect(ssid, None));
                 }
             }
+            Act::ForgetWifi(profile) => {
+                let matches_ask = self.st.wifi_ask.as_deref() == Some(profile.as_str())
+                    || self.st.net.networks.iter().any(|w| (w.profile == profile || w.ssid == profile) && self.st.wifi_ask.as_deref() == Some(w.ssid.as_str()));
+                if matches_ask {
+                    self.st.wifi_ask = None;
+                    self.set_field(None);
+                }
+                let _ = self.to.net.send(net::Cmd::Forget(profile));
+                self.dirty |= topic::NET;
+            }
             Act::Disconnect => {
                 let _ = self.to.net.send(net::Cmd::Disconnect);
             }
@@ -560,6 +615,21 @@ impl App {
                 self.tray_icon(i, at, if again { tray::Click::Double } else { tray::Click::Left });
             }
             Act::TrayMenu(i) => self.tray_icon(i, at, tray::Click::Right),
+            Act::PinTray(id) => self.set(|c| {
+                c.bar.hidden_tray.retain(|x| x != &id);
+                if !c.bar.pinned_tray.contains(&id) {
+                    c.bar.pinned_tray.push(id.clone());
+                }
+            }),
+            Act::UnpinTray(id) => self.set(|c| {
+                c.bar.pinned_tray.retain(|x| x != &id);
+            }),
+            Act::HideTray(id) => self.set(|c| {
+                c.bar.pinned_tray.retain(|x| x != &id);
+                if !c.bar.hidden_tray.contains(&id) {
+                    c.bar.hidden_tray.push(id.clone());
+                }
+            }),
 
             Act::Wallpaper(p) => util::thread("set wallpaper", move || {
                 wallpaper::set(&p);
@@ -671,6 +741,12 @@ impl App {
                     jobs::displays(&link);
                 });
             }
+            Act::SelectDisplay(idx) => {
+                if !self.st.displays.is_empty() {
+                    self.st.display_idx = idx.min(self.st.displays.len() - 1);
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Act::RescueSnapshot => {
                 let count = self.snapshot_rescue_now();
                 self.say(tr("Window layout saved"), &format!("{count} {}", tr("windows")));
@@ -746,6 +822,18 @@ impl App {
             Act::Peek(path) => {
                 self.shown.menu = None;
                 jobs::peek_path(&self.link, path);
+            }
+            Act::PeekPage(delta) => {
+                if let Some(p) = &self.st.peek {
+                    if let soul_platform::peek::PeekKind::Pdf { page, page_count, .. } = p.kind {
+                        if page_count > 1 {
+                            let target = (page as i64 + delta as i64).clamp(0, (page_count - 1) as i64) as u32;
+                            if target != page {
+                                jobs::peek_pdf_page(&self.link, p.path.clone(), target);
+                            }
+                        }
+                    }
+                }
             }
             Act::PlainPaste => {
                 let direct = self.shown.panel.is_none();
@@ -1122,6 +1210,9 @@ impl App {
         self.st.tasks.iter().find(|t| t.id == id).map(|t| t.windows.clone()).unwrap_or_default()
     }
     /// A click on an app: start it, bring it forward, put it away, or go to its next window.
+    pub(crate) fn focus_app(&mut self, id: &str) {
+        self.app(id);
+    }
     fn app(&mut self, id: &str) {
         let w = self.windows_of(id);
         let front = w.iter().position(|h| *h == self.st.active);
@@ -1157,26 +1248,59 @@ impl App {
         });
     }
     fn timer(&mut self, secs: i64, focus: bool) {
+        if focus && self.focus_prior.is_none() {
+            self.focus_prior = match self.st.focus_sync {
+                notify::FocusSync::Synced(level) => Some(level),
+                _ => Some(if self.st.dnd_active() { notify::FocusLevel::from(self.st.cfg.alerts.focus_profile) } else { notify::FocusLevel::Off }),
+            };
+        }
         self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus });
+        if focus {
+            self.sync_focus_assist();
+        }
         self.cancel(Tick::Second);
         self.dirty |= topic::TIMER;
         if self.panel() == Some(&What::Start) {
             self.close(true);
         }
     }
-    fn dismiss(&mut self, id: u32) {
+    fn drop_note_local(&mut self, id: u32) {
         if id != 0 {
-            let _ = self.to.notes.send(notify::Cmd::Remove(id));
             self.st.notes.retain(|n| n.id != id);
+            self.st.drafts.remove(&Field::NoteReply(id));
+            if self.st.field == Some(Field::NoteReply(id)) {
+                self.set_field(None);
+            }
         }
         if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {
             self.st.toast = None;
         }
-        self.dirty |= topic::NOTES;
+        self.dirty |= topic::NOTES | topic::VIEW;
+    }
+    fn send_note_reply(&mut self, id: u32) {
+        let Some(note) = self.st.notes.iter().find(|n| n.id == id).cloned() else { return };
+        let reply = self.st.draft(Field::NoteReply(id)).trim().to_string();
+        if reply.is_empty() {
+            self.set_field(Some(Field::NoteReply(id)));
+            return;
+        }
+        let input_id = note.inputs.first().map(|i| i.id.clone()).unwrap_or_default();
+        let action = note.actions.iter().find(|a| a.input_id.as_deref() == Some(input_id.as_str())).or_else(|| note.actions.iter().find(|a| a.input_id.is_some()));
+        let (arguments, activation) = action.map_or((String::new(), soul_core::toast::Activation::Background), |a| (a.arguments.clone(), a.activation));
+        let _ = self.to.notes.send(notify::Cmd::Invoke { id, aumid: note.aumid, app: note.app, arguments, activation, inputs: vec![(input_id, reply)] });
+        self.drop_note_local(id);
+    }
+    fn dismiss(&mut self, id: u32) {
+        if id != 0 {
+            let _ = self.to.notes.send(notify::Cmd::Remove(id));
+        }
+        self.drop_note_local(id);
     }
     fn tray_icon(&mut self, i: usize, at: At, c: tray::Click) {
         // Keyboard users can have their pointer on an entirely different monitor.
         if let (Some(t), Some(screen)) = (self.st.tray.get(i), self.screen(at.monitor)) {
+            let rect = Self::screen_rect(screen, at.from);
+            tray::update_icon_rect(t, rect);
             let x = screen.m.x + (at.x * screen.scale).round() as i32;
             let y = screen.m.y + (at.y * screen.scale).round() as i32;
             tray::click(t, c, x, y);
@@ -1352,6 +1476,7 @@ impl App {
                     }
                 }
             }
+            Field::NoteReply(id) => self.send_note_reply(id),
             Field::Name | Field::Font | Field::Github | Field::NflTeam | Field::SportsTeams | Field::AutoQuiet | Field::GlowColor | Field::FolderName => self.set_field(None),
         }
     }
