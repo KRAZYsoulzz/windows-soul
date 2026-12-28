@@ -1029,3 +1029,7 @@ Custom Hearth settings = Własne ustawienia Hearth
 Save custom server URL or household ID = Zapisz własny adres serwera lub ID gospodarstwa
 Connected — syncing live = Połączono — synchronizacja na żywo
 Connecting… = Łączenie…
+Page = Strona
+Empty folder = Pusty folder
+uncompressed = nieskompresowane
+Empty archive = Puste archiwum

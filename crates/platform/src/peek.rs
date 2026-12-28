@@ -139,6 +139,23 @@ unsafe fn active_explorer_tab(fg: HWND) -> Option<HWND> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BrowserMatch {
+    ActiveTab,
+    ForegroundFrame,
+    None,
+}
+
+/// Choose the winning browser index: active Explorer tab wins immediately (even if
+/// its selection is empty), and only if no browser matched the active tab do we
+/// fall back to a browser whose window equals the foreground `CabinetWClass` frame.
+fn pick_tab_or_frame_browser(matches: &[BrowserMatch]) -> Option<usize> {
+    if let Some(idx) = matches.iter().position(|&m| m == BrowserMatch::ActiveTab) {
+        return Some(idx);
+    }
+    matches.iter().position(|&m| m == BrowserMatch::ForegroundFrame)
+}
+
 unsafe fn query_shell_selection(fg: HWND, is_desktop: bool) -> Option<String> {
     unsafe {
         let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER).ok()?;
@@ -149,21 +166,41 @@ unsafe fn query_shell_selection(fg: HWND, is_desktop: bool) -> Option<String> {
             return selected_from_dispatch(&disp);
         }
         // On Windows 11 tabbed File Explorer, resolve the active ShellTabWindowClass child first
-        // so we never read a selection from an inactive tab. On Windows 10 (no tab child), fall
-        // back to matching the foreground CabinetWClass frame.
+        // so we never read a selection from an inactive tab. If no browser matches the active tab
+        // (e.g. a future Explorer build exposing CabinetWClass directly), fall back to `bh == fg`.
+        // On Windows 10 (no tab child), fall back to matching the foreground CabinetWClass frame.
         let active_tab = active_explorer_tab(fg);
         let count = windows.Count().ok()?;
+        if let Some(tab) = active_tab {
+            let mut browsers: Vec<IShellBrowser> = Vec::new();
+            let mut kinds: Vec<BrowserMatch> = Vec::new();
+            for i in 0..count {
+                let idx = windows::Win32::System::Variant::VARIANT::from(i);
+                let Ok(disp) = windows.Item(&idx) else { continue };
+                let Ok(sp) = disp.cast::<windows::Win32::System::Com::IServiceProvider>() else { continue };
+                let Ok(browser) = sp.QueryService::<IShellBrowser>(&SID_STopLevelBrowser) else { continue };
+                let Ok(bh) = browser.GetWindow() else { continue };
+                let kind = if bh == tab || IsChild(tab, bh).as_bool() {
+                    BrowserMatch::ActiveTab
+                } else if bh == fg {
+                    BrowserMatch::ForegroundFrame
+                } else {
+                    BrowserMatch::None
+                };
+                if kind != BrowserMatch::None {
+                    browsers.push(browser);
+                    kinds.push(kind);
+                }
+            }
+            return pick_tab_or_frame_browser(&kinds).and_then(|idx| selected_from_browser(&browsers[idx]));
+        }
         for i in 0..count {
             let idx = windows::Win32::System::Variant::VARIANT::from(i);
             let Ok(disp) = windows.Item(&idx) else { continue };
             let Ok(sp) = disp.cast::<windows::Win32::System::Com::IServiceProvider>() else { continue };
             let Ok(browser) = sp.QueryService::<IShellBrowser>(&SID_STopLevelBrowser) else { continue };
             let Ok(bh) = browser.GetWindow() else { continue };
-            if let Some(tab) = active_tab {
-                if bh == tab || IsChild(tab, bh).as_bool() {
-                    return selected_from_browser(&browser);
-                }
-            } else if bh == fg || GetAncestor(bh, GA_ROOT) == fg {
+            if bh == fg || GetAncestor(bh, GA_ROOT) == fg {
                 if let Some(p) = selected_from_browser(&browser) {
                     return Some(p);
                 }
@@ -833,5 +870,13 @@ mod tests {
         assert_eq!(format_duration_100ns(0), None);
         assert_eq!(format_duration_100ns(125 * 10_000_000), Some("02:05".into()));
         assert_eq!(format_duration_100ns(3661 * 10_000_000), Some("1:01:01".into()));
+    }
+
+    #[test]
+    fn prefers_active_tab_and_falls_back_to_foreground_frame() {
+        use BrowserMatch::*;
+        assert_eq!(pick_tab_or_frame_browser(&[ForegroundFrame, ActiveTab]), Some(1));
+        assert_eq!(pick_tab_or_frame_browser(&[None, ForegroundFrame]), Some(1));
+        assert_eq!(pick_tab_or_frame_browser(&[None, None]), std::option::Option::None);
     }
 }
