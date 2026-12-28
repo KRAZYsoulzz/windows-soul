@@ -86,6 +86,10 @@ pub fn request(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&
 pub fn missing(e: &Error) -> bool {
     e.code() == status(404)
 }
+/// Whether a WinHTTP error carries a specific HTTP status code (e.g. 401, 410).
+pub fn is_status(e: &Error, code: u32) -> bool {
+    e.code() == status(code)
+}
 fn status(code: u32) -> HRESULT {
     HRESULT(0x8019_0000u32 as i32 | code as i32)
 }

@@ -556,10 +556,51 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("Units"), "", picks!(cfg.weather.units, weather.units; "°C" => Units::Celsius, "°F" => Units::Fahrenheit));
             l.toggle("Show wind on the bar", "Handy for disc golf and outdoor plans", cfg.weather.show_wind, |c| c.weather.show_wind ^= true);
             l.section(tr("Calendars"));
+            for acct in &st.cal_accounts {
+                let is_default = st.cal_default_id.as_deref() == Some(acct.id.as_str());
+                let title = format!("{} · {}", acct.provider.display_name(), acct.label);
+                let sub = if !acct.last_error.is_empty() {
+                    format!("{} · {}", tr("Offline / cached"), acct.last_error)
+                } else if is_default {
+                    tr("Default write calendar · Syncs every 3 min").to_string()
+                } else {
+                    tr("Connected · Syncs every 3 min").to_string()
+                };
+                let disc_label = tr("Disconnect");
+                let def_label = if is_default { tr("Default") } else { tr("Set default") };
+                let disc_w = l.ui.p.measure(disc_label, 13.0, 600) + 28.0;
+                let def_w = l.ui.p.measure(def_label, 13.0, 600) + 28.0;
+                let total_w = disc_w + def_w + 8.0;
+                if let Some(q) = l.row(&title, &sub, total_w) {
+                    let disc_r = rect(q.right() - disc_w, q.cy() - 16.0, disc_w, 32.0);
+                    let def_r = rect(disc_r.x - 8.0 - def_w, q.cy() - 16.0, def_w, 32.0);
+                    let def_kind = if is_default { Kind::Primary } else { Kind::Normal };
+                    l.ui.button(def_r, None, def_label, def_kind, Act::CalSetDefault(acct.id.clone()));
+                    l.ui.button(disc_r, None, disc_label, Kind::Normal, Act::CalDisconnect(acct.id.clone()));
+                }
+            }
+            if !st.cal_accounts.is_empty() || !st.cal_status.is_empty() {
+                let status = if !st.cal_status.is_empty() {
+                    st.cal_status.clone()
+                } else if st.cal_pending > 0 {
+                    format!("{} {}", st.cal_pending, tr("queued changes waiting to sync"))
+                } else {
+                    tr("Two-way sync active (tokens encrypted with Windows DPAPI)").to_string()
+                };
+                l.button(tr("Calendar sync"), &status, tr("Sync now"), Act::CalSyncNow);
+            }
+            l.field(tr("Google OAuth Client ID"), tr("Desktop OAuth 2.0 PKCE client ID (or SOUL_GOOGLE_CLIENT_ID)"), Field::CalGoogleClientId, "….apps.googleusercontent.com");
+            l.button("Google Calendar", tr("Two-way OAuth 2.0 PKCE sync with Google Meet links"), tr("Connect"), Act::CalConnectGoogle);
+            l.field(tr("Outlook OAuth Client ID"), tr("Microsoft Entra app client ID (or SOUL_OUTLOOK_CLIENT_ID)"), Field::CalOutlookClientId, "xxxxxxxx-xxxx-…");
+            l.button("Microsoft Outlook", tr("Two-way Microsoft Graph sync with Teams links"), tr("Connect"), Act::CalConnectOutlook);
+            l.field(tr("CalDAV server URL"), tr("HTTPS calendar collection URL (Fastmail, Nextcloud, iCloud)"), Field::CalDavUrl, "https://…");
+            l.field(tr("CalDAV username"), tr("Account email or username"), Field::CalDavUser, "you@example.com");
+            l.field(tr("CalDAV password"), tr("App-specific password (encrypted locally with DPAPI)"), Field::CalDavPass, tr("App password…"));
+            l.button("CalDAV", tr("Two-way WebDAV / iCalendar sync with ETag change detection"), tr("Connect"), Act::CalConnectCalDav);
             for (i, u) in cfg.feeds.calendars.iter().enumerate() {
                 l.button(
                     &short_url(u),
-                    tr("Refreshes every half hour"),
+                    tr("Read-only .ics feed · Refreshes every half hour"),
                     tr("Remove"),
                     Act::Set(Rc::new(move |c| {
                         if i < c.feeds.calendars.len() {

@@ -1,16 +1,17 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
 use soul_core::agents::Agent;
+use soul_core::cal::{CalendarAccount, ProviderKind};
 use soul_core::color::Color;
 use soul_core::date::{self, Date};
 use soul_core::feeds::{self, Town, Weather};
 use soul_core::i18n::tr;
-use soul_core::ics::{self, Event};
+use soul_core::ics::Event;
 use soul_core::removal::Remove;
 use soul_core::stash::{is_shot, Picture, StashKind};
 use soul_core::usage::{self, Plan};
 use soul_platform as os;
 use soul_platform::image::Pixels;
-use soul_platform::util::{data_dir, hwnd, thread, to_local};
+use soul_platform::util::{data_dir, hwnd, thread};
 use soul_platform::Post;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
@@ -51,7 +52,8 @@ pub enum Msg {
     Files(String, Vec<os::files::Hit>),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
-    Events(Vec<Event>),
+    CalendarSynced(Vec<Event>, Vec<CalendarAccount>, Option<String>, usize),
+    CalendarConnected(Result<CalendarAccount, String>),
     Hearth(Option<feeds::Hearth>),
     /// Live Hearth passcode sign-in result (`Ok(household_name)` or `Err(reason)`).
     HearthConnected(Result<String, String>),
@@ -329,31 +331,73 @@ pub fn towns(link: &Link, name: &str) {
     let link = link.clone();
     thread("towns", move || link.send(Msg::Towns(os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));
 }
-/// Calendars from last year to next year; a calendar that cannot be fetched keeps its last copy.
+/// Calendars from connected providers (Google, Outlook, CalDAV) and legacy `.ics` URLs.
+/// Flushes any pending offline write-back operations and falls back to cached events when offline.
 pub fn calendars(link: &Link, urls: Vec<String>) {
     let link = link.clone();
     thread("calendars", move || {
-        let today = Date::of(os::util::local_now());
-        let dir = data_dir().join("calendars");
-        let _ = std::fs::create_dir_all(&dir);
-        let mut all = vec![];
-        for u in &urls {
-            let copy = dir.join(format!("{:016x}.ics", hash(u)));
-            let text = match os::web::get(u) {
-                Ok(t) if t.contains("BEGIN:VCALENDAR") => {
-                    let _ = soul_core::store::write_atomic(&copy, t.as_bytes());
-                    t
-                }
-                _ => std::fs::read_to_string(&copy).unwrap_or_default(),
-            };
-            all.extend(ics::events(&text, today.add(-60), today.add(370), &to_local));
-        }
-        all.sort_by_key(|e| e.start);
-        link.send(Msg::Events(all));
+        let (all, accounts, default_id, pending) = crate::cal_sync::sync_all(&urls);
+        link.send(Msg::CalendarSynced(all, accounts, default_id, pending));
     });
 }
-fn hash(s: &str) -> u64 {
-    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+pub fn load_calendar_accounts() -> (Vec<CalendarAccount>, Option<String>, usize) {
+    crate::cal_sync::load_public_state()
+}
+pub fn calendar_connect_oauth(link: &Link, provider: ProviderKind, client_id: String, legacy_urls: Vec<String>) {
+    let link = link.clone();
+    thread("cal-oauth", move || {
+        let res = crate::cal_sync::connect_oauth(provider, &client_id);
+        let ok = res.is_ok();
+        link.send(Msg::CalendarConnected(res));
+        if ok {
+            let (all, accounts, default_id, pending) = crate::cal_sync::sync_all(&legacy_urls);
+            link.send(Msg::CalendarSynced(all, accounts, default_id, pending));
+        }
+    });
+}
+pub fn calendar_connect_caldav(link: &Link, url: String, username: String, password: String, legacy_urls: Vec<String>) {
+    let link = link.clone();
+    thread("cal-caldav", move || {
+        let res = crate::cal_sync::connect_caldav(&url, &username, &password);
+        let ok = res.is_ok();
+        link.send(Msg::CalendarConnected(res));
+        if ok {
+            let (all, accounts, default_id, pending) = crate::cal_sync::sync_all(&legacy_urls);
+            link.send(Msg::CalendarSynced(all, accounts, default_id, pending));
+        }
+    });
+}
+pub fn calendar_disconnect(link: &Link, account_id: String, legacy_urls: Vec<String>) {
+    let link = link.clone();
+    thread("cal-disconnect", move || {
+        let _ = crate::cal_sync::disconnect_account(&account_id);
+        let (all, accounts, default_id, pending) = crate::cal_sync::sync_all(&legacy_urls);
+        link.send(Msg::CalendarSynced(all, accounts, default_id, pending));
+    });
+}
+pub fn calendar_set_default(link: &Link, account_id: String, legacy_urls: Vec<String>) {
+    let link = link.clone();
+    thread("cal-default", move || {
+        let (accounts, default_id, pending) = crate::cal_sync::set_default_account(&account_id);
+        let (all, _, _, _) = crate::cal_sync::sync_all(&legacy_urls);
+        link.send(Msg::CalendarSynced(all, accounts, default_id, pending));
+    });
+}
+pub fn calendar_create_event(link: &Link, account_id: String, uid: String, title: String, start_local: i64, all_day: bool, legacy_urls: Vec<String>) {
+    let link = link.clone();
+    thread("cal-create", move || {
+        let _ = crate::cal_sync::enqueue_create(account_id, uid, title, start_local, all_day);
+        let (all, accounts, default_id, pending) = crate::cal_sync::sync_all(&legacy_urls);
+        link.send(Msg::CalendarSynced(all, accounts, default_id, pending));
+    });
+}
+pub fn calendar_delete_event(link: &Link, account_id: String, uid: String, legacy_urls: Vec<String>) {
+    let link = link.clone();
+    thread("cal-delete", move || {
+        let _ = crate::cal_sync::enqueue_delete(account_id, uid);
+        let (all, accounts, default_id, pending) = crate::cal_sync::sync_all(&legacy_urls);
+        link.send(Msg::CalendarSynced(all, accounts, default_id, pending));
+    });
 }
 pub fn github(link: &Link, user: &str) {
     if user.is_empty() || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {

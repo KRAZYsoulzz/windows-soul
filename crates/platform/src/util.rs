@@ -63,6 +63,19 @@ pub fn to_local(utc: i64) -> i64 {
 pub fn local_now() -> i64 {
     to_local(now())
 }
+/// Seconds of UTC for a moment in local time, daylight saving included.
+pub fn local_to_utc(local: i64) -> i64 {
+    unsafe {
+        let t = ((local + EPOCH) * 10_000_000) as u64;
+        let ft = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
+        let (mut l, mut u, mut out) = (SYSTEMTIME::default(), SYSTEMTIME::default(), FILETIME::default());
+        if FileTimeToSystemTime(&ft, &mut l).is_err() || TzSpecificLocalTimeToSystemTime(None, &l, &mut u).is_err() || SystemTimeToFileTime(&u, &mut out).is_err() {
+            let off = to_local(local) - local;
+            return local - off;
+        }
+        ((out.dwHighDateTime as u64) << 32 | out.dwLowDateTime as u64) as i64 / 10_000_000 - EPOCH
+    }
+}
 
 pub fn reg_u32(root: HKEY, path: &str, name: &str) -> Option<u32> {
     let (mut v, mut n) = (0u32, 4u32);
@@ -268,6 +281,11 @@ pub fn sha256(b: &[u8]) -> String {
     let mut sum = [0u8; 32];
     let ok = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, b, &mut sum) }.is_ok();
     sum.iter().filter(|_| ok).map(|b| format!("{b:02x}")).collect()
+}
+/// Cryptographically secure random bytes from Windows CNG (`BCryptGenRandom`).
+pub fn random_bytes(buf: &mut [u8]) -> bool {
+    use windows::Win32::Security::Cryptography::*;
+    unsafe { BCryptGenRandom(None, buf, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.is_ok()
 }
 pub fn file_stem(path: &str) -> String {
     std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()

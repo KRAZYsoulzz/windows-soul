@@ -400,9 +400,58 @@ impl App {
             }
             Act::EventDelete(i) => {
                 if i < self.st.own.len() {
-                    self.st.own.remove(i);
+                    let ev = self.st.own.remove(i);
+                    if !ev.source_id.is_empty() && !ev.uid.is_empty() {
+                        jobs::calendar_delete_event(&self.link, ev.source_id, ev.uid, self.st.cfg.feeds.calendars.clone());
+                    }
                 }
                 self.events_changed();
+            }
+            Act::RemoteEventDelete(source_id, uid) => {
+                self.st.events.retain(|e| !(e.source_id == source_id && e.uid == uid));
+                self.st.own.retain(|e| !(e.source_id == source_id && e.uid == uid));
+                jobs::calendar_delete_event(&self.link, source_id, uid, self.st.cfg.feeds.calendars.clone());
+                self.events_changed();
+            }
+            Act::CalConnectGoogle => {
+                let cid = self.st.draft(Field::CalGoogleClientId).trim().to_string();
+                self.st.cal_status = tr("Waiting for Google sign-in in browser…").into();
+                jobs::calendar_connect_oauth(&self.link, soul_core::cal::ProviderKind::Google, cid, self.st.cfg.feeds.calendars.clone());
+                self.dirty |= topic::VIEW;
+            }
+            Act::CalConnectOutlook => {
+                let cid = self.st.draft(Field::CalOutlookClientId).trim().to_string();
+                self.st.cal_status = tr("Waiting for Outlook sign-in in browser…").into();
+                jobs::calendar_connect_oauth(&self.link, soul_core::cal::ProviderKind::Outlook, cid, self.st.cfg.feeds.calendars.clone());
+                self.dirty |= topic::VIEW;
+            }
+            Act::CalConnectCalDav => {
+                let url = self.st.draft(Field::CalDavUrl).trim().to_string();
+                let user = self.st.draft(Field::CalDavUser).trim().to_string();
+                let pass = self.st.draft(Field::CalDavPass).to_string();
+                self.st.drafts.insert(Field::CalDavPass, TextBox::default());
+                self.st.cal_status = tr("Connecting to CalDAV…").into();
+                jobs::calendar_connect_caldav(&self.link, url, user, pass, self.st.cfg.feeds.calendars.clone());
+                self.dirty |= topic::VIEW;
+            }
+            Act::CalDisconnect(id) => {
+                self.st.cal_accounts.retain(|a| a.id != id);
+                self.st.events.retain(|e| e.source_id != id);
+                if self.st.cal_default_id.as_deref() == Some(id.as_str()) {
+                    self.st.cal_default_id = self.st.cal_accounts.first().map(|a| a.id.clone());
+                }
+                jobs::calendar_disconnect(&self.link, id, self.st.cfg.feeds.calendars.clone());
+                self.dirty |= topic::AGENDA | topic::VIEW;
+            }
+            Act::CalSetDefault(id) => {
+                self.st.cal_default_id = Some(id.clone());
+                jobs::calendar_set_default(&self.link, id, self.st.cfg.feeds.calendars.clone());
+                self.dirty |= topic::VIEW;
+            }
+            Act::CalSyncNow => {
+                self.st.cal_status = tr("Syncing calendars…").into();
+                jobs::calendars(&self.link, self.st.cfg.feeds.calendars.clone());
+                self.dirty |= topic::VIEW;
             }
             Act::Field(f) => self.set_field(Some(f)),
             Act::Submit(f) => self.submit(f),
@@ -1159,8 +1208,15 @@ impl App {
                         self.todos_changed();
                     }
                     (_, m) => {
-                        self.st.own.push(OwnEvent { title: e.title, start: day.at(m.unwrap_or(0)) });
+                        let start_local = day.at(m.unwrap_or(0));
+                        let all_day = m.is_none();
+                        let default_src = self.st.cal_default_id.clone().unwrap_or_default();
+                        let uid = if default_src.is_empty() { String::new() } else { crate::cal_sync::generate_uid() };
+                        self.st.own.push(OwnEvent { title: e.title.clone(), start: start_local, uid: uid.clone(), source_id: default_src.clone() });
                         self.events_changed();
+                        if !default_src.is_empty() {
+                            jobs::calendar_create_event(&self.link, default_src, uid, e.title, start_local, all_day, self.st.cfg.feeds.calendars.clone());
+                        }
                         if f == Field::Todo {
                             self.st.day = day;
                         }
@@ -1255,6 +1311,21 @@ impl App {
             }
             Field::HearthUrl | Field::HearthKey | Field::HearthHousehold | Field::HearthAppUrl => {
                 self.set_field(None);
+            }
+            Field::CalGoogleClientId => {
+                self.set_field(None);
+                self.act(Act::CalConnectGoogle, self.keyboard());
+            }
+            Field::CalOutlookClientId => {
+                self.set_field(None);
+                self.act(Act::CalConnectOutlook, self.keyboard());
+            }
+            Field::CalDavUrl | Field::CalDavUser => {
+                self.set_field(None);
+            }
+            Field::CalDavPass => {
+                self.set_field(None);
+                self.act(Act::CalConnectCalDav, self.keyboard());
             }
             Field::Scratchpad => {
                 if !text.is_empty() {

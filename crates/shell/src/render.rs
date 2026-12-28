@@ -865,9 +865,22 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     }
     st.stash.items[1].pinned = true;
     st.todos = [("Send the invoice", false), ("Water the plants", false), ("Book train tickets", true)].iter().map(|t| Todo { text: t.0.into(), done: t.1, day }).collect();
-    let ev = |t: &str, place: &str, d: i64, m: i64, len: i64| Event { title: t.into(), place: place.into(), start: day.add(d).at(m), end: day.add(d).at(m + len), all_day: false };
-    st.events = vec![ev("Design review", "Small room", 0, 990, 45), ev("Dinner with Ola", "", 0, 1140, 90), ev("Dentist", "", 2, 600, 30), ev("Release day", "", 4, 540, 60)];
-    st.own = vec![OwnEvent { title: "Call the bank".into(), start: day.at(17 * 60 + 30) }];
+    let ev = |t: &str, place: &str, d: i64, m: i64, len: i64, url: Option<&str>| Event {
+        title: t.into(),
+        place: place.into(),
+        start: day.add(d).at(m),
+        end: day.add(d).at(m + len),
+        all_day: false,
+        meeting_url: url.map(String::from),
+        ..Default::default()
+    };
+    st.events = vec![
+        ev("Design review", "Small room", 0, 990, 45, Some("https://meet.google.com/abc-defg-hij")),
+        ev("Dinner with Ola", "", 0, 1140, 90, None),
+        ev("Dentist", "", 2, 600, 30, None),
+        ev("Release day", "", 4, 540, 60, None),
+    ];
+    st.own = vec![OwnEvent { title: "Call the bank".into(), start: day.at(17 * 60 + 30), ..Default::default() }];
     st.weather = Some(Weather {
         temp: 17.0,
         feels: 15.4,

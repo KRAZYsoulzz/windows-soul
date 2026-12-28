@@ -145,6 +145,11 @@ pub enum Field {
     HearthAppUrl,
     CustomBang,
     Calendar,
+    CalGoogleClientId,
+    CalOutlookClientId,
+    CalDavUrl,
+    CalDavUser,
+    CalDavPass,
     /// A file or address with limits.
     Limits,
     Name,
@@ -254,6 +259,13 @@ pub enum Act {
     Day(Date),
     Month,
     EventDelete(usize),
+    RemoteEventDelete(String, String),
+    CalConnectGoogle,
+    CalConnectOutlook,
+    CalConnectCalDav,
+    CalDisconnect(String),
+    CalSetDefault(String),
+    CalSyncNow,
     Field(Field),
     Submit(Field),
     Slide(Slide),
@@ -539,6 +551,10 @@ pub struct State {
     pub towns: Vec<Town>,
     pub events: Vec<Event>,
     pub own: Vec<OwnEvent>,
+    pub cal_accounts: Vec<soul_core::cal::CalendarAccount>,
+    pub cal_default_id: Option<String>,
+    pub cal_status: String,
+    pub cal_pending: usize,
     pub todos: Vec<Todo>,
     pub stash: Stash,
     pub screen: ScreenTime,
@@ -680,6 +696,10 @@ impl State {
             towns: vec![],
             events: vec![],
             own: vec![],
+            cal_accounts: vec![],
+            cal_default_id: None,
+            cal_status: String::new(),
+            cal_pending: 0,
             todos: vec![],
             stash: Default::default(),
             screen: Default::default(),
@@ -865,22 +885,75 @@ impl State {
     fn next_event(&self) -> Option<usize> {
         self.events.iter().position(|e| !e.all_day && e.start >= self.now - 300 && e.start <= self.now + 3600)
     }
-    /// Events of one day, own ones included, in order: start, end, title, place, index of an own event.
-    pub fn agenda(&self, day: Date) -> Vec<(i64, i64, String, String, Option<usize>)> {
+    /// Events of one day, own ones included, in chronological order with conference links and source metadata.
+    pub fn agenda(&self, day: Date) -> Vec<AgendaItem> {
         let (a, b) = (day.at(0), day.add(1).at(0));
-        let mut v: Vec<_> = self
+        let mut v: Vec<AgendaItem> = self
             .events
             .iter()
             .filter(|e| e.start < b && e.end.max(e.start + 1) > a)
-            .map(|e| (if e.all_day { a } else { e.start }, if e.all_day { b } else { e.end }, e.title.clone(), e.place.clone(), None))
+            .map(|e| {
+                let deletable = !e.uid.is_empty() && !e.source_id.is_empty() && self.cal_accounts.iter().any(|acc| acc.id == e.source_id);
+                AgendaItem {
+                    start: if e.all_day { a } else { e.start },
+                    end: if e.all_day { b } else { e.end },
+                    title: e.title.clone(),
+                    place: e.place.clone(),
+                    description: e.description.clone(),
+                    uid: e.uid.clone(),
+                    source_id: e.source_id.clone(),
+                    meeting_url: e.meeting_url.clone().filter(|u| soul_core::ics::is_safe_https_url(u)),
+                    own: None,
+                    all_day: e.all_day,
+                    deletable,
+                }
+            })
             .collect();
-        v.extend(self.own.iter().enumerate().filter(|(_, e)| e.start >= a && e.start < b).map(|(i, e)| (e.start, e.start, e.title.clone(), String::new(), Some(i))));
-        v.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
+        for (i, e) in self.own.iter().enumerate() {
+            if e.start < a || e.start >= b {
+                continue;
+            }
+            // Avoid duplicates once a newly created event has been synced back from the remote provider.
+            if !e.uid.is_empty() && v.iter().any(|x| x.uid == e.uid && x.source_id == e.source_id) {
+                continue;
+            }
+            let all_day = soul_core::date::minutes(e.start) == 0;
+            v.push(AgendaItem {
+                start: e.start,
+                end: e.start,
+                title: e.title.clone(),
+                place: String::new(),
+                description: String::new(),
+                uid: e.uid.clone(),
+                source_id: e.source_id.clone(),
+                meeting_url: None,
+                own: Some(i),
+                all_day,
+                deletable: true,
+            });
+        }
+        v.sort_by(|x, y| x.start.cmp(&y.start).then(x.title.cmp(&y.title)));
         v
     }
     pub fn unread(&self) -> usize {
         self.notes.len()
     }
+}
+
+/// One row in the Home panel agenda or Today's agenda widget.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgendaItem {
+    pub start: i64,
+    pub end: i64,
+    pub title: String,
+    pub place: String,
+    pub description: String,
+    pub uid: String,
+    pub source_id: String,
+    pub meeting_url: Option<String>,
+    pub own: Option<usize>,
+    pub all_day: bool,
+    pub deletable: bool,
 }
 
 #[cfg(test)]
@@ -890,12 +963,35 @@ mod tests {
     fn a_holiday_lasts_all_day() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
         let d = Date::new(2026, 12, 24);
-        st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true }];
+        st.events = vec![Event { title: "Holiday".into(), start: d.at(0), end: d.add(2).at(0), all_day: true, ..Default::default() }];
         for day in [d, d.add(1)] {
             let v = st.agenda(day);
-            assert_eq!((v.len(), v[0].0, v[0].1), (1, day.at(0), day.add(1).at(0)));
+            assert_eq!((v.len(), v[0].start, v[0].end), (1, day.at(0), day.add(1).at(0)));
         }
         assert!(st.agenda(d.add(2)).is_empty());
+    }
+
+    #[test]
+    fn agenda_retains_metadata_and_verified_meeting_url() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        let d = Date::new(2026, 12, 24);
+        st.events = vec![Event {
+            title: "Standup".into(),
+            place: "Zoom".into(),
+            start: d.at(9 * 60),
+            end: d.at(9 * 60 + 30),
+            all_day: false,
+            uid: "ev-1".into(),
+            source_id: "google-1".into(),
+            description: "Daily sync".into(),
+            meeting_url: Some("https://zoom.us/j/123456".into()),
+        }];
+        let v = st.agenda(d);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].uid, "ev-1");
+        assert_eq!(v[0].source_id, "google-1");
+        assert_eq!(v[0].description, "Daily sync");
+        assert_eq!(v[0].meeting_url.as_deref(), Some("https://zoom.us/j/123456"));
     }
 
     #[test]

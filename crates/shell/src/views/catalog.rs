@@ -357,14 +357,17 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             if evs.is_empty() {
                 ui.text(tr("Nothing planned today"), a, 12.5, 400, c.dim);
             } else {
-                for (start, end, title, _, own) in evs.iter().take(if large { 7 } else { 3 }) {
+                for item in evs.iter().take(if large { 7 } else { 3 }) {
                     let mut row = a.cut_top(26.0);
                     ui.p.fill(rect(row.x, row.y + 5.0, 3.0, row.h - 10.0), 1.5, c.accent);
                     row.cut_left(10.0);
-                    let all_day = end - start >= 86400 || minutes(*start) == 0 && (own.is_some() || end > start && minutes(*end) == 0);
-                    let time = if all_day { tr("All day").to_string() } else { st.clock(minutes(*start)) };
-                    ui.right(&time, row.cut_right(70.0), 11.5, 600, c.accent);
-                    ui.text(title, row, 12.0, 600, c.text);
+                    if let Some(url) = item.meeting_url.as_ref().filter(|u| soul_core::ics::is_safe_https_url(u)) {
+                        ui.button(row.cut_right(48.0).center(44.0, 22.0), None, tr("Join"), Kind::Primary, Act::Url(url.clone()));
+                    }
+                    let all_day = item.all_day || item.end - item.start >= 86400 || minutes(item.start) == 0 && (item.own.is_some() || item.end > item.start && minutes(item.end) == 0);
+                    let time = if all_day { tr("All day").to_string() } else { st.clock(minutes(item.start)) };
+                    ui.right(&time, row.cut_right(66.0), 11.5, 600, c.accent);
+                    ui.text(&item.title, row, 12.0, 600, c.text);
                 }
             }
         }

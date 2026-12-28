@@ -257,6 +257,10 @@ impl App {
         st.totp_accounts = os::vault::load(&file("vault.bin"));
         let hsync = jobs::load_hearth_sync();
         st.hearth_sync_ready = hsync.is_connected();
+        let (cal_accts, cal_def, cal_pend) = jobs::load_calendar_accounts();
+        st.cal_accounts = cal_accts;
+        st.cal_default_id = cal_def;
+        st.cal_pending = cal_pend;
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
@@ -656,9 +660,11 @@ impl App {
             }
             Tick::Calendars => {
                 let urls = self.st.cfg.feeds.calendars.clone();
-                if !urls.is_empty() {
+                let has_accounts = !self.st.cal_accounts.is_empty();
+                if !urls.is_empty() || has_accounts {
                     jobs::calendars(&self.link, urls);
-                    self.after(Tick::Calendars, 30 * 60_000);
+                    let interval = if has_accounts { 3 * 60_000 } else { 30 * 60_000 };
+                    self.after(Tick::Calendars, interval);
                 }
             }
             Tick::Hearth => {
@@ -1085,10 +1091,33 @@ impl App {
                 st.towns = v;
                 self.dirty |= topic::VIEW;
             }
-            Msg::Events(v) => {
+            Msg::CalendarSynced(v, accounts, default_id, pending) => {
+                let before = st.own.len();
+                st.own.retain(|o| o.uid.is_empty() || !v.iter().any(|e| e.uid == o.uid && e.source_id == o.source_id));
+                let pruned = st.own.len() != before;
                 st.events = v;
-                self.dirty |= topic::AGENDA;
+                st.cal_accounts = accounts;
+                st.cal_default_id = default_id;
+                st.cal_pending = pending;
+                if pruned {
+                    self.unsaved.own = true;
+                    self.after(Tick::Save, 800);
+                }
+                self.dirty |= topic::AGENDA | topic::VIEW;
             }
+            Msg::CalendarConnected(res) => match res {
+                Ok(acct) => {
+                    self.st.cal_status.clear();
+                    self.say(&acct.label, tr("Connected — syncing live"));
+                    self.after(Tick::Calendars, 3 * 60_000);
+                    self.dirty |= topic::AGENDA | topic::VIEW;
+                }
+                Err(err) => {
+                    self.st.cal_status = err.clone();
+                    self.say(tr("Calendars"), &err);
+                    self.dirty |= topic::VIEW;
+                }
+            },
             Msg::Hearth(h) => {
                 if let Some(ref nh) = h {
                     if let Some(m) = nh.messages.first() {

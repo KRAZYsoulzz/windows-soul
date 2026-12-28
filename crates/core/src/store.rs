@@ -84,10 +84,13 @@ pub struct Todo {
     pub day: Date,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct OwnEvent {
     pub title: String,
     pub start: i64,
+    pub uid: String,
+    pub source_id: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
