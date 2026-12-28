@@ -86,6 +86,10 @@ pub enum Tick {
     Awake,
     /// Periodic latency probe (only while Network panel or Board is open).
     Ping,
+    /// Periodic localhost dev-port scan (only when `dev-ports` is pinned or on the board).
+    DevPorts,
+    /// Periodic WinGet app update scan (only when `updates` is pinned or on the board).
+    AppUpdates,
     /// Multi-Monitor Window Rescue check after monitors settle post-wake/change.
     Rescue,
 }
@@ -96,6 +100,10 @@ const GIVE_BACK: u32 = 3;
 const CODE: Duration = Duration::from_secs(45);
 /// How often to look for a new version, in milliseconds.
 const LOOK: u64 = 6 * 60 * 60_000;
+/// How often to scan localhost dev ports while `dev-ports` is active, in milliseconds.
+const DEV_PORTS_POLL: u64 = 10_000;
+/// How often to check WinGet app updates while `updates` is active, in milliseconds.
+const UPDATES_POLL: u64 = 60 * 60_000;
 
 /// What must be written to disk.
 #[derive(Default)]
@@ -350,7 +358,7 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Hearth, Tick::Game, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Hearth, Tick::Game, Tick::Github, Tick::Limits, Tick::Agents, Tick::DevPorts, Tick::AppUpdates, Tick::Look] {
             a.at(t, now);
         }
         a.arrived();
@@ -562,8 +570,10 @@ impl App {
         let home = self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Home | What::Board));
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
+        let totp_bar = bar && self.st.cfg.bar.order.contains(&Island::Card("totp")) && !self.st.totp_accounts.is_empty();
         let totp_live = matches!(self.panel(), Some(What::Totp | What::Card("totp" | "pomodoro" | "clock")))
             || (matches!(self.panel(), Some(What::Board)) && !self.st.totp_accounts.is_empty())
+            || totp_bar
             || self.st.totp_copied_id.is_some();
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
@@ -622,7 +632,8 @@ impl App {
                     self.st.totp_copied_id = None;
                     extra |= topic::VIEW | topic::CLOCK;
                 }
-                let need_clock = matches!(self.panel(), Some(What::Totp | What::Board | What::Card("totp" | "pomodoro" | "clock")));
+                let need_clock = matches!(self.panel(), Some(What::Totp | What::Board | What::Card("totp" | "pomodoro" | "clock")))
+                    || (self.st.cfg.bar.order.contains(&Island::Card("totp")) && !self.st.totp_accounts.is_empty());
                 self.dirty |= extra | topic::TIMER | if need_clock { topic::CLOCK } else { 0 } | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
             }
             Tick::Stats => {
@@ -721,8 +732,7 @@ impl App {
                 }
             }
             Tick::Hearth => {
-                let active = self.st.cfg.bar.order.contains(&Island::Hearth) || self.panel() == Some(&What::Widget(Island::Hearth)) || self.st.cfg.board.widgets.iter().any(|w| w.id == "hearth");
-                if active {
+                if self.widget_active("hearth") {
                     let pref = if self.st.cfg.general.name.is_empty() { self.st.user.clone() } else { self.st.cfg.general.name.clone() };
                     jobs::hearth(&self.link, pref);
                     self.after(Tick::Hearth, 45_000);
@@ -730,7 +740,7 @@ impl App {
             }
             Tick::Game => {
                 let spec = self.st.cfg.feeds.sports_teams.trim().to_string();
-                let active = !spec.is_empty() && (self.st.cfg.bar.order.contains(&Island::Sports) || self.panel() == Some(&What::Widget(Island::Sports)));
+                let active = !spec.is_empty() && self.widget_active("sports");
                 if active {
                     jobs::sports_games(&self.link, spec);
                     let ms = if self.st.games.iter().any(|g| g.live) {
@@ -757,12 +767,29 @@ impl App {
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
             }
             Tick::Agents if self.watches_agents() => {
-                jobs::agents(&self.link, self.st.cfg.alerts.antigravity || self.st.cfg.bar.order.contains(&Island::Card("ai-agents")));
+                jobs::agents(&self.link, self.st.cfg.alerts.antigravity || self.widget_active("ai-agents"));
                 self.after(Tick::Agents, 3000);
             }
             Tick::Agents => {
                 (self.agents_at, self.st.agents) = (None, None);
                 self.dirty |= topic::APPS | topic::PILL | topic::VIEW;
+            }
+            Tick::DevPorts => {
+                if self.widget_active("dev-ports") {
+                    jobs::dev_ports(&self.link);
+                    self.after(Tick::DevPorts, DEV_PORTS_POLL);
+                }
+            }
+            Tick::AppUpdates => {
+                if self.widget_active("updates") {
+                    if !self.st.updates_busy {
+                        self.st.updates_busy = true;
+                        self.st.updates_status = tr("Scanning…").into();
+                        self.dirty |= topic::VIEW;
+                        jobs::check_app_updates(&self.link);
+                    }
+                    self.after(Tick::AppUpdates, UPDATES_POLL);
+                }
             }
             Tick::Update => {
                 if self.st.cfg.general.updates && !self.st.update.busy() {
@@ -1982,6 +2009,12 @@ impl App {
                 if self.st.cfg.board.widgets.iter().any(|w| w.id == "hearth") {
                     self.after(Tick::Hearth, 0);
                 }
+                if self.st.cfg.board.widgets.iter().any(|w| w.id == "sports") && !self.waiting(Tick::Game) {
+                    self.after(Tick::Game, 0);
+                }
+                if self.st.cfg.board.widgets.iter().any(|w| w.id == "tweaks") {
+                    jobs::refresh_tweaks(&self.link, self.st.cfg.tweaks.guarded.clone());
+                }
                 if self.st.board_gallery {
                     self.set_field(Some(Field::BoardSearch));
                 }
@@ -2296,12 +2329,18 @@ impl App {
             }
         }
     }
-    /// Whether background agent polling should run (Antigravity watching, alerts, or pinned AI Agents pill/widget).
+    /// Whether a catalog widget is pinned to the bar, placed on the board, or open in the active panel.
+    fn widget_active(&self, id: &'static str) -> bool {
+        let island = soul_core::widgets::find(id).map_or(Island::Card(id), |w| w.bar_island());
+        let target = crate::views::catalog::open_target(id);
+        let on_bar = self.st.cfg.bar.order.contains(&island);
+        let on_board = self.st.cfg.board.widgets.iter().any(|w| w.id == id);
+        let in_panel = self.panel().is_some_and(|p| *p == target || *p == What::Card(id));
+        on_bar || on_board || in_panel
+    }
+    /// Whether background agent polling should run (Antigravity watching, alerts, or active AI Agents widget).
     fn watches_agents(&self) -> bool {
-        self.st.cfg.alerts.agents != Agents::Off
-            || self.st.cfg.alerts.antigravity
-            || self.st.cfg.bar.order.contains(&Island::Card("ai-agents"))
-            || self.st.cfg.board.widgets.iter().any(|w| w.id == "ai-agents")
+        self.st.cfg.alerts.agents != Agents::Off || self.st.cfg.alerts.antigravity || self.widget_active("ai-agents")
     }
     /// Agents have moved on. What matters most is told, unless the user is already looking at it.
     fn agents(&mut self, now: Option<Vec<Agent>>) {
@@ -2545,15 +2584,37 @@ impl App {
         if was.alerts.agents != now.alerts.agents || was.alerts.antigravity != now.alerts.antigravity {
             self.after(Tick::Agents, 0);
         }
-        if was.bar.order != now.bar.order {
-            if now.bar.order.contains(&Island::Hearth) {
+        if was.bar.order != now.bar.order || was.board.widgets != now.board.widgets {
+            if self.widget_active("hearth") && !self.waiting(Tick::Hearth) {
                 self.after(Tick::Hearth, 0);
             }
-            if now.bar.order.contains(&Island::Sports) {
+            if self.widget_active("sports") && !self.waiting(Tick::Game) {
                 self.after(Tick::Game, 0);
             }
-            if now.bar.order.contains(&Island::Card("ai-agents")) {
+            if self.watches_agents() {
+                if !self.waiting(Tick::Agents) {
+                    self.after(Tick::Agents, 0);
+                }
+            } else {
                 self.after(Tick::Agents, 0);
+            }
+            if self.widget_active("dev-ports") {
+                if !self.waiting(Tick::DevPorts) {
+                    self.after(Tick::DevPorts, 0);
+                }
+            } else {
+                self.cancel(Tick::DevPorts);
+            }
+            if self.widget_active("updates") {
+                if !self.waiting(Tick::AppUpdates) {
+                    self.after(Tick::AppUpdates, 0);
+                }
+            } else {
+                self.cancel(Tick::AppUpdates);
+            }
+            let had_tweaks = was.bar.order.contains(&Island::Card("tweaks")) || was.board.widgets.iter().any(|w| w.id == "tweaks");
+            if !had_tweaks && self.widget_active("tweaks") {
+                jobs::refresh_tweaks(&self.link, self.st.cfg.tweaks.guarded.clone());
             }
         }
         if was.ai != now.ai {

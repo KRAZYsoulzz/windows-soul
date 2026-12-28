@@ -304,6 +304,7 @@ pub enum Act {
     SetRefreshRate(String, u32),
     SetHdr(u32, i32, u32, bool),
     SetMonitorInput(isize, u8),
+    SelectDisplay(usize),
     ToggleNightLight,
     RescueSnapshot,
     RescueRestore,
@@ -515,6 +516,7 @@ pub struct State {
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
     pub displays: Vec<os::display::DisplayInfo>,
+    pub display_idx: usize,
     pub night_light: Option<bool>,
     /// Keep-awake ("Caffeine") state: None = off, Some(None) = indefinite, Some(Some(until)) = timed.
     pub keep_awake: Option<Option<Instant>>,
@@ -668,6 +670,7 @@ impl State {
             mode: None,
             plans: vec![],
             displays: vec![],
+            display_idx: 0,
             night_light: None,
             keep_awake: None,
             recycle_bin: Default::default(),

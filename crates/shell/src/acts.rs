@@ -680,6 +680,12 @@ impl App {
                     jobs::displays(&link);
                 });
             }
+            Act::SelectDisplay(idx) => {
+                if !self.st.displays.is_empty() {
+                    self.st.display_idx = idx.min(self.st.displays.len() - 1);
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Act::RescueSnapshot => {
                 let count = self.snapshot_rescue_now();
                 self.say(tr("Window layout saved"), &format!("{count} {}", tr("windows")));
