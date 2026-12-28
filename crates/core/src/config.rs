@@ -376,6 +376,8 @@ pub struct SearchCfg {
     pub all_apps: bool,
     /// User-defined web search bangs: keyword -> URL template (with `{}` or query appended).
     pub bangs: BTreeMap<String, String>,
+    /// Extra folders or drives to index and search (in addition to default user profile folders).
+    pub roots: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -505,7 +507,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true, bangs: BTreeMap::new() }
+        Self { engine: Engine::Google, files: true, recent: true, all_apps: true, bangs: BTreeMap::new(), roots: vec![] }
     }
 }
 impl Default for Alerts {
@@ -703,6 +705,7 @@ mod tests {
         c.quick.profile = Profile::Gaming;
         c.alerts.auto_quiet = vec!["zoom".into(), "obs64".into()];
         c.search.bangs.insert("mdn".into(), "https://developer.mozilla.org/search?q={}".into());
+        c.search.roots = vec![r"D:\Projects".into(), r"E:\Archive".into()];
         c.feeds.sports_teams = "nfl:DAL, nba:DAL".into();
         c.bar.order.push(Island::Card("audio-mixer"));
         c.bar.order.push(Island::Card("beam"));
@@ -757,5 +760,15 @@ widgets = [
         assert_eq!(c.bar.order, vec![Island::Status, Island::Pill, Island::Apps, Island::Hearth, Island::Card("updates"), Island::Card("window-rescue"), Island::Disk, Island::Card("beam"),]);
         let ids: Vec<&str> = c.board.widgets.iter().map(|w| w.id.as_str()).collect();
         assert_eq!(ids, vec!["clock", "updates", "window-rescue", "disks", "beam"]);
+    }
+
+    #[test]
+    fn search_roots_round_trip_and_default_empty() {
+        assert!(Config::default().search.roots.is_empty());
+        let toml = "[search]\nroots = [\"D:\\\\Work\", \"E:\\\\Media\"]\n";
+        let parsed = Config::parse(toml);
+        assert_eq!(parsed.search.roots, vec![r"D:\Work", r"E:\Media"]);
+        let serialized = toml::to_string_pretty(&parsed).unwrap();
+        assert_eq!(Config::parse(&serialized).search.roots, parsed.search.roots);
     }
 }

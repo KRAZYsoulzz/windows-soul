@@ -337,7 +337,7 @@ impl App {
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         util::watch_file(file("config.toml"), a.link.post(|()| Msg::ConfigReloaded));
-        os::files::warm_index();
+        os::files::warm_index(a.st.cfg.search.roots.clone());
         jobs::refresh_tweaks(&a.link, a.st.cfg.tweaks.guarded.clone());
         jobs::refresh_startup(&a.link);
         a.refresh_apps();
@@ -1940,9 +1940,6 @@ impl App {
                 let c = &self.st.cfg;
                 let hs = jobs::load_hearth_sync();
                 let aq = c.alerts.auto_quiet.join(", ");
-                let h_url = if hs.url.is_empty() { jobs::DEFAULT_HEARTH_URL.to_string() } else { hs.url.clone() };
-                let h_key = if hs.key.is_empty() { jobs::DEFAULT_HEARTH_KEY.to_string() } else { hs.key.clone() };
-                let h_app = if hs.app_url.is_empty() { jobs::DEFAULT_HEARTH_APP_URL.to_string() } else { hs.app_url.clone() };
                 let empty = String::new();
                 for (f, t) in [
                     (Field::Name, &c.general.name),
@@ -1953,10 +1950,10 @@ impl App {
                     (Field::SportsTeams, &c.feeds.sports_teams),
                     (Field::AutoQuiet, &aq),
                     (Field::HearthPasscode, &empty),
-                    (Field::HearthUrl, &h_url),
-                    (Field::HearthKey, &h_key),
+                    (Field::HearthUrl, &hs.url),
+                    (Field::HearthKey, &hs.key),
                     (Field::HearthHousehold, &hs.household_id),
-                    (Field::HearthAppUrl, &h_app),
+                    (Field::HearthAppUrl, &hs.app_url),
                 ] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
@@ -2419,6 +2416,9 @@ impl App {
         if was.feeds.calendars != now.feeds.calendars {
             self.st.events.clear();
             self.later(Tick::Calendars, 0);
+        }
+        if was.search.roots != now.search.roots {
+            os::files::set_roots(now.search.roots.clone());
         }
         if was.alerts.agents != now.alerts.agents || was.alerts.antigravity != now.alerts.antigravity {
             self.after(Tick::Agents, 0);

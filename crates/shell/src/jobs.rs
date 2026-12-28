@@ -391,11 +391,6 @@ fn t3_files() -> Option<Vec<PathBuf>> {
     v.sort();
     Some(v)
 }
-/// Default public Hearth Supabase endpoint + publishable key (same public client config as the Hearth app).
-pub const DEFAULT_HEARTH_URL: &str = "https://esptevwgjgfvwdxwesgs.supabase.co";
-pub const DEFAULT_HEARTH_KEY: &str = "sb_publishable_j7d7CLZxW9KOezSpcoIbKg_kczS6szT";
-pub const DEFAULT_HEARTH_APP_URL: &str = "https://hilltophearth.netlify.app";
-
 /// Read saved Hearth Supabase sync configuration (stored locally in `hearth-sync.json`, refresh token DPAPI-encrypted).
 #[derive(Clone, Debug, Default)]
 pub struct HearthSync {
@@ -413,28 +408,26 @@ pub struct HearthSync {
 
 impl HearthSync {
     pub fn effective_url(&self) -> &str {
-        if self.url.trim().is_empty() {
-            DEFAULT_HEARTH_URL
-        } else {
-            self.url.trim().trim_end_matches('/')
-        }
+        self.url.trim().trim_end_matches('/')
     }
     pub fn effective_key(&self) -> &str {
-        if self.key.trim().is_empty() {
-            DEFAULT_HEARTH_KEY
-        } else {
-            self.key.trim()
-        }
+        self.key.trim()
     }
     pub fn effective_app_url(&self) -> &str {
-        if self.app_url.trim().is_empty() {
-            DEFAULT_HEARTH_APP_URL
-        } else {
-            self.app_url.trim()
+        self.app_url.trim()
+    }
+    pub fn validate_endpoint(&self) -> Result<(String, String), String> {
+        let url = self.effective_url();
+        let key = self.effective_key();
+        if url.is_empty() || key.is_empty() {
+            return Err("Configure Hearth Supabase URL and API key in Settings first".into());
         }
+        Ok((url.to_string(), key.to_string()))
     }
     pub fn is_connected(&self) -> bool {
-        (!self.refresh_token.is_empty() && !self.household_id.is_empty()) || !self.display_token.is_empty() || (!self.url.is_empty() && !self.key.is_empty() && !self.household_id.is_empty())
+        !self.effective_url().is_empty()
+            && !self.effective_key().is_empty()
+            && ((!self.refresh_token.is_empty() && !self.household_id.is_empty()) || !self.display_token.is_empty() || !self.household_id.is_empty())
     }
 }
 
@@ -514,9 +507,13 @@ pub fn hearth_connect_passcode(link: &Link, url: String, key: String, app_url: S
             link.send(Msg::HearthConnected(Err("Passcode must be at least 8 characters".into())));
             return;
         }
-        let base_url = if url.trim().is_empty() { DEFAULT_HEARTH_URL.to_string() } else { url.trim().trim_end_matches('/').to_string() };
-        let api_key = if key.trim().is_empty() { DEFAULT_HEARTH_KEY.to_string() } else { key.trim().to_string() };
-        let web_url = if app_url.trim().is_empty() { DEFAULT_HEARTH_APP_URL.to_string() } else { app_url.trim().to_string() };
+        let base_url = url.trim().trim_end_matches('/').to_string();
+        let api_key = key.trim().to_string();
+        let web_url = app_url.trim().to_string();
+        if base_url.is_empty() || api_key.is_empty() {
+            link.send(Msg::HearthConnected(Err("Configure Hearth Supabase URL and API key in Settings first".into())));
+            return;
+        }
 
         // 1. Anonymous Supabase sign-in.
         let hdrs = [("apikey", api_key.as_str()), ("Content-Type", "application/json")];
@@ -581,9 +578,10 @@ pub fn hearth_connect_passcode(link: &Link, url: String, key: String, app_url: S
 
 /// Obtain a live `Authorization: Bearer ...` token, auto-refreshing and persisting rotated Supabase refresh tokens.
 fn hearth_bearer(sync: &mut HearthSync) -> Result<String, String> {
+    let (url, api_key) = sync.validate_endpoint()?;
     if sync.refresh_token.is_empty() {
         // Fallback: legacy service-role JWT or direct key.
-        return Ok(sync.effective_key().to_string());
+        return Ok(api_key);
     }
     let mut guard = hearth_auth_lock().lock().map_err(|_| "Auth lock poisoned".to_string())?;
     let now = std::time::Instant::now();
@@ -595,8 +593,6 @@ fn hearth_bearer(sync: &mut HearthSync) -> Result<String, String> {
     if !latest.refresh_token.is_empty() {
         sync.refresh_token = latest.refresh_token;
     }
-    let url = sync.effective_url().to_string();
-    let api_key = sync.effective_key().to_string();
     let hdrs = [("apikey", api_key.as_str()), ("Content-Type", "application/json")];
     let body = serde_json::json!({ "refresh_token": sync.refresh_token }).to_string();
     let resp = os::web::request("POST", &format!("{url}/auth/v1/token?grant_type=refresh_token"), &hdrs, Some(body.as_bytes()))
@@ -643,8 +639,7 @@ pub fn hearth(link: &Link, preferred_name: String) {
 }
 
 fn fetch_hearth_live(sync: &mut HearthSync, preferred_name: &str) -> Result<feeds::Hearth, String> {
-    let url = sync.effective_url().to_string();
-    let api_key = sync.effective_key().to_string();
+    let (url, api_key) = sync.validate_endpoint()?;
     let app_url = sync.effective_app_url().to_string();
     if !sync.display_token.is_empty() {
         return fetch_hearth_display(&url, &api_key, &sync.display_token, &app_url);
@@ -714,9 +709,6 @@ fn fetch_hearth_live(sync: &mut HearthSync, preferred_name: &str) -> Result<feed
         .into_iter()
         .filter_map(|e| {
             let title = e.get("title")?.as_str()?.to_string();
-            if title.to_ascii_uppercase().contains("UBC") {
-                return None;
-            }
             if e.get("exception_dates").and_then(|x| x.as_array()).is_some_and(|a| a.iter().any(|d| d.as_str() == Some(today_iso.as_str()))) {
                 return None;
             }
@@ -787,9 +779,6 @@ fn fetch_hearth_display(url: &str, api_key: &str, token: &str, app_url: &str) ->
         .flatten()
         .filter_map(|e| {
             let title = e.get("title")?.as_str()?.to_string();
-            if title.to_ascii_uppercase().contains("UBC") {
-                return None;
-            }
             let on_date = e.get("event_date").and_then(|x| x.as_str()) == Some(today_iso);
             let on_dow = e.get("days_of_week").and_then(|x| x.as_array()).is_some_and(|a| a.iter().any(|d| d.as_i64() == Some(js_dow)));
             if !on_date && !on_dow {
@@ -826,8 +815,10 @@ pub fn hearth_patch_chore(link: &Link, idx: usize, id: String, done: bool) {
             link.send(Msg::HearthChoreRollback(idx, !done));
             return;
         }
-        let url = sync.effective_url().to_string();
-        let api_key = sync.effective_key().to_string();
+        let Ok((url, api_key)) = sync.validate_endpoint() else {
+            link.send(Msg::HearthChoreRollback(idx, !done));
+            return;
+        };
         if !sync.display_token.is_empty() {
             if !done {
                 link.send(Msg::HearthChoreRollback(idx, !done));
@@ -861,9 +852,8 @@ pub fn hearth_add_grocery(link: &Link, item: String, preferred_name: String) {
         if !sync.is_connected() || sync.household_id.is_empty() {
             return;
         }
+        let Ok((url, api_key)) = sync.validate_endpoint() else { return };
         let Ok(bearer) = hearth_bearer(&mut sync) else { return };
-        let url = sync.effective_url().to_string();
-        let api_key = sync.effective_key().to_string();
         let auth = format!("Bearer {bearer}");
         let hdrs = [("apikey", api_key.as_str()), ("Authorization", auth.as_str()), ("Content-Type", "application/json")];
         let payload = serde_json::json!({ "p_household": sync.household_id, "p_name": item }).to_string();
@@ -880,8 +870,7 @@ pub fn hearth_send_msg(link: &Link, author: String, body: String, preferred_name
         if !sync.is_connected() {
             return;
         }
-        let url = sync.effective_url().to_string();
-        let api_key = sync.effective_key().to_string();
+        let Ok((url, api_key)) = sync.validate_endpoint() else { return };
         if !sync.display_token.is_empty() {
             let auth = format!("Bearer {api_key}");
             let hdrs = [("apikey", api_key.as_str()), ("Authorization", auth.as_str()), ("Content-Type", "application/json")];

@@ -32,6 +32,7 @@ struct Entry {
 #[derive(Default)]
 struct FastIndex {
     entries: Vec<Entry>,
+    roots: Vec<String>,
     built_at: Option<Instant>,
     building: bool,
 }
@@ -43,12 +44,32 @@ fn store() -> &'static RwLock<FastIndex> {
 }
 
 /// Kick off background indexing early on startup (low priority, zero UI lag).
-pub fn warm_index() {
+pub fn warm_index(roots: Vec<String>) {
+    if let Ok(mut g) = store().write() {
+        g.roots = roots;
+    }
     maybe_refresh(true);
 }
 
+/// Update configured search roots and rebuild the background index when they change.
+pub fn set_roots(roots: Vec<String>) {
+    let changed = {
+        let Ok(mut g) = store().write() else { return };
+        if g.roots == roots {
+            false
+        } else {
+            g.roots = roots;
+            g.built_at = None;
+            true
+        }
+    };
+    if changed {
+        maybe_refresh(true);
+    }
+}
+
 fn maybe_refresh(force: bool) {
-    let should = {
+    let roots = {
         let Ok(mut g) = store().write() else { return };
         if g.building {
             return;
@@ -56,16 +77,13 @@ fn maybe_refresh(force: bool) {
         let stale = g.built_at.is_none_or(|t| t.elapsed() >= REFRESH_AFTER);
         if force && g.built_at.is_none() || stale {
             g.building = true;
-            true
+            g.roots.clone()
         } else {
-            false
+            return;
         }
     };
-    if !should {
-        return;
-    }
     crate::util::thread("file-index", move || {
-        let entries = build_entries();
+        let entries = build_entries(&roots);
         if let Ok(mut g) = store().write() {
             g.entries = entries;
             g.built_at = Some(Instant::now());
@@ -74,21 +92,39 @@ fn maybe_refresh(force: bool) {
     });
 }
 
-fn candidate_roots() -> Vec<PathBuf> {
-    let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) else { return vec![] };
+fn push_unique_dir(roots: &mut Vec<PathBuf>, p: PathBuf) {
+    if !p.is_dir() {
+        return;
+    }
+    let key = p.to_string_lossy().to_ascii_lowercase();
+    if !roots.iter().any(|existing| existing.to_string_lossy().to_ascii_lowercase() == key) {
+        roots.push(p);
+    }
+}
+
+fn candidate_roots_from(home: Option<PathBuf>, extra_roots: &[String]) -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    for sub in ["Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music", "OneDrive", "Projects", "source", "dev", "repos", "scratch", r".gemini\antigravity\scratch"] {
-        let p = home.join(sub);
-        if p.is_dir() {
-            roots.push(p);
+    if let Some(home) = home {
+        for sub in ["Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music", "OneDrive", "Projects", "source", "dev", "repos", "scratch"] {
+            push_unique_dir(&mut roots, home.join(sub));
+        }
+    }
+    for raw in extra_roots {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            push_unique_dir(&mut roots, PathBuf::from(trimmed));
         }
     }
     roots
 }
 
-fn build_entries() -> Vec<Entry> {
+fn candidate_roots(extra_roots: &[String]) -> Vec<PathBuf> {
+    candidate_roots_from(std::env::var_os("USERPROFILE").map(PathBuf::from), extra_roots)
+}
+
+fn build_entries(extra_roots: &[String]) -> Vec<Entry> {
     let mut out = Vec::with_capacity(4096);
-    let mut stack: Vec<(PathBuf, u8)> = candidate_roots().into_iter().map(|p| (p, 0)).collect();
+    let mut stack: Vec<(PathBuf, u8)> = candidate_roots(extra_roots).into_iter().map(|p| (p, 0)).collect();
     while let Some((dir, depth)) = stack.pop() {
         if out.len() >= MAX_INDEXED || depth > 7 {
             continue;
@@ -149,19 +185,39 @@ pub fn search(query: &str, max: u32) -> Result<Vec<Hit>> {
     }
     maybe_refresh(false);
 
-    if let Ok(g) = store().read() {
+    let extra_roots = if let Ok(g) = store().read() {
         if g.built_at.is_some() {
             let hits = query_index(&g.entries, &words, max as usize);
             if !hits.is_empty() {
                 return Ok(hits);
             }
         }
-    }
-    search_windows_indexer(&words, max)
+        g.roots.clone()
+    } else {
+        vec![]
+    };
+    search_windows_indexer(&words, &extra_roots, max)
 }
 
-fn search_windows_indexer(words: &[String], max: u32) -> Result<Vec<Hit>> {
-    let Some(home) = std::env::var_os("USERPROFILE") else { return Ok(vec![]) };
+fn indexer_roots(home: Option<PathBuf>, extra_roots: &[String]) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(h) = home {
+        push_unique_dir(&mut roots, h);
+    }
+    for raw in extra_roots {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            push_unique_dir(&mut roots, PathBuf::from(trimmed));
+        }
+    }
+    roots
+}
+
+fn search_windows_indexer(words: &[String], extra_roots: &[String], max: u32) -> Result<Vec<Hit>> {
+    let roots = indexer_roots(std::env::var_os("USERPROFILE").map(PathBuf::from), extra_roots);
+    if roots.is_empty() {
+        return Ok(vec![]);
+    }
     let filter = words.iter().map(|w| format!("System.FileName:~=\"{w}\"")).collect::<Vec<_>>().join(" AND ");
     let o = QueryOptions::new()?;
     o.SetFolderDepth(FolderDepth::Deep)?;
@@ -170,13 +226,27 @@ fn search_windows_indexer(words: &[String], max: u32) -> Result<Vec<Hit>> {
     let sort = o.SortOrder()?;
     sort.Clear()?;
     sort.Append(&SortEntry { PropertyName: h!("System.DateModified").clone(), AscendingOrder: false })?;
-    let dir = StorageFolder::GetFolderFromPathAsync(&HSTRING::from(home.as_os_str()))?.join()?;
-    let items = dir.CreateItemQueryWithOptions(&o)?.GetItemsAsync(0, max)?.join()?;
-    Ok(items
-        .into_iter()
-        .filter_map(|i| Some(Hit { name: i.Name().ok()?.to_string(), path: i.Path().ok()?.to_string(), folder: i.IsOfType(StorageItemTypes::Folder).unwrap_or(false) }))
-        .filter(|h| !h.path.is_empty() && !h.path.contains("\\AppData\\"))
-        .collect())
+
+    let mut hits = Vec::new();
+    for root in roots {
+        let remaining = (max as usize).saturating_sub(hits.len());
+        if remaining == 0 {
+            break;
+        }
+        let Ok(op) = StorageFolder::GetFolderFromPathAsync(&HSTRING::from(root.as_os_str())) else { continue };
+        let Ok(dir) = op.join() else { continue };
+        let Ok(query) = dir.CreateItemQueryWithOptions(&o) else { continue };
+        let Ok(items_op) = query.GetItemsAsync(0, remaining as u32) else { continue };
+        let Ok(items) = items_op.join() else { continue };
+        for i in items {
+            let (Some(name), Some(path)) = (i.Name().ok().map(|s| s.to_string()), i.Path().ok().map(|s| s.to_string())) else { continue };
+            if path.is_empty() || path.contains("\\AppData\\") || hits.iter().any(|h: &Hit| h.path.eq_ignore_ascii_case(&path)) {
+                continue;
+            }
+            hits.push(Hit { name, path, folder: i.IsOfType(StorageItemTypes::Folder).unwrap_or(false) });
+        }
+    }
+    Ok(hits)
 }
 
 /// Helper for unit testing indexing against a specific root.
@@ -212,5 +282,27 @@ mod tests {
         assert_eq!(hits.len(), 3);
         assert!(hits[0].name.starts_with("notes"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn candidate_roots_excludes_personal_scratch_and_skips_invalid_custom_roots() {
+        let base = std::env::temp_dir().join(format!("soul-roots-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let docs = home.join("Documents");
+        let personal = home.join(".gemini").join("antigravity").join("scratch");
+        let custom = base.join("drive_d");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::create_dir_all(&personal).unwrap();
+        std::fs::create_dir_all(&custom).unwrap();
+
+        let extra = vec![custom.to_string_lossy().into_owned(), custom.to_string_lossy().into_owned(), base.join("nonexistent-drive").to_string_lossy().into_owned(), "   ".into()];
+        let roots = candidate_roots_from(Some(home), &extra);
+        assert!(roots.contains(&docs));
+        assert!(roots.contains(&custom));
+        assert!(!roots.contains(&personal));
+        assert_eq!(roots.iter().filter(|p| *p == &custom).count(), 1);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
