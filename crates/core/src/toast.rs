@@ -47,6 +47,137 @@ pub struct Face {
     pub round: bool,
 }
 
+/// How clicking a toast action activates the sender app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Activation {
+    #[default]
+    Foreground,
+    Background,
+    Protocol,
+    System,
+}
+
+/// An interactive button declared inside `<actions>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Action {
+    pub content: String,
+    pub arguments: String,
+    pub activation: Activation,
+    pub input_id: Option<String>,
+}
+
+/// An inline text reply field declared inside `<actions>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Input {
+    pub id: String,
+    pub placeholder: String,
+    pub title: String,
+}
+
+/// Structured `<actions>` metadata parsed from a toast XML payload.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Actions {
+    pub inputs: Vec<Input>,
+    pub buttons: Vec<Action>,
+}
+
+/// Parse `<input>` and `<action>` elements inside `<actions>` after `</visual>`.
+pub fn actions(xml: &str) -> Actions {
+    let mut out = Actions::default();
+    let after_visual = match xml.find("</visual") {
+        Some(i) => &xml[i + 8..],
+        None => xml,
+    };
+    let Some(body) = actions_body(after_visual) else { return out };
+
+    let mut rest = body;
+    while let Some(i) = rest.find('<') {
+        rest = &rest[i + 1..];
+        let Some(end) = end_of_tag(rest) else { break };
+        let tag = &rest[..end];
+        rest = &rest[end + 1..];
+
+        if let Some(attrs) = tag_attrs(tag, "input") {
+            let kind = attr(attrs, "type");
+            if kind.as_deref().is_some_and(|k| !k.eq_ignore_ascii_case("text")) {
+                continue;
+            }
+            let Some(id) = attr(attrs, "id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else { continue };
+            let placeholder = attr(attrs, "placeHolderContent").or_else(|| attr(attrs, "placeholderContent")).unwrap_or_default().trim().to_string();
+            let title = attr(attrs, "title").unwrap_or_default().trim().to_string();
+            out.inputs.push(Input { id, placeholder, title });
+        } else if let Some(attrs) = tag_attrs(tag, "action") {
+            if attr(attrs, "placement").is_some_and(|p| p.eq_ignore_ascii_case("contextMenu")) {
+                continue;
+            }
+            let content = attr(attrs, "content").unwrap_or_default().trim().to_string();
+            let arguments = attr(attrs, "arguments").unwrap_or_default();
+            let activation = match attr(attrs, "activationType").as_deref() {
+                Some(s) if s.eq_ignore_ascii_case("background") => Activation::Background,
+                Some(s) if s.eq_ignore_ascii_case("protocol") => Activation::Protocol,
+                Some(s) if s.eq_ignore_ascii_case("system") => Activation::System,
+                _ => Activation::Foreground,
+            };
+            let input_id = attr(attrs, "hint-inputId").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            if content.is_empty() && input_id.is_none() {
+                continue;
+            }
+            out.buttons.push(Action { content, arguments, activation, input_id });
+        }
+    }
+    out
+}
+
+/// Find the inner slice of `<actions ...>...</actions>`.
+fn actions_body(s: &str) -> Option<&str> {
+    let mut rest = s;
+    while let Some(i) = rest.find("<actions") {
+        rest = &rest[i + 8..];
+        let end = end_of_tag(rest)?;
+        let (tag, after) = (&rest[..end], &rest[end + 1..]);
+        rest = after;
+        if !tag.is_empty() && !tag.starts_with(char::is_whitespace) && tag != "/" {
+            continue;
+        }
+        if tag.trim_end().ends_with('/') {
+            return None;
+        }
+        let close = after.find("</actions").unwrap_or(after.len());
+        return Some(&after[..close]);
+    }
+    None
+}
+
+/// If `tag` starts with `name` followed by whitespace or `/`, return the attribute slice.
+fn tag_attrs<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let rest = tag.strip_prefix(name)?;
+    if rest.is_empty() || rest.starts_with(char::is_whitespace) || rest.starts_with('/') {
+        Some(rest.trim_end_matches('/'))
+    } else {
+        None
+    }
+}
+
+/// Validate a protocol toast URI before passing it to `ShellExecuteW`.
+/// Requires an RFC 3986 scheme of at least 2 characters (blocking drive paths like `C:\...`),
+/// rejects `file:` and control characters, and requires a non-empty scheme-specific part.
+pub fn valid_protocol_uri(raw: &str) -> Option<&str> {
+    let s = raw.trim();
+    if s.is_empty() || s.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return None;
+    }
+    let colon = s.find(':')?;
+    let (scheme, rest) = (&s[..colon], &s[colon + 1..]);
+    if scheme.len() < 2 || rest.is_empty() || scheme.eq_ignore_ascii_case("file") {
+        return None;
+    }
+    let mut bytes = scheme.bytes();
+    if !bytes.next()?.is_ascii_alphabetic() || !bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) {
+        return None;
+    }
+    Some(s)
+}
+
 /// The picture that stands in for the app's icon, if it is a file on this PC.
 pub fn face(xml: &str) -> Option<Face> {
     let mut rest = xml;
@@ -160,6 +291,64 @@ mod tests {
             "<image placement=\"appLogoOverride\" src=\"ą",
         ] {
             assert_eq!(face(x), None, "{x}");
+        }
+    }
+    #[test]
+    fn parses_actions_and_inputs_without_leaking_into_lines() {
+        let xml = r#"<toast launch="conv=42"><visual><binding template="ToastGeneric">
+            <text>Alex</text><text>Are we on for lunch?</text>
+            </binding></visual>
+            <actions>
+                <input id="replyBox" type="text" placeHolderContent="Type a reply &amp; send" title="Reply"/>
+                <input id="pick" type="selection"/>
+                <action content="Send" arguments="action=reply&amp;id=42" activationType="background" hint-inputId="replyBox"/>
+                <action content="Open chat" arguments="msteams://chat/42" activationType="protocol"/>
+                <action content="Mark as read" arguments="action=read&amp;id=42"/>
+                <action content="Dismiss" arguments="dismiss" activationType="system"/>
+                <action content="Mute" arguments="mute" placement="contextMenu"/>
+            </actions></toast>"#;
+        assert_eq!(lines(xml), ["Alex", "Are we on for lunch?"]);
+        let parsed = actions(xml);
+        assert_eq!(parsed.inputs, vec![Input { id: "replyBox".into(), placeholder: "Type a reply & send".into(), title: "Reply".into() }]);
+        assert_eq!(
+            parsed.buttons,
+            vec![
+                Action { content: "Send".into(), arguments: "action=reply&id=42".into(), activation: Activation::Background, input_id: Some("replyBox".into()) },
+                Action { content: "Open chat".into(), arguments: "msteams://chat/42".into(), activation: Activation::Protocol, input_id: None },
+                Action { content: "Mark as read".into(), arguments: "action=read&id=42".into(), activation: Activation::Foreground, input_id: None },
+                Action { content: "Dismiss".into(), arguments: "dismiss".into(), activation: Activation::System, input_id: None },
+            ]
+        );
+    }
+    #[test]
+    fn actions_handles_malformed_xml_and_icon_only_reply_button() {
+        let icon_only = r#"<toast><visual><binding><text>Hi</text></binding></visual><actions><input id="tb"/><action content="" arguments="send" hint-inputId="tb" activationType="Background"/></actions></toast>"#;
+        let parsed = actions(icon_only);
+        assert_eq!(parsed.inputs.len(), 1);
+        assert_eq!(parsed.buttons.len(), 1);
+        assert_eq!(parsed.buttons[0].input_id.as_deref(), Some("tb"));
+        assert_eq!(parsed.buttons[0].activation, Activation::Background);
+
+        for bad in [
+            "",
+            "<toast><visual/></toast>",
+            "<actions/>",
+            "<actions><action",
+            "<actions><input id=\"\" type=\"text\"/><action content=\"\"/></actions>",
+            "<actionss><action content=\"No\" arguments=\"x\"/></actionss>",
+            "<visual><action content=\"Inside visual\" arguments=\"x\"/></visual>",
+            "<actions><action content=\"Unclosed\" arguments=\"ą",
+        ] {
+            assert_eq!(actions(bad), Actions::default(), "{bad}");
+        }
+    }
+    #[test]
+    fn validates_protocol_uris() {
+        assert_eq!(valid_protocol_uri("https://example.com/a?b=1"), Some("https://example.com/a?b=1"));
+        assert_eq!(valid_protocol_uri("  ms-settings:notifications  "), Some("ms-settings:notifications"));
+        assert_eq!(valid_protocol_uri("msteams://chat/123"), Some("msteams://chat/123"));
+        for bad in ["", "   ", "no-scheme", "C:\\Windows\\notepad.exe", "file:///C:/a.txt", "https:", "1bad://host", "http://a\nb", "://missing"] {
+            assert_eq!(valid_protocol_uri(bad), None, "{bad}");
         }
     }
 }

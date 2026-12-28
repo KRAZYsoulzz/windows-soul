@@ -119,8 +119,12 @@ pub fn draw(ui: &mut Ui) {
                 Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
             }
         } else {
-            let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
-            ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
+            let body_h = match on {
+                Tab::Notes => notes_body_height(st),
+                Tab::Todo => rows as f32 * row_height(on),
+                Tab::Stash => rows as f32 * row_height(on) + 34.0,
+            };
+            ui.out.body = Some((list, body_h));
         }
     }
     if h.calendar {
@@ -230,6 +234,70 @@ fn row_height(t: Tab) -> f32 {
         Tab::Notes => 62.0,
     }
 }
+pub fn note_group_key(n: &soul_platform::notify::Note) -> String {
+    if !n.aumid.is_empty() {
+        n.aumid.clone()
+    } else if !n.app.is_empty() {
+        n.app.clone()
+    } else {
+        tr("Notifications").into()
+    }
+}
+
+struct NoteGroup<'a> {
+    key: String,
+    label: String,
+    notes: Vec<&'a soul_platform::notify::Note>,
+}
+
+fn note_groups(st: &State) -> Vec<NoteGroup<'_>> {
+    let mut groups: Vec<NoteGroup<'_>> = vec![];
+    for n in &st.notes {
+        let key = note_group_key(n);
+        if let Some(g) = groups.iter_mut().find(|g| g.key == key) {
+            g.notes.push(n);
+        } else {
+            let label = if !n.app.is_empty() {
+                n.app.clone()
+            } else if !n.aumid.is_empty() {
+                st.app_name(&st.sender(n))
+            } else {
+                tr("Notifications").into()
+            };
+            groups.push(NoteGroup { key, label, notes: vec![n] });
+        }
+    }
+    groups
+}
+
+fn note_buttons(n: &soul_platform::notify::Note) -> Vec<(usize, &soul_core::toast::Action)> {
+    n.actions.iter().enumerate().filter(|(_, a)| a.input_id.is_none() && !a.content.is_empty()).take(3).collect()
+}
+
+fn note_card_height(n: &soul_platform::notify::Note) -> f32 {
+    let mut h = 58.0;
+    if !n.inputs.is_empty() {
+        h += 36.0;
+    }
+    if !note_buttons(n).is_empty() {
+        h += 32.0;
+    }
+    h
+}
+
+fn notes_body_height(st: &State) -> f32 {
+    let groups = note_groups(st);
+    let mut h = 0.0;
+    for g in &groups {
+        h += 26.0;
+        for n in &g.notes {
+            h += note_card_height(n) + 4.0;
+        }
+        h += 6.0;
+    }
+    h + 34.0
+}
+
 pub fn ago(st: &State, utc: i64) -> String {
     let s = (super::bar::utc(st) - utc).max(0);
     match s {
@@ -295,18 +363,65 @@ pub fn body(ui: &mut Ui) {
             }
         }
         Tab::Notes => {
-            for n in &st.notes {
-                let mut r = a.cut_top(h);
-                let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
-                ui.spot(hit, &format!("{}: {}. {}", n.app, n.title, n.body), 12.0, Act::NoteOpen(n.id));
-                r.cut_left(8.0);
-                ui.sender(n, r.cut_left(34.0).center(32.0, 32.0));
-                r.cut_left(10.0);
-                ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
-                ui.right(&ago(st, n.at), rect(r.right() - 60.0, r.y + 8.0, 56.0, 16.0), 11.5, 400, c.faint);
-                ui.text(&n.title, rect(r.x, r.y + 6.0, r.w - 64.0, 20.0), 13.0, 600, c.text);
-                let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
-                ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), soul_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
+            for g in note_groups(st) {
+                let mut head = a.cut_top(26.0);
+                head.cut_left(6.0);
+                if let Some(first) = g.notes.first() {
+                    let icon = if first.aumid.is_empty() { IconRef::Glyph(g::BELL) } else { IconRef::App(st.sender(first)) };
+                    ui.picture(&icon, head.cut_left(18.0).center(16.0, 16.0));
+                    head.cut_left(6.0);
+                }
+                if g.notes.len() > 1 {
+                    ui.icon_button(head.cut_right(26.0).center(22.0, 22.0), g::CLOSE, tr("Dismiss group"), Act::NoteDismissApp(g.key.clone()));
+                    let badge = format!("{}", g.notes.len());
+                    ui.right(&badge, head.cut_right(28.0), 11.0, 600, c.faint);
+                }
+                ui.text(&g.label, head, 12.0, 600, c.dim);
+
+                for n in g.notes {
+                    let card_h = note_card_height(n);
+                    let card = a.cut_top(card_h);
+                    ui.p.fill(rect(card.x, card.y + 1.0, card.w, card_h - 2.0), 12.0, c.card);
+                    let mut inner = card;
+
+                    let mut top = inner.cut_top(58.0);
+                    ui.spot(rect(top.x, top.y + 1.0, top.w, top.h - 2.0), &format!("{}: {}. {}", n.app, n.title, n.body), 12.0, Act::NoteOpen(n.id));
+                    top.cut_left(8.0);
+                    ui.sender(n, top.cut_left(34.0).center(30.0, 30.0));
+                    top.cut_left(10.0);
+                    ui.icon_button(top.cut_right(30.0).center(26.0, 26.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
+                    ui.right(&ago(st, n.at), rect(top.right() - 58.0, top.y + 7.0, 54.0, 16.0), 11.5, 400, c.faint);
+                    ui.text(&n.title, rect(top.x, top.y + 5.0, top.w - 62.0, 20.0), 13.0, 600, c.text);
+                    let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
+                    ui.p.text(&body, rect(top.x, top.y + 24.0, top.w, 30.0), soul_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
+
+                    if let Some(input) = n.inputs.first() {
+                        let mut row = inner.cut_top(36.0).inset(10.0, 3.0);
+                        let send_label = n.actions.iter().find(|act| act.input_id.as_deref() == Some(input.id.as_str()) && !act.content.is_empty()).map_or(tr("Send"), |act| act.content.as_str());
+                        let send_w = (ui.p.measure(send_label, 12.0, 600) + 20.0).clamp(54.0, 86.0);
+                        ui.button(row.cut_right(send_w), None, send_label, Kind::Primary, Act::NoteReply(n.id));
+                        row.cut_right(6.0);
+                        let placeholder = if !input.placeholder.is_empty() {
+                            input.placeholder.as_str()
+                        } else if !input.title.is_empty() {
+                            input.title.as_str()
+                        } else {
+                            tr("Reply…")
+                        };
+                        ui.field(row, Field::NoteReply(n.id), placeholder, None, 12.0);
+                    }
+
+                    let btns = note_buttons(n);
+                    if !btns.is_empty() {
+                        let row = inner.cut_top(32.0).inset(10.0, 3.0);
+                        let cells = row.columns(btns.len(), 6.0);
+                        for ((idx, act), cell) in btns.into_iter().zip(cells) {
+                            ui.button(cell, None, &act.content, Kind::Normal, Act::NoteAction(n.id, idx));
+                        }
+                    }
+                    a.cut_top(4.0);
+                }
+                a.cut_top(6.0);
             }
             ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
         }

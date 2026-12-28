@@ -373,8 +373,22 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("Try math, unit conversions (72f to c, 320ft to m), #hex colours, timer 10, snap left, kill app, clip query, hearth item, or yt/gh/wiki/maps."));
         }
         Page::Alerts => {
+            use soul_core::config::FocusProfile;
+            use soul_platform::notify::{FocusLevel, FocusSync};
             l.section(tr("Notifications"));
-            l.toggle(tr("Do not disturb"), tr("New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
+            let dnd_sub = match st.focus_sync {
+                FocusSync::Synced(FocusLevel::Off) => tr("Synced with Windows Focus Assist (Off)"),
+                FocusSync::Synced(FocusLevel::PriorityOnly) => tr("Synced with Windows Focus Assist (Priority only)"),
+                FocusSync::Synced(FocusLevel::AlarmsOnly) => tr("Synced with Windows Focus Assist (Alarms only)"),
+                FocusSync::Unavailable => tr("Local only — Windows Focus Assist unavailable on this build"),
+                FocusSync::Unknown => tr("Syncing with Windows Focus Assist…"),
+            };
+            l.toggle(tr("Do not disturb"), dnd_sub, cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
+            l.pick(
+                tr("Focus Assist profile"),
+                tr("Windows Focus Assist level used during Quiet or Focus mode"),
+                picks!(cfg.alerts.focus_profile, alerts.focus_profile; tr("Priority only") => FocusProfile::PriorityOnly, tr("Alarms only") => FocusProfile::AlarmsOnly),
+            );
             l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
@@ -399,7 +413,7 @@ fn rows(l: &mut List, p: Page) {
             if st.notes_denied {
                 l.button(tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"), tr("Open settings"), Act::Url("ms-settings:privacy-notifications".into()));
             }
-            l.button(tr("Windows shows its own banners too"), tr("You can switch them off there"), tr("Open settings"), Act::Url("ms-settings:notifications".into()));
+            l.button(tr("Windows notification settings"), tr("Manage per-app banners and Focus Assist rules"), tr("Open settings"), Act::Url("ms-settings:notifications".into()));
         }
         Page::Keys => {
             l.section(tr("Taken over from Windows"));
