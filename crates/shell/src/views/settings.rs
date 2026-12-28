@@ -335,12 +335,7 @@ fn rows(l: &mut List, p: Page) {
             }
             if !cfg.bar.hidden_tray.is_empty() {
                 l.section(tr("Hidden tray icons"));
-                l.button(
-                    tr("Show hidden tray icons"),
-                    &format!("{} {}", cfg.bar.hidden_tray.len(), tr("Hidden")),
-                    tr("Show all"),
-                    Act::Set(Rc::new(|c| c.bar.hidden_tray.clear())),
-                );
+                l.button(tr("Show hidden tray icons"), &format!("{} {}", cfg.bar.hidden_tray.len(), tr("Hidden")), tr("Show all"), Act::Set(Rc::new(|c| c.bar.hidden_tray.clear())));
                 for id in &cfg.bar.hidden_tray {
                     let k = id.clone();
                     let label = super::quick::tray_label(st, id);
