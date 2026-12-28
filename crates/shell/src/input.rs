@@ -247,16 +247,42 @@ impl App {
                 self.screens[n].magnify(at.map(|a| a.0), self.motion);
             }
         }
-        let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());
-        win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
+        let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, r)| (s.clone(), r));
+        win::text_cursor(spot.as_ref().is_some_and(|(s, _)| s.role == Role::Field));
+        // Dispatch NIN_POPUPOPEN / NIN_POPUPCLOSE for v4+ tray icons.
+        match spot.as_ref().and_then(|(s, r)| match s.act {
+            Act::Tray(idx) => self.st.tray.get(idx).map(|icon| (icon.clone(), *r)),
+            _ => None,
+        }) {
+            Some((icon, r)) => {
+                let screen = &self.screens[n];
+                let (lx, ly) = at.unwrap_or_else(|| r.center_point());
+                let px = screen.m.x + (lx * screen.scale).round() as i32;
+                let py = screen.m.y + (ly * screen.scale).round() as i32;
+                soul_platform::tray::update_icon_rect(&icon, Self::screen_rect(screen, r));
+                if !self.tray_hover.as_ref().is_some_and(|(old, _, _)| old.same_identity(&icon)) {
+                    if let Some((old, ox, oy)) = self.tray_hover.take() {
+                        soul_platform::tray::hover(&old, false, ox, oy);
+                    }
+                    if soul_platform::tray::hover(&icon, true, px, py) {
+                        self.tray_hover = Some((icon, px, py));
+                    }
+                }
+            }
+            None => {
+                if let Some((old, ox, oy)) = self.tray_hover.take() {
+                    soul_platform::tray::hover(&old, false, ox, oy);
+                }
+            }
+        }
         // Pointing chooses in the switcher.
-        if let (Some(What::Switcher), Some(Act::Window(w))) = (self.panel(), spot.as_ref().map(|s| &s.act)) {
+        if let (Some(What::Switcher), Some(Act::Window(w))) = (self.panel(), spot.as_ref().map(|(s, _)| &s.act)) {
             if let Some(i) = self.st.switch.iter().position(|x| x == w).filter(|i| *i != self.st.selected) {
                 self.st.selected = i;
                 self.dirty |= topic::VIEW;
             }
         }
-        self.previews(hit, spot.map(|s| (s.act, s.tip)));
+        self.previews(hit, spot.map(|(s, _)| (s.act, s.tip)));
     }
 
     /// What panel opens when resting on this bar spot.
@@ -461,9 +487,9 @@ impl App {
                         }
                         let act = match (&spot.alt, slot) {
                             (Act::None, _) if self.is_island(n, slot) => Act::Open(What::Menu(Menu::Bar)),
-                            (Act::TrayMenu(i), _) if win::held(VK_SHIFT) => match self.st.tray.get(*i).map(soul_platform::tray::owner_pid) {
-                                Some(p) if !soul_platform::wins::is_shell(p) => Act::Open(What::Menu(Menu::Tray(p))),
-                                _ => spot.alt,
+                            (Act::TrayMenu(i), _) if win::held(VK_SHIFT) => match self.st.tray.get(*i) {
+                                Some(icon) => Act::Open(What::Menu(Menu::Tray(icon.stable_id(), soul_platform::tray::owner_pid(icon)))),
+                                None => spot.alt,
                             },
                             _ => spot.alt,
                         };
@@ -841,6 +867,10 @@ impl App {
             }
             VK_RETURN | VK_SPACE if self.focus.is_some() => return self.press_focus(false),
             VK_SPACE if self.panel() == Some(&What::Peek) => return self.close(true),
+            VK_LEFT | VK_RIGHT if self.panel() == Some(&What::Peek) && self.focus.is_none() && matches!(self.st.peek.as_ref().map(|p| &p.kind), Some(soul_platform::peek::PeekKind::Pdf { .. })) => {
+                self.act(Act::PeekPage(if k == VK_LEFT { -1 } else { 1 }), self.keyboard());
+                return;
+            }
             VK_APPS | VK_F10 if (k == VK_APPS || shift) && !menu => return self.press_focus(true),
             _ => {}
         }
