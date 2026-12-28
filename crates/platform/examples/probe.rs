@@ -64,7 +64,7 @@ fn main() {
                 wait(900);
             }
             "net" => {
-                let tx = net::start(show("net"));
+                let tx = net::start(show("net"), show("bt-toggle"));
                 let _ = tx.send(net::Cmd::Scan);
                 wait(4000);
             }
@@ -99,6 +99,8 @@ fn main() {
                 let _tx = notify::start(std::sync::Arc::new(|e| match e {
                     notify::Event::Denied => println!("denied"),
                     notify::Event::All(v, new) => println!("{} notes from {:?}, new {new:?}", v.len(), v.iter().map(|n| &n.app).collect::<Vec<_>>()),
+                    notify::Event::FocusAssist { status, external } => println!("focus assist: {status:?} (external={external})"),
+                    notify::Event::FallbackFocus { aumid, app } => println!("fallback focus: {app} ({aumid})"),
                 }));
                 wait(2500);
             }

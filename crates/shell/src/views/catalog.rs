@@ -158,23 +158,92 @@ pub fn draw_widget(ui: &mut Ui, pinned: &PinnedWidget, r: Rect, size: WidgetSize
         }
         "disks" => {
             let drive_filter = settings.get("drive").map(|s| s.trim().trim_end_matches(':').to_ascii_uppercase()).filter(|s| !s.is_empty());
-            header(ui, &mut a, g::DISK, custom_label.unwrap_or(tr("Disks")), drive_filter.as_deref().unwrap_or(""));
-            let filtered: Vec<_> = st.stats.disks.iter().filter(|d| drive_filter.as_ref().is_none_or(|f| d.letter.to_ascii_uppercase().to_string() == *f)).take(if large { 5 } else { 2 }).collect();
-            for d in filtered {
-                let mut row = a.cut_top(38.0);
-                let mut t = row.cut_top(18.0);
-                ui.right(&format!("{} {}", bytes(d.free), tr("free")), t.cut_right(96.0), 11.5, 400, c.dim);
-                let label = if d.label.is_empty() { format!("{}:", d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
-                ui.text(&label, t, 12.0, 600, c.text);
-                let b = rect(row.x, row.y + 5.0, row.w, 6.0);
-                let frac = 1.0 - d.free as f32 / d.total.max(1) as f32;
-                ui.p.fill(b, 3.0, c.track);
-                ui.p.fill(rect(b.x, b.y, (b.w * frac).max(6.0), b.h), 3.0, load_color(&c, frac));
-                a.cut_top(4.0);
-            }
             if !st.board_edit {
                 ui.spot(r, tr("Disks"), 18.0, Act::Open(What::Widget(Island::Disk))).glow = None;
             }
+            header(ui, &mut a, g::DISK, custom_label.unwrap_or(tr("Disks")), drive_filter.as_deref().unwrap_or(""));
+            let mut foot = a.cut_bottom(26.0);
+            a.cut_bottom(4.0);
+
+            let max_disks = if large {
+                if st.removable.is_empty() {
+                    5
+                } else {
+                    3
+                }
+            } else if compact {
+                1
+            } else {
+                2
+            };
+            let row_h = if large { 34.0 } else { 30.0 };
+            for d in st.stats.disks.iter().filter(|d| drive_filter.as_ref().is_none_or(|f| d.letter.to_ascii_uppercase().to_string() == *f)).take(max_disks) {
+                let mut row = a.cut_top(row_h);
+                let mut t = row.cut_top(16.0);
+                ui.right(&format!("{} {}", bytes(d.free), tr("free")), t.cut_right(86.0), 11.0, 400, c.dim);
+                let label = if d.label.is_empty() { format!("{}:", d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
+                ui.text(&label, t, 11.5, 600, c.text);
+                let b = rect(row.x, row.y + 4.0, row.w, 5.0);
+                let frac = 1.0 - d.free as f32 / d.total.max(1) as f32;
+                ui.p.fill(b, 2.5, c.track);
+                ui.p.fill(rect(b.x, b.y, (b.w * frac).max(5.0), b.h), 2.5, load_color(&c, frac));
+                a.cut_top(2.0);
+            }
+
+            if large && !st.removable.is_empty() {
+                a.cut_top(4.0);
+                for u in st.removable.iter().take(2) {
+                    if a.h < 28.0 {
+                        break;
+                    }
+                    let mut row = a.cut_top(28.0);
+                    let bw = ui.p.measure(tr("Eject"), 11.5, 600) + 38.0;
+                    ui.button(row.cut_right(bw).center(bw, 24.0), Some(g::EJECT), tr("Eject"), Kind::Normal, Act::EjectDrive(u.letter));
+                    let lbl = if u.label.is_empty() { format!("USB ({}:)", u.letter) } else { format!("{} ({}:)", u.label, u.letter) };
+                    ui.text(&lbl, row, 11.5, 600, c.text);
+                    a.cut_top(4.0);
+                }
+            }
+
+            // Bottom action strip: inline USB eject pill(s) on compact/wide + Recycle Bin status & Empty action.
+            if !large && !st.removable.is_empty() {
+                for u in st.removable.iter().take(if compact { 1 } else { 2 }) {
+                    let lbl = format!("{}:", u.letter);
+                    let bw = ui.p.measure(&lbl, 11.0, 600) + 30.0;
+                    if foot.w < bw + 60.0 {
+                        break;
+                    }
+                    let pill = foot.cut_right(bw).center(bw, 24.0);
+                    ui.p.fill(pill, 8.0, c.track);
+                    let mut pq = pill.inset(6.0, 0.0);
+                    ui.p.icon(g::EJECT, pq.cut_left(13.0), 11.0, c.accent);
+                    pq.cut_left(3.0);
+                    ui.text(&lbl, pq, 11.0, 600, c.text);
+                    ui.spot(pill, &format!("{} ({}:)", tr("Eject"), u.letter), 8.0, Act::EjectDrive(u.letter));
+                    foot.cut_right(6.0);
+                }
+            }
+            if st.recycle_bin.items > 0 {
+                let bw = ui.p.measure(tr("Empty"), 11.5, 600) + 20.0;
+                if foot.w >= bw + 28.0 {
+                    ui.button(foot.cut_right(bw).center(bw, 24.0), None, tr("Empty"), Kind::Normal, Act::EmptyRecycleBin);
+                    foot.cut_right(6.0);
+                }
+            }
+            ui.p.icon(g::DELETE, foot.cut_left(16.0), 12.5, if st.recycle_bin.items > 0 { c.accent } else { c.dim });
+            foot.cut_left(5.0);
+            let bin_lbl = if st.recycle_bin.items > 0 {
+                if compact {
+                    format!("{} {}", st.recycle_bin.items, tr("items"))
+                } else {
+                    format!("{} · {} {} · {}", tr("Recycle Bin"), st.recycle_bin.items, tr("items"), bytes(st.recycle_bin.bytes))
+                }
+            } else if compact {
+                tr("Already clean").into()
+            } else {
+                format!("{} · {}", tr("Recycle Bin"), tr("Already clean"))
+            };
+            ui.text(&bin_lbl, foot, 11.0, 500, c.dim);
         }
         "network" => {
             let ping = st.pings.back().map_or_else(String::new, |m| format!("{m} ms"));
@@ -227,7 +296,7 @@ pub fn draw_widget(ui: &mut Ui, pinned: &PinnedWidget, r: Rect, size: WidgetSize
             let nl = st.night_light == Some(true);
             let dark = c.dark;
             let items: [(char, &str, bool, Act); 6] = [
-                (g::BELL, tr("Quiet"), st.cfg.alerts.do_not_disturb, Act::Set(Rc::new(|cfg| cfg.alerts.do_not_disturb ^= true))),
+                (g::BELL, tr("Quiet"), st.dnd_active(), Act::ToggleDnd),
                 (g::FOCUS, tr("Focus"), focus, if focus { Act::TimerStop } else { Act::Focus }),
                 (if st.sound.mic_muted { g::MIC_OFF } else { g::MIC }, tr("Mic mute"), st.sound.mic_muted, Act::MicMute),
                 (g::COFFEE, tr("Keep awake"), awake, Act::KeepAwake(if awake { None } else { Some(60) })),
@@ -257,33 +326,118 @@ pub fn draw_widget(ui: &mut Ui, pinned: &PinnedWidget, r: Rect, size: WidgetSize
             if !st.board_edit {
                 ui.spot(r, tr("Display & HDR"), 18.0, Act::Open(What::Quick(Quick::Display))).glow = None;
             }
-            header(ui, &mut a, g::MONITOR, tr("Display & HDR"), if st.night_light == Some(true) { tr("Night light") } else { "" });
-            if let Some(d) = st.displays.first() {
-                ui.text(&format!("{} · {}×{} · {} Hz", d.name, d.width, d.height, d.hz), a.cut_top(20.0), 12.0, 600, c.text);
-                a.cut_top(8.0);
-                let mut strip = a.cut_top(30.0);
-                for &hz in d.rates.iter().rev().take(4).collect::<Vec<_>>().into_iter().rev() {
+            let nl = st.night_light == Some(true);
+            header(ui, &mut a, g::MONITOR, tr("Display & HDR"), if nl { tr("Night light") } else { "" });
+            if !st.displays.is_empty() {
+                let sel = st.display_idx.min(st.displays.len() - 1);
+                let d = &st.displays[sel];
+                let mut top = a.cut_top(22.0);
+                if st.displays.len() > 1 {
+                    if !compact {
+                        let meta = format!("{}×{} · {} Hz", d.width, d.height, d.hz);
+                        let mw = ui.p.measure(&meta, 11.0, 400) + 4.0;
+                        ui.right(&meta, top.cut_right(mw), 11.0, 400, c.dim);
+                        top.cut_right(6.0);
+                    }
+                    for (idx, mon) in st.displays.iter().take(4).enumerate() {
+                        let lbl = if compact {
+                            format!("{}", idx + 1)
+                        } else {
+                            let short: String = mon.name.chars().take(12).collect();
+                            format!("{}: {short}", idx + 1)
+                        };
+                        let w = (ui.p.measure(&lbl, 11.0, 600) + 14.0).min(top.w);
+                        if w < 22.0 {
+                            break;
+                        }
+                        let pill = top.cut_left(w).center(w, 20.0);
+                        let on = idx == sel;
+                        ui.p.fill(pill, 7.0, if on { c.accent } else { c.track });
+                        ui.center(&lbl, pill, 11.0, 600, if on { c.on_accent } else { c.text });
+                        ui.spot(pill, &mon.name, 7.0, Act::SelectDisplay(idx)).role = Role::Radio(on);
+                        top.cut_left(5.0);
+                    }
+                } else {
+                    ui.text(&format!("{} · {}×{} · {} Hz", d.name, d.width, d.height, d.hz), top, 12.0, 600, c.text);
+                }
+
+                a.cut_top(6.0);
+                let mut strip = a.cut_top(28.0);
+                let max_rates = if compact { 3 } else { 4 };
+                for &hz in d.rates.iter().rev().take(max_rates).collect::<Vec<_>>().into_iter().rev() {
                     let lbl = format!("{hz} Hz");
-                    let w = ui.p.measure(&lbl, 11.5, 600) + 18.0;
+                    let w = ui.p.measure(&lbl, 11.5, 600) + 16.0;
+                    if strip.w < w {
+                        break;
+                    }
                     let pill = strip.cut_left(w);
                     let on = hz == d.hz;
-                    ui.p.fill(pill, 9.0, if on { c.accent } else { c.track });
+                    ui.p.fill(pill, 8.0, if on { c.accent } else { c.track });
                     ui.center(&lbl, pill, 11.5, 600, if on { c.on_accent } else { c.text });
-                    ui.spot(pill, &lbl, 9.0, Act::SetRefreshRate(d.device.clone(), hz));
+                    ui.spot(pill, &lbl, 8.0, Act::SetRefreshRate(d.device.clone(), hz)).role = Role::Radio(on);
                     strip.cut_left(6.0);
                 }
+
+                a.cut_top(6.0);
+                let mut ctl = a.cut_top(28.0);
+                let nl_lbl = if compact { tr("Night") } else { tr("Night light") };
+                let nl_w = (ui.p.measure(nl_lbl, 11.0, 600) + 32.0).min(ctl.w);
+                let nl_pill = ctl.cut_left(nl_w);
+                ui.p.fill(nl_pill, 8.0, if nl { c.accent } else { c.track });
+                let mut nq = nl_pill.inset(8.0, 0.0);
+                ui.p.icon(g::NIGHT, nq.cut_left(14.0), 12.0, if nl { c.on_accent } else { c.dim });
+                nq.cut_left(4.0);
+                ui.text(nl_lbl, nq, 11.0, 600, if nl { c.on_accent } else { c.text });
+                ui.spot(nl_pill, tr("Night light"), 8.0, Act::ToggleNightLight).role = Role::Toggle(nl);
+                ctl.cut_left(6.0);
+
                 if d.hdr_supported {
-                    a.cut_top(6.0);
-                    ui.button(
-                        a.cut_top(28.0),
-                        Some(g::SUN),
-                        if d.hdr_enabled { "HDR On" } else { "HDR Off" },
-                        if d.hdr_enabled { Kind::Primary } else { Kind::Normal },
-                        Act::SetHdr(d.adapter_low, d.adapter_high, d.target_id, !d.hdr_enabled),
-                    );
+                    let hdr_lbl = if d.hdr_enabled { "HDR On" } else { "HDR Off" };
+                    let hdr_w = ui.p.measure(hdr_lbl, 11.0, 600) + 28.0;
+                    if ctl.w >= hdr_w {
+                        let hdr_pill = ctl.cut_left(hdr_w);
+                        ui.p.fill(hdr_pill, 8.0, if d.hdr_enabled { c.accent } else { c.track });
+                        let mut hq = hdr_pill.inset(7.0, 0.0);
+                        ui.p.icon(g::SUN, hq.cut_left(13.0), 11.5, if d.hdr_enabled { c.on_accent } else { c.dim });
+                        hq.cut_left(4.0);
+                        ui.text(hdr_lbl, hq, 11.0, 600, if d.hdr_enabled { c.on_accent } else { c.text });
+                        ui.spot(hdr_pill, hdr_lbl, 8.0, Act::SetHdr(d.adapter_low, d.adapter_high, d.target_id, !d.hdr_enabled)).role = Role::Toggle(d.hdr_enabled);
+                        ctl.cut_left(6.0);
+                    }
+                }
+
+                if !d.inputs.is_empty() {
+                    let mut ins = if large && a.h >= 34.0 {
+                        a.cut_top(8.0);
+                        let mut row = a.cut_top(28.0);
+                        ui.text(tr("Input"), row.cut_left(44.0), 11.5, 600, c.dim);
+                        row
+                    } else {
+                        ctl
+                    };
+                    for inp in d.inputs.iter().take(if large {
+                        4
+                    } else if compact {
+                        2
+                    } else {
+                        3
+                    }) {
+                        let w = ui.p.measure(&inp.name, 11.0, 600) + 16.0;
+                        if ins.w < w {
+                            break;
+                        }
+                        let pill = ins.cut_left(w);
+                        let on = d.current_input == Some(inp.code);
+                        ui.p.fill(pill, 8.0, if on { c.accent } else { c.track });
+                        ui.center(&inp.name, pill, 11.0, 600, if on { c.on_accent } else { c.text });
+                        ui.spot(pill, &inp.name, 8.0, Act::SetMonitorInput(d.monitor, inp.code)).role = Role::Radio(on);
+                        ins.cut_left(5.0);
+                    }
                 }
             } else {
-                ui.button(a.cut_top(34.0), Some(g::MONITOR), tr("Display"), Kind::Normal, Act::Open(What::Quick(Quick::Display)));
+                let cols = a.cut_top(32.0).columns(2, 6.0);
+                ui.button(cols[0], Some(g::NIGHT), tr("Night light"), if nl { Kind::Primary } else { Kind::Normal }, Act::ToggleNightLight);
+                ui.button(cols[1], Some(g::MONITOR), tr("Display"), Kind::Normal, Act::Open(What::Quick(Quick::Display)));
             }
         }
         "desktops" => {
@@ -465,15 +619,147 @@ pub fn draw_widget(ui: &mut Ui, pinned: &PinnedWidget, r: Rect, size: WidgetSize
             }
             let out_name = st.sound.devices.iter().find(|d| d.id == st.sound.device).map_or(tr("Sound"), |d| d.name.as_str());
             header(ui, &mut a, g::SPEAKER, tr("Audio mixer"), out_name);
-            ui.slider(a.cut_top(34.0), if st.sound.muted { 0.0 } else { st.sound.volume }, Some(super::bar::volume_glyph(st)), tr("Volume"), Slide::Volume);
-            a.cut_top(8.0);
-            let count = st.sound.devices.len().clamp(1, 3);
-            let devs = a.cut_top(30.0);
+            ui.slider(a.cut_top(28.0), if st.sound.muted { 0.0 } else { st.sound.volume }, Some(super::bar::volume_glyph(st)), tr("Volume"), Slide::Volume);
+            a.cut_top(4.0);
+            let count = st.sound.devices.len().clamp(1, if compact { 2 } else { 3 });
+            let devs = a.cut_top(24.0);
             for (d, cell) in st.sound.devices.iter().take(count).zip(devs.columns(count, 6.0)) {
                 let on = d.id == st.sound.device;
-                ui.p.fill(cell, 9.0, if on { c.accent.alpha(0.24) } else { c.track });
-                ui.center(&d.name, cell.inset(6.0, 0.0), 11.5, if on { 600 } else { 400 }, c.text);
-                ui.spot(cell, &d.name, 9.0, Act::Output(d.id.clone()));
+                ui.p.fill(cell, 8.0, if on { c.accent.alpha(0.24) } else { c.track });
+                ui.center(&d.name, cell.inset(6.0, 0.0), 11.0, if on { 600 } else { 400 }, c.text);
+                ui.spot(cell, &d.name, 8.0, Act::Output(d.id.clone()));
+            }
+            a.cut_top(4.0);
+            if st.sound.sessions.is_empty() {
+                if a.h >= 18.0 {
+                    ui.text(tr("Nothing is playing"), a.cut_top(20.0), 11.5, 400, c.faint);
+                }
+            } else if large {
+                for s in st.sound.sessions.iter().take(4) {
+                    if a.h < 40.0 {
+                        break;
+                    }
+                    let mut row = a.cut_top(40.0);
+                    let name = if s.exe.is_empty() { tr("System sounds").to_string() } else { st.app_name(&s.exe) };
+                    let icon_r = row.cut_left(26.0).center(24.0, 24.0);
+                    if s.muted {
+                        ui.p.icon(g::MUTE, icon_r, 14.0, c.dim);
+                    } else if s.exe.is_empty() {
+                        ui.p.icon(g::SPEAKER, icon_r, 14.0, c.dim);
+                    } else {
+                        ui.picture(&IconRef::App(s.exe.clone()), icon_r);
+                    }
+                    ui.spot(icon_r, &format!("{} {name}", if s.muted { tr("Unmute") } else { tr("Mute") }), 7.0, Act::MuteApp(s.exe.clone(), !s.muted)).role = Role::Toggle(s.muted);
+                    row.cut_left(8.0);
+                    let mut top = row.cut_top(18.0);
+                    ui.right(&if s.muted { tr("Muted").to_string() } else { percent(s.volume) }, top.cut_right(40.0), 11.0, 400, c.dim);
+                    if s.pid != 0 && st.sound.devices.len() > 1 {
+                        let dev_label: String = if s.output.is_empty() {
+                            tr("Default").to_string()
+                        } else {
+                            st.sound
+                                .devices
+                                .iter()
+                                .find(|d| d.id == s.output)
+                                .map(|d| d.name.split('(').next().unwrap_or(&d.name).trim().chars().take(14).collect())
+                                .unwrap_or_else(|| tr("Custom").to_string())
+                        };
+                        let dw = (ui.p.measure(&dev_label, 10.0, 600) + 14.0).min(110.0);
+                        let pill = top.cut_right(dw).center(dw, 17.0);
+                        ui.p.fill(pill, 6.0, if s.output.is_empty() { c.track } else { c.accent.alpha(0.24) });
+                        ui.center(&dev_label, pill, 10.0, 600, if s.output.is_empty() { c.dim } else { c.accent });
+                        ui.spot(pill, &format!("{name} · {}", tr("Output device")), 6.0, Act::Open(What::Menu(Menu::SessionDevice(s.pid, name.clone()))));
+                        top.cut_right(6.0);
+                    }
+                    ui.text(&name, top, 11.5, 600, c.text);
+                    let line = row.cut_top(16.0);
+                    let v = if s.muted { 0.0 } else { s.volume };
+                    let b = rect(line.x, line.cy() - 2.5, line.w, 5.0);
+                    ui.p.fill(b, 2.5, c.track);
+                    ui.p.fill(rect(b.x, b.y, (b.w * v).max(5.0), 5.0), 2.5, c.accent);
+                    ui.p.circle(b.x + 5.0 + (b.w - 10.0).max(0.0) * v, b.cy(), 5.5, c.accent.mix(c.text, 0.35));
+                    let sp = ui.spot(line, &name, 0.0, Act::Slide(Slide::App(s.exe.clone())));
+                    sp.role = Role::Slider;
+                    sp.glow = None;
+                    sp.value = v;
+                    a.cut_top(4.0);
+                }
+            } else if let Some(s) = st.sound.sessions.first() {
+                let mut row = a.cut_top(32.0);
+                let name = if s.exe.is_empty() { tr("System sounds").to_string() } else { st.app_name(&s.exe) };
+                let icon_r = row.cut_left(24.0).center(22.0, 22.0);
+                if s.muted {
+                    ui.p.icon(g::MUTE, icon_r, 13.5, c.dim);
+                } else if s.exe.is_empty() {
+                    ui.p.icon(g::SPEAKER, icon_r, 13.5, c.dim);
+                } else {
+                    ui.picture(&IconRef::App(s.exe.clone()), icon_r);
+                }
+                ui.spot(icon_r, &format!("{} {name}", if s.muted { tr("Unmute") } else { tr("Mute") }), 7.0, Act::MuteApp(s.exe.clone(), !s.muted)).role = Role::Toggle(s.muted);
+                row.cut_left(6.0);
+                let v = if s.muted { 0.0 } else { s.volume };
+                if compact {
+                    let mut top = row.cut_top(15.0);
+                    if s.pid != 0 && st.sound.devices.len() > 1 {
+                        let dev_label: String = if s.output.is_empty() {
+                            tr("Default").to_string()
+                        } else {
+                            st.sound
+                                .devices
+                                .iter()
+                                .find(|d| d.id == s.output)
+                                .map(|d| d.name.split('(').next().unwrap_or(&d.name).trim().chars().take(10).collect())
+                                .unwrap_or_else(|| tr("Custom").to_string())
+                        };
+                        let dw = (ui.p.measure(&dev_label, 9.5, 600) + 12.0).min(76.0);
+                        let pill = top.cut_right(dw).center(dw, 15.0);
+                        ui.p.fill(pill, 5.0, if s.output.is_empty() { c.track } else { c.accent.alpha(0.24) });
+                        ui.center(&dev_label, pill, 9.5, 600, if s.output.is_empty() { c.dim } else { c.accent });
+                        ui.spot(pill, &format!("{name} · {}", tr("Output device")), 5.0, Act::Open(What::Menu(Menu::SessionDevice(s.pid, name.clone()))));
+                        top.cut_right(4.0);
+                    }
+                    ui.text(&name, top, 11.0, 600, c.text);
+                    let line = row.cut_top(15.0);
+                    let b = rect(line.x, line.cy() - 2.5, line.w, 5.0);
+                    ui.p.fill(b, 2.5, c.track);
+                    ui.p.fill(rect(b.x, b.y, (b.w * v).max(5.0), 5.0), 2.5, c.accent);
+                    ui.p.circle(b.x + 5.0 + (b.w - 10.0).max(0.0) * v, b.cy(), 5.0, c.accent.mix(c.text, 0.35));
+                    let sp = ui.spot(line, &name, 0.0, Act::Slide(Slide::App(s.exe.clone())));
+                    sp.role = Role::Slider;
+                    sp.glow = None;
+                    sp.value = v;
+                } else {
+                    ui.text(&name, row.cut_left(110.0), 11.5, 600, c.text);
+                    row.cut_left(8.0);
+                    if s.pid != 0 && st.sound.devices.len() > 1 {
+                        let dev_label: String = if s.output.is_empty() {
+                            tr("Default").to_string()
+                        } else {
+                            st.sound
+                                .devices
+                                .iter()
+                                .find(|d| d.id == s.output)
+                                .map(|d| d.name.split('(').next().unwrap_or(&d.name).trim().chars().take(12).collect())
+                                .unwrap_or_else(|| tr("Custom").to_string())
+                        };
+                        let dw = (ui.p.measure(&dev_label, 10.5, 600) + 14.0).min(104.0);
+                        let pill = row.cut_right(dw).center(dw, 20.0);
+                        ui.p.fill(pill, 6.0, if s.output.is_empty() { c.track } else { c.accent.alpha(0.24) });
+                        ui.center(&dev_label, pill, 10.5, 600, if s.output.is_empty() { c.dim } else { c.accent });
+                        ui.spot(pill, &format!("{name} · {}", tr("Output device")), 6.0, Act::Open(What::Menu(Menu::SessionDevice(s.pid, name.clone()))));
+                        row.cut_right(6.0);
+                    }
+                    ui.right(&if s.muted { tr("Muted").to_string() } else { percent(s.volume) }, row.cut_right(38.0), 11.0, 400, c.dim);
+                    row.cut_right(8.0);
+                    let b = rect(row.x, row.cy() - 2.5, row.w, 5.0);
+                    ui.p.fill(b, 2.5, c.track);
+                    ui.p.fill(rect(b.x, b.y, (b.w * v).max(5.0), 5.0), 2.5, c.accent);
+                    ui.p.circle(b.x + 5.0 + (b.w - 10.0).max(0.0) * v, b.cy(), 5.5, c.accent.mix(c.text, 0.35));
+                    let sp = ui.spot(row, &name, 0.0, Act::Slide(Slide::App(s.exe.clone())));
+                    sp.role = Role::Slider;
+                    sp.glow = None;
+                    sp.value = v;
+                }
             }
         }
         "soundscape" => {
@@ -893,7 +1179,10 @@ pub fn draw_widget(ui: &mut Ui, pinned: &PinnedWidget, r: Rect, size: WidgetSize
                 ui.text(tr("Add a snippet"), a.cut_top(24.0), 12.0, 400, c.dim);
                 ui.button(a.cut_bottom(30.0), None, tr("Manage"), Kind::Normal, Act::Open(What::Settings(Page::Tweaks)));
             } else {
-                for sn in st.snippets.items.iter().take(if large { 5 } else { 3 }) {
+                ui.button(a.cut_bottom(26.0), None, tr("Manage"), Kind::Normal, Act::Open(What::Settings(Page::Tweaks)));
+                a.cut_bottom(4.0);
+                let max_rows = ((a.h / 26.0).floor() as usize).clamp(1, if large { 6 } else { 3 });
+                for sn in st.snippets.items.iter().take(max_rows) {
                     let mut row = a.cut_top(26.0);
                     let expanded = soul_core::snippets::expand(&sn.body, &date_str, &time_str, &iso_str, clip_str);
                     let tw = ui.p.measure(&sn.trigger, 11.5, 600) + 12.0;

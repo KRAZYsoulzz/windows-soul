@@ -618,8 +618,26 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         mic_device: "m1".into(),
         mic_devices: vec![dev("m1", "Studio USB Mic", false)],
     };
-    let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
-    let bt = |n: &str, connected, battery| os::net::Bluetooth { id: n.to_lowercase(), name: n.into(), connected, battery };
+    let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi {
+        ssid: s.into(),
+        signal,
+        secure,
+        security: if secure { os::net::WifiSecurity::Wpa3Sae } else { os::net::WifiSecurity::Open },
+        cipher: if secure { os::net::WifiCipher::Aes } else { os::net::WifiCipher::None },
+        known,
+        connected,
+        profile: if known { s.into() } else { String::new() },
+    };
+    let bt = |n: &str, connected, battery, transport| os::net::Bluetooth {
+        id: n.to_lowercase(),
+        ble_id: None,
+        name: n.into(),
+        address: String::new(),
+        container_id: String::new(),
+        transport,
+        connected,
+        battery,
+    };
     st.net = os::net::Net {
         online: true,
         name: "Lighthouse".into(),
@@ -632,7 +650,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         networks: vec![wifi("Lighthouse", 90, true, true, true), wifi("Harbour Guest", 70, false, false, false), wifi("Library", 40, true, false, false)],
         blocked: false,
         failed: Some("Harbour Guest".into()),
-        devices: vec![bt("Headphones", true, Some(80)), bt("Keyboard", false, None)],
+        devices: vec![bt("Headphones", true, Some(80), os::net::BluetoothTransport::ClassicAudio), bt("Keyboard", false, None, os::net::BluetoothTransport::Ble)],
     };
     st.wifi_ask = Some("Library".into());
     st.battery = Some(os::power::Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: Some(312) });
@@ -764,13 +782,21 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             command: r"C:\Users\gagee\AppData\Local\Programs\Windows Soul\windows-soul.exe".into(),
             enabled: true,
             kind: os::apps_mgr::StartupKind::Registry,
+            scope: os::apps_mgr::StartupScope::User,
         },
-        os::apps_mgr::StartupItem { name: "Steam".into(), command: r"C:\Program Files (x86)\Steam\steam.exe -silent".into(), enabled: true, kind: os::apps_mgr::StartupKind::Registry },
+        os::apps_mgr::StartupItem {
+            name: "Steam".into(),
+            command: r"C:\Program Files (x86)\Steam\steam.exe -silent".into(),
+            enabled: true,
+            kind: os::apps_mgr::StartupKind::Registry,
+            scope: os::apps_mgr::StartupScope::MachineWow64,
+        },
         os::apps_mgr::StartupItem {
             name: "OneDrive".into(),
             command: r"C:\Users\gagee\AppData\Local\Microsoft\OneDrive\OneDrive.exe /background".into(),
             enabled: false,
             kind: os::apps_mgr::StartupKind::Registry,
+            scope: os::apps_mgr::StartupScope::User,
         },
     ];
     st.night_light = Some(false);
@@ -857,8 +883,17 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         .map(|p| os::stats::Process { exe: format!(r"C:\Windows\{}.exe", p.0), cpu: p.1, memory: p.2 << 20 })
         .collect();
     let utc = os::util::now();
-    let note =
-        |id, app: &str, aumid: &str, title: &str, body: &str, ago| os::notify::Note { id, app: app.into(), aumid: aumid.into(), title: title.into(), body: body.into(), at: utc - ago, face: None };
+    let note = |id, app: &str, aumid: &str, title: &str, body: &str, ago| os::notify::Note {
+        id,
+        app: app.into(),
+        aumid: aumid.into(),
+        title: title.into(),
+        body: body.into(),
+        at: utc - ago,
+        face: None,
+        actions: vec![],
+        inputs: vec![],
+    };
     st.notes = vec![
         note(1, "Mail", "MSEdge", "Olek Kowal", "Are we still on for tomorrow? I can bring the prints.", 240),
         note(2, "Calendar", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Design review", "Starts in 15 minutes in the small room", 3000),

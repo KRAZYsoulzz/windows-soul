@@ -98,13 +98,19 @@ fn count_files(n: usize) -> String {
 
 pub fn peek_size(st: &State, ctx: Ctx) -> (f32, f32) {
     let h: f32 = match st.peek.as_ref().map(|p| &p.kind) {
+        Some(os::peek::PeekKind::Pdf { .. }) => 620.0,
         Some(os::peek::PeekKind::Image { .. }) => 560.0,
         Some(os::peek::PeekKind::Text { .. }) => 540.0,
-        Some(os::peek::PeekKind::Folder { .. }) => 480.0,
+        Some(os::peek::PeekKind::Folder { .. } | os::peek::PeekKind::Archive { .. }) => 500.0,
+        Some(os::peek::PeekKind::Thumbnail { is_icon: false, .. }) => 470.0,
+        Some(os::peek::PeekKind::Thumbnail { is_icon: true, .. }) => 320.0,
         _ => 300.0,
     };
     (680.0f32.min(ctx.w - 32.0), h.min(ctx.h - 90.0))
 }
+
+const PEEK_LINE_H: f32 = 16.5;
+const PEEK_ROW_H: f32 = 25.0;
 
 pub fn peek(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
@@ -165,27 +171,119 @@ pub fn peek(ui: &mut Ui) {
             }
             ui.center(&format!("{width} × {height} px"), rect(body.x, body.bottom() - 18.0, body.w, 18.0), 11.5, 400, c.dim);
         }
+        os::peek::PeekKind::Pdf { page, page_count, width, height, .. } => {
+            let mut inner = body;
+            let mut nav = inner.cut_bottom(32.0);
+            inner.cut_bottom(8.0);
+            if let Some(bmp) = &st.peek_img {
+                let (iw, ih) = (*width as f32, *height as f32);
+                let scale = (inner.w / iw.max(1.0)).min(inner.h / ih.max(1.0)).min(1.0);
+                let (dw, dh) = (iw * scale, ih * scale);
+                let dst = rect(inner.cx() - dw / 2.0, inner.y + (inner.h - dh) / 2.0, dw, dh);
+                ui.p.image(bmp, dst, 10.0, 1.0);
+            }
+            let prev_w = ui.p.measure(tr("Previous"), 12.0, 600) + 36.0;
+            let next_w = ui.p.measure(tr("Next"), 12.0, 600) + 36.0;
+            let prev_r = nav.cut_left(prev_w.min(nav.w * 0.35));
+            let next_r = nav.cut_right(next_w.min(nav.w * 0.35));
+            if *page > 0 {
+                ui.button(prev_r, Some(g::LEFT), tr("Previous"), Kind::Normal, Act::PeekPage(-1));
+            } else {
+                ui.center(tr("Previous"), prev_r, 12.0, 500, c.faint);
+            }
+            if *page + 1 < *page_count {
+                ui.button(next_r, Some(g::RIGHT), tr("Next"), Kind::Normal, Act::PeekPage(1));
+            } else {
+                ui.center(tr("Next"), next_r, 12.0, 500, c.faint);
+            }
+            ui.center(&format!("{} {} / {}", tr("Page"), page + 1, page_count), nav, 12.0, 600, c.dim);
+        }
         os::peek::PeekKind::Text { lines, lang, total_lines, truncated } => {
             let mut inner = body;
-            let info = if *truncated { format!("{lang} · {total_lines}+ {}", tr("lines")) } else { format!("{lang} · {total_lines} {}", tr("lines")) };
+            let info = if *truncated { format!("{lang} · {} / {total_lines}+ {}", lines.len(), tr("lines")) } else { format!("{lang} · {total_lines} {}", tr("lines")) };
             ui.text(&info, inner.cut_top(18.0), 11.0, 600, c.faint);
             inner.cut_top(6.0);
-            let lh = 16.5;
-            let max_rows = (inner.h / lh).floor().max(1.0) as usize;
-            for (idx, line) in lines.iter().take(max_rows).enumerate() {
-                let mut r = inner.cut_top(lh);
-                ui.right(&format!("{}", idx + 1), r.cut_left(30.0), 10.5, 400, c.faint);
+            let total_h = (lines.len() as f32 * PEEK_LINE_H + 6.0).max(inner.h);
+            ui.out.body = Some((inner, total_h));
+        }
+        os::peek::PeekKind::Folder { items, total_items } => {
+            let mut inner = body;
+            let info = if items.len() < *total_items { format!("{} / {total_items} {}", items.len(), tr("items")) } else { format!("{total_items} {}", tr("items")) };
+            ui.text(&info, inner.cut_top(20.0), 12.0, 600, c.dim);
+            inner.cut_top(6.0);
+            if items.is_empty() {
+                ui.empty(inner, g::FOLDER, tr("Empty folder"), "");
+            } else {
+                let total_h = (items.len() as f32 * PEEK_ROW_H + 6.0).max(inner.h);
+                ui.out.body = Some((inner, total_h));
+            }
+        }
+        os::peek::PeekKind::Archive { items, total_items, total_uncompressed } => {
+            let mut inner = body;
+            let info = if items.len() < *total_items {
+                format!("{} / {total_items} {} · {} {}", items.len(), tr("items"), format_bytes(*total_uncompressed), tr("uncompressed"))
+            } else {
+                format!("{total_items} {} · {} {}", tr("items"), format_bytes(*total_uncompressed), tr("uncompressed"))
+            };
+            ui.text(&info, inner.cut_top(20.0), 12.0, 600, c.dim);
+            inner.cut_top(6.0);
+            if items.is_empty() {
+                ui.empty(inner, g::FOLDER, tr("Empty archive"), "");
+            } else {
+                let total_h = (items.len() as f32 * PEEK_ROW_H + 6.0).max(inner.h);
+                ui.out.body = Some((inner, total_h));
+            }
+        }
+        os::peek::PeekKind::Thumbnail { kind_label, width, height, is_icon, meta, .. } => {
+            let mut inner = body;
+            let sub = if meta.is_empty() { format!("{kind_label} · {}", format_bytes(p.size)) } else { format!("{kind_label} · {} · {}", format_bytes(p.size), meta.join(" · ")) };
+            if *is_icon {
+                let mut stack = inner.center(inner.w, 136.0);
+                if let Some(bmp) = &st.peek_img {
+                    let sz = 68.0f32.min(*width as f32).max(48.0);
+                    let icon_r = stack.cut_top(sz).center(sz, sz);
+                    ui.p.image(bmp, icon_r, 8.0, 1.0);
+                    stack.cut_top(10.0);
+                }
+                ui.center(kind_label, stack.cut_top(22.0), 14.5, 600, c.text);
+                ui.center(&sub, stack.cut_top(18.0), 12.0, 400, c.dim);
+                ui.center(tr("Press Open to launch in its default app"), stack.cut_top(18.0), 11.5, 400, c.faint);
+            } else {
+                let caption = inner.cut_bottom(22.0);
+                inner.cut_bottom(8.0);
+                if let Some(bmp) = &st.peek_img {
+                    let (iw, ih) = (*width as f32, *height as f32);
+                    let scale = (inner.w / iw.max(1.0)).min(inner.h / ih.max(1.0)).min(1.0);
+                    let (dw, dh) = (iw * scale, ih * scale);
+                    let dst = rect(inner.cx() - dw / 2.0, inner.y + (inner.h - dh) / 2.0, dw, dh);
+                    ui.p.image(bmp, dst, 12.0, 1.0);
+                }
+                ui.center(&sub, caption, 12.0, 500, c.dim);
+            }
+        }
+        os::peek::PeekKind::Binary { kind_label } => {
+            ui.empty(body, g::FILE, kind_label, &format!("{} · {}", format_bytes(p.size), tr("Press Open to launch in its default app")));
+        }
+    }
+}
+
+pub fn peek_body(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let Some(p) = &st.peek else { return };
+    let mut a = ui.p.area();
+    a.cut_right(8.0);
+    match &p.kind {
+        os::peek::PeekKind::Text { lines, .. } => {
+            for (idx, line) in lines.iter().enumerate() {
+                let mut r = a.cut_top(PEEK_LINE_H);
+                ui.right(&format!("{}", idx + 1), r.cut_left(34.0), 10.5, 400, c.faint);
                 r.cut_left(10.0);
                 ui.text(line, r, 12.0, 400, c.text);
             }
         }
-        os::peek::PeekKind::Folder { items, total_items } => {
-            let mut inner = body;
-            ui.text(&format!("{total_items} {}", tr("items")), inner.cut_top(20.0), 12.0, 600, c.dim);
-            inner.cut_top(6.0);
-            let max_rows = (inner.h / 26.0).floor().max(1.0) as usize;
-            for (name, is_dir, sz) in items.iter().take(max_rows) {
-                let mut r = inner.cut_top(25.0);
+        os::peek::PeekKind::Folder { items, .. } | os::peek::PeekKind::Archive { items, .. } => {
+            for (name, is_dir, sz) in items {
+                let mut r = a.cut_top(PEEK_ROW_H);
                 ui.p.icon(if *is_dir { g::FOLDER } else { g::FILE }, r.cut_left(18.0), 13.0, if *is_dir { c.accent } else { c.dim });
                 r.cut_left(8.0);
                 let sz_s = if *is_dir { tr("Folder").to_string() } else { format_bytes(*sz) };
@@ -193,9 +291,7 @@ pub fn peek(ui: &mut Ui) {
                 ui.text(name, r, 12.5, 400, c.text);
             }
         }
-        os::peek::PeekKind::Binary { kind_label } => {
-            ui.empty(body, g::FILE, kind_label, &format!("{} · {}", format_bytes(p.size), tr("Press Open to launch in its default app")));
-        }
+        _ => {}
     }
 }
 

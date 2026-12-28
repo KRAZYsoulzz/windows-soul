@@ -27,6 +27,7 @@ pub enum Msg {
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
     Net(os::net::Net),
+    BluetoothToggled(os::net::BluetoothToggleOutcome),
     Screens(Vec<os::power::Screen>),
     InUse(os::privacy::InUse),
     Notes(os::notify::Event),
@@ -89,6 +90,10 @@ pub enum Msg {
     DevPorts(Vec<os::dev::DevPort>),
     ConfigReloaded,
     PeekLoaded(Option<os::peek::PeekData>),
+    PeekPdfPage {
+        path: String,
+        rendered: Option<(u32, u32, os::image::Pixels)>,
+    },
     ShelfZipped(Result<(String, usize), String>),
     Tweaks(Vec<os::tweaks::TweakState>, Vec<(String, String, bool)>),
     Beam(os::beam::BeamEvent),
@@ -1283,6 +1288,14 @@ pub fn peek_explorer(link: &Link) {
     thread("peek-explorer", move || {
         let data = os::peek::explorer_selection().and_then(|p| os::peek::inspect(&p));
         link.send(Msg::PeekLoaded(data));
+    });
+}
+
+pub fn peek_pdf_page(link: &Link, path: String, page: u32) {
+    let link = link.clone();
+    thread("peek-pdf", move || {
+        let rendered = os::peek::render_pdf_page(&path, page);
+        link.send(Msg::PeekPdfPage { path, rendered });
     });
 }
 

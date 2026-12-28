@@ -164,7 +164,18 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             i(g::SHIELD, tr("Annoyance Shield"), Act::Open(What::Settings(Page::Tweaks))),
             i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
         ],
-        Menu::Tray(pid) => vec![bad(g::STOP, tr("End task"), Act::EndProcess(*pid))],
+        Menu::Tray(id, pid) => {
+            let pinned = st.cfg.bar.pinned_tray.contains(id);
+            let mut v = vec![
+                if pinned { i(g::UNPIN, tr("Unpin from bar"), Act::UnpinTray(id.clone())) } else { i(g::PIN, tr("Pin to bar"), Act::PinTray(id.clone())) },
+                i(g::HIDE, tr("Hide icon"), Act::HideTray(id.clone())),
+            ];
+            if *pid != 0 && !soul_platform::wins::is_shell(*pid) {
+                v.push(None);
+                v.push(bad(g::STOP, tr("End task"), Act::EndProcess(*pid)));
+            }
+            v
+        }
         Menu::Process(exe) => {
             let mut v = vec![];
             if let Some(w) = st.wins.iter().find(|w| w.exe.eq_ignore_ascii_case(exe)) {

@@ -88,8 +88,8 @@ pub enum Menu {
     /// Native Win+X Power User menu.
     WinX,
     Stash(u64),
-    /// A program that may have nothing but its icon in the notification area.
-    Tray(u32),
+    /// A program that may have nothing but its icon in the notification area: stable icon ID and owner PID.
+    Tray(String, u32),
     /// A running process from the CPU / Memory / GPU top list.
     Process(String),
     /// Per-app audio output device picker (PID, display name).
@@ -171,6 +171,8 @@ pub enum Field {
     WidgetSetting3,
     WidgetSetting4,
     WidgetSetting5,
+    /// Inline reply text input for a notification (`note_id`).
+    NoteReply(u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -252,11 +254,19 @@ pub enum Act {
     TodoDone(usize),
     TodoDelete(usize),
     NoteOpen(u32),
+    /// Trigger a toast action button (`note_id`, `action_index`).
+    NoteAction(u32, usize),
+    /// Submit an inline reply for a notification (`note_id`).
+    NoteReply(u32),
     /// Show a thread of T3 Code.
     Agent(String),
     DismissAgent(String),
     NoteDismiss(u32),
+    /// Dismiss all notifications grouped under an app key.
+    NoteDismissApp(String),
     NotesClear,
+    /// Toggle Do Not Disturb / Quiet mode explicitly from user interaction.
+    ToggleDnd,
     CopyCode,
     Day(Date),
     Month,
@@ -269,6 +279,7 @@ pub enum Act {
     Wifi(bool),
     Bluetooth(bool),
     Connect(String, bool),
+    ForgetWifi(String),
     Disconnect,
     Output(String),
     Mute,
@@ -279,6 +290,9 @@ pub enum Act {
     Plan(u128),
     Tray(usize),
     TrayMenu(usize),
+    PinTray(String),
+    UnpinTray(String),
+    HideTray(String),
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),
@@ -297,6 +311,7 @@ pub enum Act {
     SetRefreshRate(String, u32),
     SetHdr(u32, i32, u32, bool),
     SetMonitorInput(isize, u8),
+    SelectDisplay(usize),
     ToggleNightLight,
     RescueSnapshot,
     RescueRestore,
@@ -309,6 +324,7 @@ pub enum Act {
     ShelfDragAll,
     ShelfDragOne(String),
     Peek(String),
+    PeekPage(i32),
     PlainPaste,
     PasteSnippet(String),
     DeleteSnippet(String),
@@ -513,6 +529,7 @@ pub struct State {
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
     pub displays: Vec<os::display::DisplayInfo>,
+    pub display_idx: usize,
     pub night_light: Option<bool>,
     /// Keep-awake ("Caffeine") state: None = off, Some(None) = indefinite, Some(Some(until)) = timed.
     pub keep_awake: Option<Option<Instant>>,
@@ -538,6 +555,10 @@ pub struct State {
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
+    /// Live Windows Focus Assist sync status (from WNF).
+    pub focus_sync: os::notify::FocusSync,
+    /// Transient runtime DND override from OS-initiated Focus Assist changes (never persisted to config.toml).
+    pub focus_override: Option<bool>,
     pub toast: Option<Toast>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
@@ -674,6 +695,7 @@ impl State {
             mode: None,
             plans: vec![],
             displays: vec![],
+            display_idx: 0,
             night_light: None,
             keep_awake: None,
             recycle_bin: Default::default(),
@@ -696,6 +718,8 @@ impl State {
             timer_count: 0,
             notes: vec![],
             notes_denied: false,
+            focus_sync: os::notify::FocusSync::Unknown,
+            focus_override: None,
             toast: None,
             code: None,
             shot: None,
@@ -811,10 +835,12 @@ impl State {
     }
     /// The app behind a notification. Some programs send theirs under a name of their own.
     pub fn sender(&self, n: &os::notify::Note) -> String {
-        let (id, name) = (&n.aumid, &n.app);
+        self.sender_id(&n.aumid, &n.app)
+    }
+    pub fn sender_id(&self, id: &str, name: &str) -> String {
         let under = |a: &str| id.strip_prefix(a).is_some_and(|r| r.starts_with('.'));
-        let app = self.apps.iter().find(|a| a.id == *id).or_else(|| self.apps.iter().filter(|a| under(&a.id)).max_by_key(|a| a.id.len()));
-        app.or_else(|| self.apps.iter().find(|a| !name.is_empty() && a.name == *name)).map_or(id, |a| &a.id).clone()
+        let app = self.apps.iter().find(|a| a.id == id).or_else(|| self.apps.iter().filter(|a| under(&a.id)).max_by_key(|a| a.id.len()));
+        app.or_else(|| self.apps.iter().find(|a| !name.is_empty() && a.name == name)).map_or(id, |a| a.id.as_str()).to_string()
     }
     pub fn app_name(&self, id: &str) -> String {
         if let Some(a) = self.app(id) {
@@ -912,6 +938,32 @@ impl State {
     pub fn unread(&self) -> usize {
         self.notes.len()
     }
+    /// Effective Do Not Disturb state, factoring in transient OS Focus Assist changes
+    /// without mutating the user's persisted `cfg.alerts.do_not_disturb`.
+    pub fn dnd_active(&self) -> bool {
+        self.focus_override.unwrap_or(self.cfg.alerts.do_not_disturb)
+    }
+    /// Apply a WNF Focus Assist update to runtime state without mutating persisted `cfg`.
+    /// Returns `true` when startup should push the user's persisted DND setting to Windows.
+    pub fn apply_focus_assist(&mut self, status: os::notify::FocusSync, external: bool) -> bool {
+        self.focus_sync = status;
+        let os::notify::FocusSync::Synced(level) = status else { return false };
+        let focus_active = self.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none());
+        if !external && focus_active {
+            return false;
+        }
+        let os_quiet = level != os::notify::FocusLevel::Off;
+        if external {
+            self.focus_override = (os_quiet != self.cfg.alerts.do_not_disturb).then_some(os_quiet);
+            false
+        } else if self.cfg.alerts.do_not_disturb && !os_quiet {
+            self.focus_override = None;
+            true
+        } else {
+            self.focus_override = (os_quiet != self.cfg.alerts.do_not_disturb).then_some(os_quiet);
+            false
+        }
+    }
 }
 
 #[cfg(test)]
@@ -946,5 +998,35 @@ mod tests {
         // Turning antigravity off hides it again when alerts.agents is Off.
         st.cfg.alerts.antigravity = false;
         assert!(st.busy_agents().is_empty());
+    }
+
+    #[test]
+    fn transient_os_focus_assist_does_not_overwrite_persisted_dnd() {
+        use os::notify::{FocusLevel, FocusSync};
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        assert!(!st.cfg.alerts.do_not_disturb);
+        assert!(!st.dnd_active());
+
+        // OS enables Focus Assist (e.g. Game Mode): runtime DND becomes true, config stays false.
+        assert!(!st.apply_focus_assist(FocusSync::Synced(FocusLevel::PriorityOnly), true));
+        assert!(st.dnd_active());
+        assert!(!st.cfg.alerts.do_not_disturb);
+
+        // OS disables Focus Assist when Game Mode ends: runtime DND returns to false.
+        assert!(!st.apply_focus_assist(FocusSync::Synced(FocusLevel::Off), true));
+        assert!(!st.dnd_active());
+        assert_eq!(st.focus_override, None);
+        assert!(!st.cfg.alerts.do_not_disturb);
+
+        // Startup with persisted DND = true while Windows Focus Assist is Off requests push-sync.
+        st.cfg.alerts.do_not_disturb = true;
+        assert!(st.apply_focus_assist(FocusSync::Synced(FocusLevel::Off), false));
+        assert!(st.dnd_active());
+        assert!(st.cfg.alerts.do_not_disturb);
+
+        // External Windows toggle turning Focus Assist Off updates runtime without mutating config.
+        assert!(!st.apply_focus_assist(FocusSync::Synced(FocusLevel::Off), true));
+        assert!(!st.dnd_active());
+        assert!(st.cfg.alerts.do_not_disturb);
     }
 }
