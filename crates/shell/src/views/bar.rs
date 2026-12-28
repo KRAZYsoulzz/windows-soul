@@ -77,7 +77,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         s.detail = detail(st, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
-        s.tip = (i == Island::Ai && st.cfg.ai.detail == Detail::Rings).then(|| s.detail.clone());
+        s.tip = if matches!(i, Island::Card(_)) || (i == Island::Ai && st.cfg.ai.detail == Detail::Rings) { (!s.detail.is_empty()).then(|| s.detail.clone()) } else { None };
     }
     island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h }, st, ctx, i);
 }
@@ -105,7 +105,245 @@ fn detail(st: &State, i: Island) -> String {
             what + &all.join(", ")
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Card(id) => card_detail(st, id),
         _ => String::new(),
+    }
+}
+
+/// Active operational quick toggles (Quiet, Focus, Mic mute, Keep awake, Night light).
+fn active_quick_toggles(st: &State) -> Vec<&'static str> {
+    let mut on = Vec::with_capacity(5);
+    if st.cfg.alerts.do_not_disturb {
+        on.push(tr("Quiet"));
+    }
+    if st.timer.as_ref().is_some_and(|t| t.focus) {
+        on.push(tr("Focus"));
+    }
+    if st.sound.mic_muted {
+        on.push(tr("Mic mute"));
+    }
+    if st.keep_awake.is_some() {
+        on.push(tr("Keep awake"));
+    }
+    if st.night_light == Some(true) {
+        on.push(tr("Night light"));
+    }
+    on
+}
+
+/// Descriptive live tooltip and accessibility detail for any catalog bar pill.
+fn card_detail(st: &State, id: &'static str) -> String {
+    match id {
+        "audio-mixer" => {
+            let dev = st.sound.devices.iter().find(|d| d.id == st.sound.device).map_or(tr("Sound"), |d| d.name.as_str());
+            let vol = if st.sound.muted { tr("Muted").to_string() } else { percent(st.sound.volume) };
+            let apps = st.sound.sessions.len();
+            if apps > 0 {
+                format!("{dev} · {vol} · {apps} {}", tr("Apps"))
+            } else {
+                format!("{dev} · {vol}")
+            }
+        }
+        "beam" => {
+            if st.beam_url.is_some() {
+                format!("{} · {} · PIN {} · {} {}", tr("Soul Beam"), tr("Live"), st.beam_token, st.beam_received.len(), tr("received"))
+            } else {
+                format!("{} · {}", tr("Soul Beam"), tr("Off"))
+            }
+        }
+        "drop-shelf" => {
+            let n = st.shelf.items.len();
+            if n > 0 {
+                format!("{} · {n} {}", tr("Drop Shelf"), tr("items"))
+            } else {
+                format!("{} · {}", tr("Drop Shelf"), tr("Empty"))
+            }
+        }
+        "totp" => {
+            let unix = soul_platform::util::now().max(0) as u64;
+            if let Some(acc) = st.totp_accounts.first() {
+                if let Some((code, rem)) = acc.code_at(unix) {
+                    return format!("{} · {} · {} ({rem}s)", tr("2FA Vault"), acc.display_name(), spaced(&code));
+                }
+                format!("{} · {}", tr("2FA Vault"), st.totp_accounts.len())
+            } else {
+                format!("{} · {}", tr("2FA Vault"), tr("No 2FA accounts yet"))
+            }
+        }
+        "updates" => {
+            let n = st.app_updates.len();
+            if st.updates_busy {
+                format!("{} · {}", tr("Updates & Startup"), tr("Scanning…"))
+            } else if n > 0 {
+                format!("{} · {n} {}", tr("Updates & Startup"), tr("updates available"))
+            } else {
+                format!("{} · {}", tr("Updates & Startup"), tr("Up to date"))
+            }
+        }
+        "tweaks" => {
+            let drift = st.tweaks_drifted.len();
+            let on_n = st.tweaks.iter().filter(|t| t.enabled).count();
+            if drift > 0 {
+                format!("{} · {drift} {}", tr("Annoyance Shield"), tr("drifted"))
+            } else if !st.tweaks.is_empty() {
+                format!("{} · {on_n}/{}", tr("Annoyance Shield"), st.tweaks.len())
+            } else {
+                format!("{} · {}", tr("Annoyance Shield"), tr("Up to date"))
+            }
+        }
+        "soundscape" => format!("{} · {}", tr("Soundscape"), tr(st.ambient.label())),
+        "display" => {
+            let sel = st.display_idx.min(st.displays.len().saturating_sub(1));
+            if let Some(d) = st.displays.get(sel) {
+                let mut parts = vec![format!("{} · {}×{} · {} Hz", d.name, d.width, d.height, d.hz)];
+                if d.hdr_enabled {
+                    parts.push("HDR".into());
+                }
+                if st.night_light == Some(true) {
+                    parts.push(tr("Night light").into());
+                }
+                parts.join(" · ")
+            } else if st.night_light == Some(true) {
+                format!("{} · {}", tr("Display & HDR"), tr("Night light"))
+            } else {
+                format!("{} · {}", tr("Display & HDR"), tr("No displays found"))
+            }
+        }
+        "color-studio" => {
+            if let Some(hex) = st.vault.colors.colors.first() {
+                format!("{} · {hex} ({})", tr("Color studio"), st.vault.colors.colors.len())
+            } else {
+                format!("{} · {}", tr("Color studio"), tr("Empty"))
+            }
+        }
+        "pomodoro" => {
+            if let Some(t) = &st.timer {
+                let left = soul_core::date::exact(t.left().as_secs() as i64);
+                let kind = if t.focus { tr("Focus") } else { tr("Timer") };
+                if t.paused.is_some() {
+                    format!("{kind} · {left} ({})", tr("Paused"))
+                } else {
+                    format!("{kind} · {left}")
+                }
+            } else {
+                format!("{} · {} {}/4", tr("Focus"), tr("Round"), st.pomo_round.max(1))
+            }
+        }
+        "weather" => {
+            if let Some(w) = &st.weather {
+                format!("{} · {}", degrees(st, w.temp), wind_speed(st, w.wind))
+            } else {
+                format!("{} · {}", tr("Weather"), tr("No location set"))
+            }
+        }
+        "clipboard" => format!("{} · {} {}", tr("Clipboard"), st.stash.items.len(), tr("items")),
+        "desktops" => {
+            let cur = st.desktops.current + 1;
+            let total = st.desktops.count.max(1);
+            if let Some(name) = st.desktops.names.get(st.desktops.current).filter(|n| !n.is_empty()) {
+                format!("{} · {cur}/{total} · {name}", tr("Virtual desktops"))
+            } else {
+                format!("{} · {cur}/{total}", tr("Virtual desktops"))
+            }
+        }
+        "dev-ports" => {
+            if st.dev_ports.is_empty() {
+                format!("{} · 0", tr("Localhost Dev Ports"))
+            } else {
+                let ports: Vec<String> = st.dev_ports.iter().take(3).map(|p| format!(":{}", p.port)).collect();
+                format!("{} · {} ({})", tr("Localhost Dev Ports"), st.dev_ports.len(), ports.join(", "))
+            }
+        }
+        "ai-agents" => {
+            let busy = st.busy_agents();
+            let all_n = st.agents.as_ref().map_or(0, Vec::len);
+            if let Some(first) = busy.first() {
+                if busy.len() == 1 {
+                    format!("{} · {}: {}", tr("AI Agents"), first.title, doing(first.phase))
+                } else {
+                    format!("{} · {} ({})", tr("AI Agents"), busy.len(), first.title)
+                }
+            } else if all_n > 0 {
+                format!("{} · {all_n}", tr("AI Agents"))
+            } else {
+                format!("{} · {}", tr("AI Agents"), tr("Idle"))
+            }
+        }
+        "battery" => {
+            if let Some(b) = &st.battery {
+                let sub = if b.charging {
+                    tr("Charging")
+                } else if b.plugged {
+                    tr("Plugged in")
+                } else {
+                    tr("On battery")
+                };
+                format!("{} · {}% · {sub}", tr("Power"), b.percent)
+            } else {
+                format!("{} · {}", tr("Power"), tr("AC Desktop"))
+            }
+        }
+        "media" => {
+            if let Some(t) = &st.track {
+                if t.artist.is_empty() {
+                    t.title.clone()
+                } else {
+                    format!("{} – {}", t.title, t.artist)
+                }
+            } else {
+                format!("{} · {}", tr("Now playing"), tr("Nothing is playing"))
+            }
+        }
+        "todo" => {
+            let left = st.todos.iter().filter(|t| !t.done).count();
+            format!("{} · {left} {}", tr("To do"), tr("left"))
+        }
+        "clock" => format!("{} · {}", st.clock(minutes(st.now)), soul_core::i18n::capital(&soul_core::i18n::long_date(st.today()))),
+        "calendar" => {
+            let evs = st.agenda(st.today());
+            if evs.is_empty() {
+                format!("{} · {}", tr("Today's agenda"), tr("Nothing planned today"))
+            } else {
+                let next = evs.iter().find(|(_, end, _, _, _)| *end > st.now).unwrap_or(&evs[0]);
+                let all_day = next.1 - next.0 >= 86_400 || (minutes(next.0) == 0 && (next.4.is_some() || (next.1 > next.0 && minutes(next.1) == 0)));
+                let when = if all_day { tr("All day").to_string() } else { st.clock(minutes(next.0)) };
+                format!("{} ({}) · {when} {}", tr("Today's agenda"), evs.len(), next.2)
+            }
+        }
+        "scratchpad" => {
+            let n = st.vault.notes.len();
+            if let Some(first) = st.vault.notes.first() {
+                let preview: String = first.body.chars().take(40).collect();
+                format!("{} ({n}) · {preview}", tr("Scratchpad"))
+            } else {
+                format!("{} · 0", tr("Scratchpad"))
+            }
+        }
+        "window-rescue" => {
+            let saved = st.rescue.snapshots.len();
+            if st.last_rescue_count > 0 {
+                format!("{} · {saved} · {} {}", tr("Window Rescue"), st.last_rescue_count, tr("windows rescued"))
+            } else {
+                format!("{} · {saved}", tr("Window Rescue"))
+            }
+        }
+        "snippets" => {
+            let n = st.snippets.items.len();
+            if let Some(first) = st.snippets.items.first() {
+                format!("{} ({n}) · {}", tr("Quick Snippets"), first.trigger)
+            } else {
+                format!("{} · 0", tr("Quick Snippets"))
+            }
+        }
+        "quick-toggles" => {
+            let on = active_quick_toggles(st);
+            if on.is_empty() {
+                format!("{} · {}", tr("Quick Toggles"), tr("Off"))
+            } else {
+                format!("{} · {}", tr("Quick Toggles"), on.join(", "))
+            }
+        }
+        other => soul_core::widgets::find(other).map_or_else(|| other.to_string(), |w| tr(w.name).to_string()),
     }
 }
 
@@ -532,9 +770,27 @@ fn card_island(f: &mut Flow, st: &State, id: &'static str) {
             f.text(&lbl, 12.5, 600, if n > 0 { c.text } else { c.dim });
         }
         "totp" => {
-            f.icon(g::KEY, 14.0, c.accent);
-            f.gap(6.0);
-            f.text("2FA", 12.5, 600, c.text);
+            let unix = soul_platform::util::now().max(0) as u64;
+            if let Some(acc) = st.totp_accounts.first() {
+                if st.is_totp_copied(&acc.id) {
+                    f.icon(g::CHECK, 14.0, c.good);
+                    f.gap(6.0);
+                    f.text(tr("Copied"), 12.5, 600, c.good);
+                } else if let Some((code, rem)) = acc.code_at(unix) {
+                    let urgent = rem <= 5;
+                    f.icon(g::KEY, 14.0, if urgent { c.warn } else { c.accent });
+                    f.gap(6.0);
+                    f.sized(&spaced(&code), "888 888", 12.5, 600, if urgent { c.warn } else { c.text });
+                } else {
+                    f.icon(g::KEY, 14.0, c.accent);
+                    f.gap(6.0);
+                    f.text(&format!("{}", st.totp_accounts.len()), 12.5, 600, c.text);
+                }
+            } else {
+                f.icon(g::KEY, 14.0, c.dim);
+                f.gap(6.0);
+                f.text("2FA", 12.5, 600, c.dim);
+            }
         }
         "updates" => {
             let n = st.app_updates.len();
@@ -708,17 +964,56 @@ fn card_island(f: &mut Flow, st: &State, id: &'static str) {
             f.gap(6.0);
             f.text(&format!("{left}"), 12.5, 600, c.text);
         }
+        "clock" => {
+            f.icon(g::CLOCK, 14.0, c.accent);
+            f.gap(6.0);
+            let time = st.clock(minutes(st.now));
+            let like = if st.h24() { "23:59" } else { "12:59 PM" };
+            f.sized(&time, like, 12.5, 600, c.text);
+        }
+        "calendar" => {
+            let evs = st.agenda(st.today());
+            let next_timed = evs.iter().find(|(start, end, _, _, own)| {
+                let all_day = end - start >= 86_400 || (minutes(*start) == 0 && (own.is_some() || (*end > *start && minutes(*end) == 0)));
+                !all_day && *end > st.now
+            });
+            f.icon(g::CALENDAR, 14.0, if evs.is_empty() { c.dim } else { c.accent });
+            f.gap(6.0);
+            if let Some((start, _, _, _, _)) = next_timed {
+                let time = st.clock(minutes(*start));
+                let like = if st.h24() { "23:59" } else { "12:59 PM" };
+                f.sized(&time, like, 12.5, 600, c.text);
+            } else {
+                f.text(&format!("{}", evs.len()), 12.5, 600, if evs.is_empty() { c.dim } else { c.text });
+            }
+        }
+        "scratchpad" => {
+            let n = st.vault.notes.len();
+            f.icon(g::NOTE, 14.0, if n > 0 { c.accent } else { c.dim });
+            f.gap(6.0);
+            f.text(&format!("{n}"), 12.5, 600, if n > 0 { c.text } else { c.dim });
+        }
+        "window-rescue" => {
+            let saved = st.rescue.snapshots.len();
+            f.icon(g::WINDOW, 14.0, if saved > 0 { c.accent } else { c.dim });
+            f.gap(6.0);
+            f.text(&format!("{saved}"), 12.5, 600, if saved > 0 { c.text } else { c.dim });
+        }
+        "snippets" => {
+            let n = st.snippets.items.len();
+            f.icon(g::TEXT, 14.0, if n > 0 { c.accent } else { c.dim });
+            f.gap(6.0);
+            f.text(&format!("{n}"), 12.5, 600, if n > 0 { c.text } else { c.dim });
+        }
+        "quick-toggles" => {
+            let active = active_quick_toggles(st).len();
+            f.icon(g::SETTINGS, 14.0, if active > 0 { c.accent } else { c.dim });
+            f.gap(6.0);
+            f.text(&format!("{active}/5"), 12.5, 600, if active > 0 { c.text } else { c.dim });
+        }
         other => {
-            let (gl, lbl) = match other {
-                "quick-toggles" => (g::SETTINGS, tr("Quick Toggles")),
-                "window-rescue" => (g::WINDOW, tr("Window Rescue")),
-                "clock" => (g::CLOCK, tr("Clock")),
-                "scratchpad" => (g::NOTE, tr("Scratchpad")),
-                "calendar" => (g::CALENDAR, tr("Agenda")),
-                "snippets" => (g::TEXT, tr("Snippets")),
-                _ => (g::BOARD, soul_core::widgets::find(other).map_or(other, |w| tr(w.name))),
-            };
-            f.icon(gl, 14.0, c.accent);
+            let lbl = soul_core::widgets::find(other).map_or(other, |w| tr(w.name));
+            f.icon(g::BOARD, 14.0, c.accent);
             f.gap(6.0);
             f.text(lbl, 12.5, 600, c.text);
         }
@@ -1101,10 +1396,28 @@ pub fn code(ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use soul_core::config::{Config, Island};
+    use soul_core::widgets::CATALOG;
+
     #[test]
     fn codes_are_split_in_half() {
-        assert_eq!(super::spaced("482913"), "482 913");
-        assert_eq!(super::spaced("1234"), "1234");
-        assert_eq!(super::spaced("AB-12-CD"), "AB-12-CD");
+        assert_eq!(spaced("482913"), "482 913");
+        assert_eq!(spaced("1234"), "1234");
+        assert_eq!(spaced("AB-12-CD"), "AB-12-CD");
+    }
+
+    #[test]
+    fn every_card_island_has_non_empty_detail() {
+        let st = State::new(Config::default(), soul_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        let mut count = 0;
+        for spec in CATALOG {
+            if let Island::Card(id) = spec.bar_island() {
+                count += 1;
+                let text = detail(&st, Island::Card(id));
+                assert!(!text.is_empty(), "empty detail/tooltip for Island::Card({id:?})");
+            }
+        }
+        assert_eq!(count, 24);
     }
 }
