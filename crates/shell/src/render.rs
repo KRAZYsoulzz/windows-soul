@@ -609,8 +609,26 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         mic_device: "m1".into(),
         mic_devices: vec![dev("m1", "Studio USB Mic", false)],
     };
-    let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
-    let bt = |n: &str, connected, battery| os::net::Bluetooth { id: n.to_lowercase(), name: n.into(), connected, battery };
+    let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi {
+        ssid: s.into(),
+        signal,
+        secure,
+        security: if secure { os::net::WifiSecurity::Wpa3Sae } else { os::net::WifiSecurity::Open },
+        cipher: if secure { os::net::WifiCipher::Aes } else { os::net::WifiCipher::None },
+        known,
+        connected,
+        profile: if known { s.into() } else { String::new() },
+    };
+    let bt = |n: &str, connected, battery, transport| os::net::Bluetooth {
+        id: n.to_lowercase(),
+        ble_id: None,
+        name: n.into(),
+        address: String::new(),
+        container_id: String::new(),
+        transport,
+        connected,
+        battery,
+    };
     st.net = os::net::Net {
         online: true,
         name: "Lighthouse".into(),
@@ -623,7 +641,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         networks: vec![wifi("Lighthouse", 90, true, true, true), wifi("Harbour Guest", 70, false, false, false), wifi("Library", 40, true, false, false)],
         blocked: false,
         failed: Some("Harbour Guest".into()),
-        devices: vec![bt("Headphones", true, Some(80)), bt("Keyboard", false, None)],
+        devices: vec![bt("Headphones", true, Some(80), os::net::BluetoothTransport::ClassicAudio), bt("Keyboard", false, None, os::net::BluetoothTransport::Ble)],
     };
     st.wifi_ask = Some("Library".into());
     st.battery = Some(os::power::Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: Some(312) });

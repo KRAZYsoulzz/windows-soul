@@ -246,9 +246,8 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::MicDevice(id));
                 self.dirty |= topic::SOUND;
             }
-            Act::BluetoothToggle(id, name, on) => {
-                let _ = self.to.net.send(net::Cmd::BluetoothToggle(id, name.clone(), on));
-                self.say("Bluetooth", &format!("{name}: {}", if on { tr("Connecting…") } else { tr("Disconnecting…") }));
+            Act::BluetoothToggle(address, name, on) => {
+                let _ = self.to.net.send(net::Cmd::BluetoothToggle(address, name, on));
                 self.dirty |= topic::NET;
             }
 
@@ -449,6 +448,16 @@ impl App {
                     self.st.wifi_ask = None;
                     let _ = self.to.net.send(net::Cmd::Connect(ssid, None));
                 }
+            }
+            Act::ForgetWifi(profile) => {
+                let matches_ask = self.st.wifi_ask.as_deref() == Some(profile.as_str())
+                    || self.st.net.networks.iter().any(|w| (w.profile == profile || w.ssid == profile) && self.st.wifi_ask.as_deref() == Some(w.ssid.as_str()));
+                if matches_ask {
+                    self.st.wifi_ask = None;
+                    self.set_field(None);
+                }
+                let _ = self.to.net.send(net::Cmd::Forget(profile));
+                self.dirty |= topic::NET;
             }
             Act::Disconnect => {
                 let _ = self.to.net.send(net::Cmd::Disconnect);

@@ -263,7 +263,7 @@ impl App {
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
             media: media::start(link.post(Msg::Track)),
-            net: net::start(link.post(Msg::Net)),
+            net: net::start(link.post(Msg::Net), link.post(Msg::BluetoothToggled)),
             notes: notify::start(link.post(Msg::Notes)),
             light: power::brightness(link.post(Msg::Screens)),
             stats: jobs::stats(&link),
@@ -957,6 +957,11 @@ impl App {
                 if st.net != n {
                     st.net = n;
                     self.dirty |= topic::NET;
+                }
+            }
+            Msg::BluetoothToggled(outcome) => {
+                if outcome.started {
+                    self.say("Bluetooth", &format!("{}: {}", outcome.name, if outcome.connect { tr("Connecting…") } else { tr("Disconnecting…") }));
                 }
             }
             Msg::Screens(v) => {

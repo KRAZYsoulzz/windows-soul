@@ -64,7 +64,7 @@ fn main() {
                 wait(900);
             }
             "net" => {
-                let tx = net::start(show("net"));
+                let tx = net::start(show("net"), show("bt-toggle"));
                 let _ = tx.send(net::Cmd::Scan);
                 wait(4000);
             }
