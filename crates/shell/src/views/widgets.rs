@@ -78,7 +78,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
             return;
         }
-        What::Widget(i) => *i,
+        What::Widget(i) => i.clone(),
         _ => return,
     };
     match i {

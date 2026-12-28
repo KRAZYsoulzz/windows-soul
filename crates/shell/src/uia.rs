@@ -74,15 +74,15 @@ fn snap(win: isize) -> Rc<Snap> {
 
 // Numbers for places: the surface, whether it is the scrolled part, and which one in it.
 const GROUP: usize = 0x7ffff;
-fn surface_no(s: Slot) -> usize {
+fn surface_no(s: &Slot) -> usize {
     match s {
         Slot::Menu => 1,
         Slot::Sheet => 2,
         Slot::Pop => 3,
-        Slot::Bar(i) => 4 + Island::ALL.iter().position(|x| *x == i).unwrap_or(0),
+        Slot::Bar(i) => 4 + Island::ALL.iter().position(|x| x == i).unwrap_or(0),
     }
 }
-fn encode(s: Slot, p: Place) -> usize {
+fn encode(s: &Slot, p: Place) -> usize {
     let (body, n) = match p {
         Place::Chrome(n) => (0, n),
         Place::Body(n) => (1, n),
@@ -94,7 +94,7 @@ pub fn decode(id: usize) -> Option<(Slot, Place)> {
         1 => Slot::Menu,
         2 => Slot::Sheet,
         3 => Slot::Pop,
-        n => Slot::Bar(*Island::ALL.get(n.checked_sub(4)?)?),
+        n => Slot::Bar(Island::ALL.get(n.checked_sub(4)?)?.clone()),
     };
     let n = id & 0x3ffff;
     Some((slot, if id >> 19 & 1 == 1 { Place::Body(n) } else { Place::Chrome(n) }))
@@ -104,10 +104,10 @@ pub fn decode(id: usize) -> Option<(Slot, Place)> {
 pub fn publish(a: &App) {
     let all = a.screens.iter().map(|s| {
         let mut out = Snap::default();
-        let slots = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().chain(s.bar.iter().map(|b| Slot::Bar(b.0)));
+        let slots = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().chain(s.bar.iter().map(|b| Slot::Bar(b.0.clone())));
         for slot in slots {
-            let Some(f) = s.surface(slot).filter(|_| !matches!(slot, Slot::Bar(i) if !s.side.shows(i))) else { continue };
-            let group = surface_no(slot) << 20 | GROUP;
+            let Some(f) = s.surface(&slot).filter(|_| !matches!(&slot, Slot::Bar(i) if !s.side.shows(i))) else { continue };
+            let group = surface_no(&slot) << 20 | GROUP;
             let px = |r: Rect| crate::surface::px(r, s.scale);
             let node = Node { id: group, parent: 0, name: crate::views::title(&a.st, &f.what), role: None, r: px(f.rect), value: 0.0, text: None, secret: false, hidden: false };
             out.nodes.push(node.clone());
@@ -117,7 +117,7 @@ pub fn publish(a: &App) {
                     Act::Field(x) => Some(x),
                     _ => None,
                 };
-                let id = encode(slot, p);
+                let id = encode(&slot, p);
                 if field.is_some() && field == a.st.field {
                     out.focus = id;
                 }
@@ -135,8 +135,8 @@ pub fn publish(a: &App) {
                 });
             }
         }
-        if let Some((_, slot, p)) = a.focus.filter(|f| f.0 == s.input) {
-            out.focus = encode(slot, p);
+        if let Some((_, slot, p)) = a.focus.as_ref().filter(|f| f.0 == s.input) {
+            out.focus = encode(slot, *p);
         }
         (s.input, Rc::new(out))
     });
@@ -172,10 +172,10 @@ fn listening() -> bool {
 }
 /// The keyboard is somewhere else now.
 pub fn focused(a: &App) {
-    let Some((win, slot, p)) = a.focus else { return };
+    let Some((win, slot, p)) = &a.focus else { return };
     if listening() {
         publish(a);
-        let it: IRawElementProviderSimple = Item { win, id: encode(slot, p) }.into();
+        let it: IRawElementProviderSimple = Item { win: *win, id: encode(slot, *p) }.into();
         unsafe {
             let _ = UiaRaiseAutomationEvent(&it, UIA_AutomationFocusChangedEventId);
         }
@@ -462,10 +462,10 @@ mod tests {
     use super::*;
     #[test]
     fn numbers_lead_back_to_places() {
-        let slots = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().chain(Island::ALL.iter().map(|i| Slot::Bar(*i)));
+        let slots = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().chain(Island::ALL.iter().map(|i| Slot::Bar(i.clone())));
         for s in slots {
             for p in [Place::Chrome(0), Place::Chrome(7), Place::Body(0), Place::Body(900)] {
-                assert_eq!(decode(encode(s, p)), Some((s, p)));
+                assert_eq!(decode(encode(&s, p)), Some((s.clone(), p)));
             }
         }
         assert_eq!(decode(0), None);

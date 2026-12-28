@@ -18,7 +18,7 @@ pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
     let order = &st.cfg.bar.order;
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
-    let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
+    let mut items: Vec<_> = order.iter().map(|i| Item { kind: i.clone(), w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, i).0 } }).collect();
     // The apps take what the others leave.
     let n = st.tasks.len();
     loop {
@@ -30,30 +30,30 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         }
         // Too tight: apps matter more than the widgets, and those furthest from the pill go first.
         let far = |i: &Item<Island>| order.iter().position(|o| *o == i.kind).unwrap_or(mid).abs_diff(mid);
-        let Some(out) = items.iter().filter(|i| !i.kind.fixed()).max_by_key(|i| far(i)).map(|i| i.kind) else { break };
+        let Some(out) = items.iter().filter(|i| !i.kind.fixed()).max_by_key(|i| far(i)).map(|i| i.kind.clone()) else { break };
         items.retain(|i| i.kind != out);
     }
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
-        i.w = bar::size(st, sh, *ctx, Island::Apps).0;
+        i.w = bar::size(st, sh, *ctx, &Island::Apps).0;
     }
     let mut placed = row(&items, ctx.w, GAP);
-    if let Some((i, s)) = grown {
+    if let Some((i, s)) = &grown {
         // A panel stays over its island, and one from the side opens away from the pill.
-        let at = order.iter().position(|o| *o == i).unwrap_or(mid);
+        let at = order.iter().position(|o| o == i).unwrap_or(mid);
         let hold = match at.cmp(&mid) {
             Ordering::Less => 1.0,
             Ordering::Equal => 0.5,
             Ordering::Greater => 0.0,
         };
-        placed = grow(&placed, i, s.0, hold, ctx.w, GAP, MARGIN);
+        placed = grow(&placed, i.clone(), s.0, hold, ctx.w, GAP, MARGIN);
     }
     let bottom = st.cfg.bar.edge == Edge::Bottom;
     let line = if bottom { ctx.h - MARGIN - bar::PILL_H / 2.0 } else { MARGIN + bar::PILL_H / 2.0 };
     let place = |p: Placed<Island>| {
         let rest = if p.kind == Island::Pill { bar::PILL_H } else { bar::H };
-        let h = match grown {
-            Some((i, s)) if i == p.kind => s.1,
-            _ if p.kind == Island::Pill => bar::size(st, sh, *ctx, Island::Pill).1,
+        let h = match &grown {
+            Some((i, s)) if *i == p.kind => s.1,
+            _ if p.kind == Island::Pill => bar::size(st, sh, *ctx, &Island::Pill).1,
             _ => bar::H,
         };
         // Panels grow away from the edge.
@@ -99,11 +99,11 @@ mod tests {
         for (w, h) in [(1920.0, 1080.0), (2560.0, 1440.0), (1366.0, 768.0), (1080.0, 1920.0)] {
             for grown in [None, Some((Island::Pill, (456.0, 700.0))), Some((Island::Status, (384.0, 500.0)))] {
                 let (mut ctx, st) = screen(w, h);
-                let v = islands(&st, &sh, &mut ctx, grown);
+                let v = islands(&st, &sh, &mut ctx, grown.clone());
                 assert!(v.iter().any(|i| i.0 == Island::Pill));
-                if let Some((i, s)) = grown {
-                    let r = v.iter().find(|x| x.0 == i).unwrap().1;
-                    assert_eq!((r.w, r.h), s);
+                if let Some((i, s)) = &grown {
+                    let r = v.iter().find(|x| x.0 == *i).unwrap().1;
+                    assert_eq!((r.w, r.h), *s);
                 }
                 for (i, r) in &v {
                     assert!(r.x >= 0.0 && r.right() <= w && r.y >= 0.0 && r.bottom() <= h, "{i:?} {r:?} on {w}x{h}");

@@ -55,8 +55,8 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
     }
 }
 
-pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
-    let h = if i == Island::Pill { pill_height(st) } else { H };
+pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: &Island) -> (f32, f32) {
+    let h = if *i == Island::Pill { pill_height(st) } else { H };
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
     island(&mut f, st, ctx, i);
     (f.x.ceil(), h)
@@ -67,23 +67,23 @@ fn pill_height(st: &State) -> f32 {
         _ => PILL_H,
     }
 }
-pub fn draw(ui: &mut Ui, i: Island) {
+pub fn draw(ui: &mut Ui, i: &Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
     let sh = ui.p.shared();
     if let Some(whole) = whole(st, i) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
-        s.alt = if i.fixed() { Act::Open(What::Menu(Menu::Bar)) } else { Act::Open(What::Menu(Menu::BarIsland(i))) };
+        s.alt = if i.fixed() { Act::Open(What::Menu(Menu::Bar)) } else { Act::Open(What::Menu(Menu::BarIsland(i.clone()))) };
         s.detail = detail(st, i);
-        s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
+        s.take = st.shot.map(|s| s.id).filter(|_| *i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
-        s.tip = (i == Island::Ai && st.cfg.ai.detail == Detail::Rings).then(|| s.detail.clone());
+        s.tip = (*i == Island::Ai && st.cfg.ai.detail == Detail::Rings).then(|| s.detail.clone());
     }
     island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h }, st, ctx, i);
 }
 
 /// What an island says, in words.
-fn detail(st: &State, i: Island) -> String {
+fn detail(st: &State, i: &Island) -> String {
     let s = &st.stats;
     match i {
         Island::Memory if s.mem_total > 0 => format!("{}, {}", percent(s.mem_used as f32 / s.mem_total as f32), bytes(s.mem_used)),
@@ -105,13 +105,18 @@ fn detail(st: &State, i: Island) -> String {
             what + &all.join(", ")
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Card(id) => {
+            let (base, inst) = soul_core::widgets::parse_card_id(id);
+            let key = inst.unwrap_or(base);
+            st.custom_data.get(key).or_else(|| st.custom_data.get(base)).map_or_else(String::new, |d| d.value.clone())
+        }
         _ => String::new(),
     }
 }
 
 /// Islands that are one big button: what they are called and what they open.
-fn whole(st: &State, i: Island) -> Option<(String, Act)> {
-    let w = |s: &'static str| Some((tr(s).to_string(), Act::Toggle(What::Widget(i))));
+fn whole(st: &State, i: &Island) -> Option<(String, Act)> {
+    let w = |s: &'static str| Some((tr(s).to_string(), Act::Toggle(What::Widget(i.clone()))));
     match i {
         Island::Pill => Some(match st.pill() {
             Pill::Toast => {
@@ -150,7 +155,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Wallpaper => w("Wallpaper"),
         Island::Board => Some((tr("Widgets").to_string(), Act::Toggle(What::Board))),
         Island::Card(id) => {
-            let name = soul_core::widgets::find(id).map_or(id, |s| tr(s.name)).to_string();
+            let name = soul_core::widgets::find_runtime(&st.custom_widgets, id).map_or_else(|| id.clone(), |s| soul_core::i18n::tr_str(&s.name).to_string());
             Some((name, Act::Toggle(super::catalog::open_target(id))))
         }
         Island::Status | Island::Apps => None,
@@ -255,7 +260,7 @@ pub fn battery_glyph(b: &soul_platform::power::Battery) -> char {
     }
 }
 
-fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
+fn island(f: &mut Flow, st: &State, ctx: Ctx, i: &Island) {
     let c = f.c;
     let day = Date::of(st.now);
     match i {
@@ -503,9 +508,44 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     f.gap(14.0);
 }
 
-/// Live compact glass bar pill for any of the curated catalog widgets pinned to the bar.
-fn card_island(f: &mut Flow, st: &State, id: &'static str) {
+/// Live compact glass bar pill for any built-in, custom, or multi-instance widget pinned to the bar.
+fn card_island(f: &mut Flow, st: &State, raw_id: &str) {
     let c = f.c;
+    let (id, inst) = soul_core::widgets::parse_card_id(raw_id);
+    if id.starts_with(soul_core::custom_widgets::CUSTOM_PREFIX) {
+        let def = st.custom_widgets.iter().find(|d| d.id == id);
+        let data = inst.and_then(|k| st.custom_data.get(k)).or_else(|| st.custom_data.get(id));
+        let glyph = def.map_or(g::BOARD, |d| super::catalog::custom_glyph(&d.icon));
+        let dot_col = data.map(|d| match d.tone {
+            soul_core::custom_widgets::StatusTone::Good => c.good,
+            soul_core::custom_widgets::StatusTone::Warn => c.warn,
+            soul_core::custom_widgets::StatusTone::Bad => c.bad,
+            soul_core::custom_widgets::StatusTone::Neutral => c.accent,
+        });
+        if let Some(col) = dot_col {
+            f.add(9.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.6, col));
+            f.gap(5.0);
+        } else {
+            f.icon(glyph, 14.0, c.dim);
+            f.gap(6.0);
+        }
+        let prefix = def.map(|d| d.layout.bar_label.as_str()).filter(|s| !s.is_empty());
+        let txt: String = if let Some(d) = data {
+            if d.error.is_some() {
+                prefix.unwrap_or(&d.title).chars().take(14).collect()
+            } else {
+                let v = if !d.value.is_empty() { &d.value } else { &d.title };
+                match prefix {
+                    Some(p) => format!("{p} {v}").chars().take(20).collect(),
+                    None => v.chars().take(18).collect(),
+                }
+            }
+        } else {
+            def.map_or(id, |d| d.name.as_str()).chars().take(16).collect()
+        };
+        f.text(&txt, 12.5, 600, c.text);
+        return;
+    }
     match id {
         "audio-mixer" => {
             f.icon(volume_glyph(st), 14.5, if st.sound.muted { c.dim } else { c.accent });
@@ -709,18 +749,20 @@ fn card_island(f: &mut Flow, st: &State, id: &'static str) {
             f.text(&format!("{left}"), 12.5, 600, c.text);
         }
         other => {
+            let pinned_inst = inst.and_then(|k| st.cfg.board.widgets.iter().find(|w| w.instance_id == k));
+            let custom_lbl = pinned_inst.and_then(|w| w.settings.get("label")).filter(|s| !s.trim().is_empty());
             let (gl, lbl) = match other {
-                "quick-toggles" => (g::SETTINGS, tr("Quick Toggles")),
-                "window-rescue" => (g::WINDOW, tr("Window Rescue")),
-                "clock" => (g::CLOCK, tr("Clock")),
-                "scratchpad" => (g::NOTE, tr("Scratchpad")),
-                "calendar" => (g::CALENDAR, tr("Agenda")),
-                "snippets" => (g::TEXT, tr("Snippets")),
-                _ => (g::BOARD, soul_core::widgets::find(other).map_or(other, |w| tr(w.name))),
+                "quick-toggles" => (g::SETTINGS, tr("Quick Toggles").to_string()),
+                "window-rescue" => (g::WINDOW, tr("Window Rescue").to_string()),
+                "clock" => (g::CLOCK, custom_lbl.cloned().unwrap_or_else(|| tr("Clock").to_string())),
+                "scratchpad" => (g::NOTE, tr("Scratchpad").to_string()),
+                "calendar" => (g::CALENDAR, tr("Agenda").to_string()),
+                "snippets" => (g::TEXT, tr("Snippets").to_string()),
+                _ => (g::BOARD, custom_lbl.cloned().unwrap_or_else(|| soul_core::widgets::find(other).map_or_else(|| other.to_string(), |w| tr(w.name).to_string()))),
             };
             f.icon(gl, 14.0, c.accent);
             f.gap(6.0);
-            f.text(lbl, 12.5, 600, c.text);
+            f.text(&lbl, 12.5, 600, c.text);
         }
     }
 }

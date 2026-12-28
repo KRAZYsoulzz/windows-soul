@@ -3,7 +3,8 @@
 use super::bar::{degrees, greeting, level_color, limit, load_color, music_color, percent, sky_glyph, speed, utc, wind_speed};
 use crate::state::*;
 use crate::ui::*;
-use soul_core::config::{Island, WidgetSize};
+use soul_core::config::{Island, PinnedWidget, Units, WidgetSize};
+use soul_core::custom_widgets::{CustomWidgetDef, LayoutTemplate, StatusTone};
 use soul_core::date::{countdown, minutes, span, Date};
 use soul_core::i18n::{capital, long_date, tr};
 use soul_core::widgets;
@@ -12,9 +13,34 @@ use soul_platform::ambient::Soundscape;
 use soul_platform::power::Mode;
 use std::rc::Rc;
 
+/// Map an optional custom widget icon name to a Segoe Fluent glyph.
+pub fn custom_glyph(name: &str) -> char {
+    match name {
+        "globe" | "web" | "rss" | "feed" => g::GLOBE,
+        "code" | "git" | "ci" => g::CODE,
+        "bolt" | "zap" | "alert" => g::BOLT,
+        "bell" | "notify" => g::BELL,
+        "clock" | "time" => g::CLOCK,
+        "sun" | "weather" => g::SUN,
+        "shield" | "lock" => g::SHIELD,
+        "file" | "json" => g::FILE,
+        "terminal" | "cmd" | "command" => g::WINDOW,
+        "check" | "status" => g::CHECK,
+        "home" => g::HOME,
+        "cpu" => g::CPU,
+        "disk" => g::DISK,
+        "trophy" => g::TROPHY,
+        _ => g::BOARD,
+    }
+}
+
 /// Which full panel or live popover opens when clicking a widget card (in Gallery, Board, or Bar).
-pub fn open_target(id: &'static str) -> What {
-    match id {
+pub fn open_target(id: &str) -> What {
+    let (base, inst) = widgets::parse_card_id(id);
+    if inst.is_some() {
+        return What::Card(id.to_string());
+    }
+    match base {
         "cpu" => What::Widget(Island::Cpu),
         "gpu" => What::Widget(Island::Gpu),
         "memory" => What::Widget(Island::Memory),
@@ -38,22 +64,30 @@ pub fn open_target(id: &'static str) -> What {
         "updates" => What::AppsMgr,
         "tweaks" => What::Settings(Page::Tweaks),
         "media" | "todo" | "calendar" => What::Home,
-        _ => What::Card(id),
+        _ => What::Card(id.to_string()),
     }
 }
 
 /// Floating glass popover dimensions when a `What::Card` widget opens from the bar or gallery.
 pub fn card_size(id: &str) -> (f32, f32) {
-    match id {
+    let (base, _) = widgets::parse_card_id(id);
+    match base {
         "quick-toggles" | "scratchpad" | "dev-ports" | "snippets" | "color-studio" => (420.0, 240.0),
+        s if s.starts_with(soul_core::custom_widgets::CUSTOM_PREFIX) => (400.0, 224.0),
         _ => (380.0, 196.0),
     }
 }
 
 /// Render a standalone floating glass card for any widget (`What::Card`).
-pub fn draw_card_panel(ui: &mut Ui, id: &'static str) {
+pub fn draw_card_panel(ui: &mut Ui, id: &str) {
     let r = ui.p.area();
-    draw_widget(ui, id, r, WidgetSize::Wide);
+    let (base, inst) = widgets::parse_card_id(id);
+    let pinned = if let Some(inst_id) = inst {
+        ui.st.cfg.board.widgets.iter().find(|w| w.instance_id == inst_id).cloned().unwrap_or_else(|| PinnedWidget::new(base, inst_id, WidgetSize::Wide))
+    } else {
+        ui.st.cfg.board.widgets.iter().find(|w| w.id == base).cloned().unwrap_or_else(|| PinnedWidget::new(base, base, WidgetSize::Wide))
+    };
+    draw_widget(ui, &pinned, r, WidgetSize::Wide);
 }
 
 fn header(ui: &mut Ui, a: &mut Rect, glyph: char, title: &str, right: &str) {
@@ -69,8 +103,11 @@ fn header(ui: &mut Ui, a: &mut Rect, glyph: char, title: &str, right: &str) {
     ui.text(title, h, 13.0, 600, c.text);
 }
 
-pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
+pub fn draw_widget(ui: &mut Ui, pinned: &PinnedWidget, r: Rect, size: WidgetSize) {
     let (st, c) = (ui.st, ui.c);
+    let id = pinned.id.as_str();
+    let settings = &pinned.settings;
+    let custom_label = settings.get("label").map(String::as_str).filter(|s| !s.trim().is_empty());
     let mut a = r.inset(14.0, 12.0);
     let large = size == WidgetSize::Large;
     let compact = size == WidgetSize::Compact;
@@ -120,8 +157,10 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             ui.spot(r, tr("Memory"), 18.0, Act::Open(What::Widget(Island::Memory))).glow = None;
         }
         "disks" => {
-            header(ui, &mut a, g::DISK, tr("Disks"), "");
-            for d in st.stats.disks.iter().take(if large { 5 } else { 2 }) {
+            let drive_filter = settings.get("drive").map(|s| s.trim().trim_end_matches(':').to_ascii_uppercase()).filter(|s| !s.is_empty());
+            header(ui, &mut a, g::DISK, custom_label.unwrap_or(tr("Disks")), drive_filter.as_deref().unwrap_or(""));
+            let filtered: Vec<_> = st.stats.disks.iter().filter(|d| drive_filter.as_ref().is_none_or(|f| d.letter.to_ascii_uppercase().to_string() == *f)).take(if large { 5 } else { 2 }).collect();
+            for d in filtered {
                 let mut row = a.cut_top(38.0);
                 let mut t = row.cut_top(18.0);
                 ui.right(&format!("{} {}", bytes(d.free), tr("free")), t.cut_right(96.0), 11.5, 400, c.dim);
@@ -133,7 +172,9 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 ui.p.fill(rect(b.x, b.y, (b.w * frac).max(6.0), b.h), 3.0, load_color(&c, frac));
                 a.cut_top(4.0);
             }
-            ui.spot(r, tr("Disks"), 18.0, Act::Open(What::Widget(Island::Disk))).glow = None;
+            if !st.board_edit {
+                ui.spot(r, tr("Disks"), 18.0, Act::Open(What::Widget(Island::Disk))).glow = None;
+            }
         }
         "network" => {
             let ping = st.pings.back().map_or_else(String::new, |m| format!("{m} ms"));
@@ -273,13 +314,31 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
         // 12–18: PRODUCTIVITY & TIME
         // ══════════════════════════════════════════════════════════════════════
         "clock" => {
-            ui.text(&greeting(st), a.cut_top(18.0), 12.0, 600, c.accent);
+            let tz_secs = settings.get("tz_offset").and_then(|s| parse_tz_offset_secs(s));
+            let ts = match tz_secs {
+                Some(off) => utc(st) + off,
+                None => st.now,
+            };
+            let h24 = match settings.get("format").map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+                Some("24h" | "24") => true,
+                Some("12h" | "12") => false,
+                _ => st.h24(),
+            };
+            let top_lbl = match (custom_label, settings.get("tz_offset").filter(|s| !s.trim().is_empty())) {
+                (Some(lbl), Some(tz)) => format!("{lbl} · UTC{tz}"),
+                (Some(lbl), None) => lbl.to_string(),
+                (None, Some(tz)) => format!("UTC{tz}"),
+                (None, None) => greeting(st),
+            };
+            ui.text(&top_lbl, a.cut_top(18.0), 12.0, 600, c.accent);
             a.cut_top(4.0);
-            ui.text(&st.clock(minutes(st.now)), a.cut_top(42.0), 34.0, 600, c.text);
-            ui.text(&capital(&long_date(st.today())), a.cut_top(20.0), 12.5, 400, c.dim);
-            if let Some(t) = &st.timer {
-                let left = countdown(t.left().as_secs_f32().ceil() as i64);
-                ui.text(&format!("{} · {left}", if t.focus { tr("Focus") } else { tr("Timer") }), a.cut_bottom(18.0), 11.5, 600, c.accent);
+            ui.text(&soul_core::date::clock(minutes(ts), h24), a.cut_top(42.0), 34.0, 600, c.text);
+            ui.text(&capital(&long_date(Date::of(ts))), a.cut_top(20.0), 12.5, 400, c.dim);
+            if tz_secs.is_none() {
+                if let Some(t) = &st.timer {
+                    let left = countdown(t.left().as_secs_f32().ceil() as i64);
+                    ui.text(&format!("{} · {left}", if t.focus { tr("Focus") } else { tr("Timer") }), a.cut_bottom(18.0), 11.5, 600, c.accent);
+                }
             }
         }
         "pomodoro" => {
@@ -517,29 +576,54 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             }
         }
         "weather" => {
-            let town = st.cfg.weather.town.as_ref().map_or(tr("Weather"), |t| t.name.as_str());
-            if let Some(w) = &st.weather {
-                header(ui, &mut a, g::SUN, town, &wind_speed(st, w.wind));
+            let has_custom_loc =
+                settings.get("city").is_some_and(|s| !s.trim().is_empty()) || (settings.get("lat").is_some_and(|s| !s.trim().is_empty()) && settings.get("lon").is_some_and(|s| !s.trim().is_empty()));
+            let units_override = match settings.get("units").map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+                Some("f" | "fahrenheit") => Some(Units::Fahrenheit),
+                Some("c" | "celsius") => Some(Units::Celsius),
+                _ => None,
+            };
+            let fmt_deg = |t: f32| match units_override {
+                Some(Units::Fahrenheit) => format!("{}°", (t * 1.8 + 32.0).round() as i32),
+                Some(Units::Celsius) => format!("{}°", t.round() as i32),
+                None => degrees(st, t),
+            };
+            let fmt_wind = |kmh: f32| match units_override {
+                Some(Units::Fahrenheit) => format!("{:.0} mph", kmh * 0.621_371),
+                Some(Units::Celsius) => format!("{:.0} km/h", kmh),
+                None => wind_speed(st, kmh),
+            };
+            let town = custom_label
+                .or_else(|| settings.get("city").map(String::as_str).filter(|s| !s.trim().is_empty()))
+                .or_else(|| st.cfg.weather.town.as_ref().map(|t| t.name.as_str()))
+                .unwrap_or(tr("Weather"));
+            let w_opt = if has_custom_loc { st.instance_weather.get(&pinned.instance_id) } else { st.weather.as_ref() };
+            if let Some(w) = w_opt {
+                header(ui, &mut a, g::SUN, town, &fmt_wind(w.wind));
                 let mut row = a.cut_top(54.0);
                 ui.text(sky_glyph(w.sky, w.day), row.cut_left(44.0), 30.0, 400, c.text);
-                ui.text(&degrees(st, w.temp), row.cut_left(92.0), 32.0, 600, c.text);
-                ui.text(&format!("{} {}", tr("Feels like"), degrees(st, w.feels)), rect(row.x, row.y + 8.0, row.w, 18.0), 12.0, 400, c.dim);
+                ui.text(&fmt_deg(w.temp), row.cut_left(92.0), 32.0, 600, c.text);
+                ui.text(&format!("{} {}", tr("Feels like"), fmt_deg(w.feels)), rect(row.x, row.y + 8.0, row.w, 18.0), 12.0, 400, c.dim);
                 if let Some(today) = w.days.first() {
-                    ui.text(&format!("{} {} · {} {}", tr("High"), degrees(st, today.2), tr("Low"), degrees(st, today.1)), rect(row.x, row.y + 28.0, row.w, 18.0), 11.5, 400, c.faint);
+                    ui.text(&format!("{} {} · {} {}", tr("High"), fmt_deg(today.2), tr("Low"), fmt_deg(today.1)), rect(row.x, row.y + 28.0, row.w, 18.0), 11.5, 400, c.faint);
                 }
                 if !w.days.is_empty() && !compact {
                     a.cut_top(6.0);
                     let cols = a.cut_top(36.0).columns(w.days.len().min(5), 6.0);
                     for (d, cr) in w.days.iter().take(5).zip(cols) {
                         ui.center(sky_glyph(d.3, true), rect(cr.x, cr.y, cr.w, 18.0), 13.0, 400, c.text);
-                        ui.center(&degrees(st, d.2), rect(cr.x, cr.y + 18.0, cr.w, 16.0), 11.5, 600, c.dim);
+                        ui.center(&fmt_deg(d.2), rect(cr.x, cr.y + 18.0, cr.w, 16.0), 11.5, 600, c.dim);
                     }
                 }
-                ui.spot(r, town, 18.0, Act::Open(What::Weather)).glow = None;
+                if !st.board_edit {
+                    ui.spot(r, town, 18.0, Act::Open(What::Weather)).glow = None;
+                }
             } else {
-                header(ui, &mut a, g::SUN, tr("Weather"), "");
-                ui.text(tr("Choose a town in Settings"), a, 12.5, 400, c.dim);
-                ui.spot(r, tr("Weather"), 18.0, Act::Open(What::Settings(Page::Feeds)));
+                header(ui, &mut a, g::SUN, town, "");
+                ui.text(if has_custom_loc { tr("Loading weather…") } else { tr("Choose a town in Settings") }, a, 12.5, 400, c.dim);
+                if !st.board_edit && !has_custom_loc {
+                    ui.spot(r, tr("Weather"), 18.0, Act::Open(What::Settings(Page::Feeds)));
+                }
             }
         }
         "sports" => {
@@ -831,12 +915,166 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             ui.button(cols[0], None, tr("Snapshot"), Kind::Normal, Act::RescueSnapshot);
             ui.button(cols[1], None, tr("Restore"), Kind::Primary, Act::RescueRestore);
         }
+        _ if id.starts_with(soul_core::custom_widgets::CUSTOM_PREFIX) => {
+            if let Some(def) = st.custom_widgets.iter().find(|d| d.id == id) {
+                draw_custom_widget(ui, def, pinned, r, a, size);
+            } else {
+                header(ui, &mut a, g::BOARD, custom_label.unwrap_or(id), "");
+                ui.para(tr("Custom widget file not found in widgets folder"), a, 12.0, c.dim);
+            }
+        }
         _ => {
             let spec = widgets::find(id);
-            let name = spec.map_or(id, |s| tr(s.name));
+            let name = custom_label.unwrap_or_else(|| spec.map_or(id, |s| tr(s.name)));
             let summary = spec.map_or("", |s| tr(s.summary));
             header(ui, &mut a, g::BOARD, name, "");
             ui.para(summary, a, 12.0, c.dim);
+        }
+    }
+}
+
+fn parse_tz_offset_secs(s: &str) -> Option<i64> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let hours: f64 = trimmed.parse().ok()?;
+    if !hours.is_finite() || !(-14.0..=14.0).contains(&hours) {
+        return None;
+    }
+    Some((hours * 3600.0).round() as i64)
+}
+
+fn tone_color(c: &soul_core::color::Palette, tone: StatusTone) -> soul_core::color::Color {
+    match tone {
+        StatusTone::Good => c.good,
+        StatusTone::Warn => c.warn,
+        StatusTone::Bad => c.bad,
+        StatusTone::Neutral => c.accent,
+    }
+}
+
+fn draw_custom_widget(ui: &mut Ui, def: &CustomWidgetDef, pinned: &PinnedWidget, r: Rect, mut a: Rect, size: WidgetSize) {
+    let (st, c) = (ui.st, ui.c);
+    let data = st.custom_data.get(&pinned.instance_id).or_else(|| st.custom_data.get(&def.id));
+    let glyph = custom_glyph(&def.icon);
+    let title = pinned.settings.get("label").filter(|s| !s.trim().is_empty()).map(String::as_str).or_else(|| data.map(|d| d.title.as_str()).filter(|s| !s.is_empty())).unwrap_or(def.name.as_str());
+    let accent = soul_core::color::Color::parse(&def.layout.accent).unwrap_or(c.accent);
+    let large = size == WidgetSize::Large;
+    let compact = size == WidgetSize::Compact;
+
+    let right_badge = data.map(|d| if d.error.is_some() { tr("Error").to_string() } else { d.status_text.clone() }).unwrap_or_default();
+    let show_right = matches!(def.layout.template, LayoutTemplate::Progress | LayoutTemplate::List);
+    header(ui, &mut a, glyph, title, if show_right { &right_badge } else { "" });
+
+    let Some(data) = data else {
+        ui.text(tr("Loading…"), a.cut_top(22.0), 12.0, 400, c.dim);
+        return;
+    };
+
+    if data.blocked_command {
+        ui.para(tr("Command widgets are disabled by default"), a.cut_top(36.0), 11.5, c.warn);
+        if !st.board_edit {
+            ui.button(a.cut_bottom(28.0), Some(g::SETTINGS), tr("Open settings"), Kind::Normal, Act::Open(What::Settings(Page::General)));
+        }
+        return;
+    }
+
+    if let Some(err) = &data.error {
+        ui.para(err, a, 11.5, c.bad);
+        return;
+    }
+
+    if !st.board_edit && !data.link.is_empty() && def.layout.template != LayoutTemplate::List {
+        ui.spot(r, title, 18.0, Act::Url(data.link.clone())).glow = None;
+    }
+
+    match def.layout.template {
+        LayoutTemplate::Metric => {
+            let val = if data.value.is_empty() {
+                "—".to_string()
+            } else if data.unit.is_empty() {
+                data.value.clone()
+            } else {
+                format!("{} {}", data.value, data.unit)
+            };
+            ui.text(&val, a.cut_top(if compact { 36.0 } else { 42.0 }), if compact { 24.0 } else { 30.0 }, 600, accent);
+            if !data.subtitle.is_empty() {
+                ui.text(&data.subtitle, a.cut_top(20.0), 12.0, 400, c.dim);
+            }
+            if large && !data.items.is_empty() {
+                a.cut_top(8.0);
+                for item in data.items.iter().take(4) {
+                    ui.text(&item.title, a.cut_top(22.0), 11.5, 400, c.text);
+                }
+            }
+        }
+        LayoutTemplate::Progress => {
+            let frac = data.progress.unwrap_or(0.0).clamp(0.0, 1.0);
+            let val = if data.value.is_empty() {
+                percent(frac)
+            } else if data.unit.is_empty() {
+                data.value.clone()
+            } else {
+                format!("{} {}", data.value, data.unit)
+            };
+            ui.text(&val, a.cut_top(30.0), 22.0, 600, c.text);
+            if !data.subtitle.is_empty() {
+                ui.text(&data.subtitle, a.cut_top(18.0), 11.5, 400, c.dim);
+            }
+            a.cut_top(8.0);
+            let bar = a.cut_top(8.0);
+            ui.p.fill(bar, 4.0, c.track);
+            if frac > 0.0 {
+                ui.p.fill(rect(bar.x, bar.y, (bar.w * frac).max(8.0), bar.h), 4.0, accent);
+            }
+        }
+        LayoutTemplate::Status => {
+            let dot_col = tone_color(&c, data.tone);
+            let mut row = a.cut_top(32.0);
+            let badge = row.cut_left(16.0);
+            ui.p.circle(badge.cx(), badge.cy(), 5.0, dot_col);
+            row.cut_left(6.0);
+            let status_txt = if !data.value.is_empty() {
+                &data.value
+            } else if !data.status_text.is_empty() {
+                &data.status_text
+            } else {
+                "—"
+            };
+            ui.text(status_txt, row, if compact { 15.0 } else { 18.0 }, 600, c.text);
+            if !data.subtitle.is_empty() {
+                a.cut_top(4.0);
+                ui.para(&data.subtitle, a, 12.0, c.dim);
+            }
+        }
+        LayoutTemplate::List => {
+            let limit = if large {
+                7
+            } else if compact {
+                2
+            } else {
+                3
+            };
+            if data.items.is_empty() {
+                let fallback = if !data.value.is_empty() { &data.value } else { tr("Nothing here yet") };
+                ui.para(fallback, a, 12.0, c.dim);
+            } else {
+                for item in data.items.iter().take(limit) {
+                    let row = a.cut_top(26.0);
+                    let mut r_in = row;
+                    if !item.subtitle.is_empty() && !compact {
+                        let sub: String = item.subtitle.chars().take(18).collect();
+                        let sw = (ui.p.measure(&sub, 10.5, 400) + 6.0).min(row.w * 0.38);
+                        ui.right(&sub, r_in.cut_right(sw), 10.5, 400, c.faint);
+                        r_in.cut_right(6.0);
+                    }
+                    ui.text(&item.title, r_in, 12.0, 500, c.text);
+                    if !st.board_edit && !item.url.is_empty() {
+                        ui.spot(row, &item.title, 6.0, Act::Url(item.url.clone()));
+                    }
+                }
+            }
         }
     }
 }

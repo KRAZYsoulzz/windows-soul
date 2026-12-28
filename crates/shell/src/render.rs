@@ -89,7 +89,7 @@ pub fn run(args: &[String]) -> Result<()> {
 
 fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
-    let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
+    let island = |s: &str| Island::ALL.iter().find(|i| format!("{i:?}").to_lowercase() == s).cloned();
     Some(vec![match name {
         "bar" => return Some(vec![]),
         "home" => What::Home,
@@ -163,17 +163,26 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "board" => What::Board,
         "board-gallery" => {
             st.board_gallery = true;
-            st.cfg.bar.order.push(Island::Card("audio-mixer"));
-            st.cfg.bar.order.push(Island::Card("beam"));
+            st.cfg.bar.order.push(Island::Card("audio-mixer".into()));
+            st.cfg.bar.order.push(Island::Card("beam".into()));
             What::Board
         }
         "bar-cards" => {
-            st.cfg.bar.order = vec![Island::Status, Island::Card("audio-mixer"), Island::Card("beam"), Island::Card("drop-shelf"), Island::Pill, Island::Apps, Island::Card("totp"), Island::Board];
+            st.cfg.bar.order = vec![
+                Island::Status,
+                Island::Card("audio-mixer".into()),
+                Island::Card("beam".into()),
+                Island::Card("drop-shelf".into()),
+                Island::Pill,
+                Island::Apps,
+                Island::Card("totp".into()),
+                Island::Board,
+            ];
             return Some(vec![]);
         }
         "board-showcase" => {
             use soul_core::config::{PinnedWidget, WidgetSize};
-            let p = |id: &str, size: WidgetSize| PinnedWidget { id: id.into(), size };
+            let p = |id: &str, size: WidgetSize| PinnedWidget::new(id, format!("{id}-1"), size);
             st.cfg.board.widgets = vec![
                 p("soundscape", WidgetSize::Wide),
                 p("dev-ports", WidgetSize::Compact),

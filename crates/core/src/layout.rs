@@ -16,12 +16,12 @@ pub struct Placed<K> {
 }
 
 /// A row of islands, centred as a whole.
-pub fn row<K: Copy>(items: &[Item<K>], width: f32, gap: f32) -> Vec<Placed<K>> {
+pub fn row<K: Clone>(items: &[Item<K>], width: f32, gap: f32) -> Vec<Placed<K>> {
     let total = items.iter().map(|i| i.w + gap).sum::<f32>() - gap;
     let mut x = ((width - total) / 2.0).round();
     let mut out = Vec::with_capacity(items.len());
     for i in items {
-        out.push(Placed { kind: i.kind, x, w: i.w });
+        out.push(Placed { kind: i.kind.clone(), x, w: i.w });
         x += i.w + gap;
     }
     out
@@ -29,25 +29,25 @@ pub fn row<K: Copy>(items: &[Item<K>], width: f32, gap: f32) -> Vec<Placed<K>> {
 
 /// One island of a row takes a different width and the others make room for it. `hold` says which
 /// point of it stays where it was: 0 is the left edge, 1 the right one. Who no longer fits is left out.
-pub fn grow<K: Copy + PartialEq>(row: &[Placed<K>], who: K, w: f32, hold: f32, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
+pub fn grow<K: Clone + PartialEq>(row: &[Placed<K>], who: K, w: f32, hold: f32, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
     let Some(at) = row.iter().position(|p| p.kind == who) else { return row.to_vec() };
-    let (old, last) = (row[at], (width - margin - w).max(margin));
-    let new = Placed { x: (old.x + (old.w - w) * hold).round().clamp(margin, last), w, ..old };
-    let mut out = vec![new];
+    let (old, last) = (&row[at], (width - margin - w).max(margin));
+    let new = Placed { kind: old.kind.clone(), x: (old.x + (old.w - w) * hold).round().clamp(margin, last), w };
+    let mut out = vec![new.clone()];
     let mut x = new.x;
     for p in row[..at].iter().rev() {
         x -= gap + p.w;
         if x < margin {
             break;
         }
-        out.insert(0, Placed { x, ..*p });
+        out.insert(0, Placed { kind: p.kind.clone(), x, w: p.w });
     }
     let mut x = new.x + new.w + gap;
     for p in &row[at + 1..] {
         if x + p.w > width - margin {
             break;
         }
-        out.push(Placed { x, ..*p });
+        out.push(Placed { kind: p.kind.clone(), x, w: p.w });
         x += p.w + gap;
     }
     out

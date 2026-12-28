@@ -94,7 +94,7 @@ impl Engine {
 
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Island {
     Status,
     Pill,
@@ -111,8 +111,8 @@ pub enum Island {
     ScreenTime,
     Wallpaper,
     Board,
-    /// Any widget from the curated catalog pinned directly onto the floating bar (`"card:<id>"`).
-    Card(&'static str),
+    /// Any built-in, custom, or multi-instance widget pinned directly onto the floating bar (`"card:<id>"` or `"card:<id>#<instance_id>"`).
+    Card(String),
 }
 
 impl Serialize for Island {
@@ -158,10 +158,22 @@ impl Island {
             "screen-time" => Some(Island::ScreenTime),
             "wallpaper" => Some(Island::Wallpaper),
             "board" => Some(Island::Board),
-            "card:startup" => Some(Island::Card("updates")),
-            "card:workspaces" => Some(Island::Card("window-rescue")),
+            "card:startup" => Some(Island::Card("updates".into())),
+            "card:workspaces" => Some(Island::Card("window-rescue".into())),
             "card:recycle-bin" | "card:usb-eject" => Some(Island::Disk),
-            s if s.starts_with("card:") => crate::widgets::find(&s[5..]).map(|w| Island::Card(w.id)),
+            s if s.starts_with("card:") => {
+                let card = &s[5..];
+                let (base, inst) = crate::widgets::parse_card_id(card);
+                let valid_inst = inst.is_none_or(crate::custom_widgets::is_valid_slug);
+                if !valid_inst {
+                    return None;
+                }
+                if crate::widgets::find(base).is_some() || crate::custom_widgets::is_valid_custom_id(base) {
+                    Some(Island::Card(card.to_string()))
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }
@@ -199,7 +211,7 @@ impl Island {
         Island::Board,
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
-    pub fn fixed(self) -> bool {
+    pub fn fixed(&self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
     }
 }
@@ -227,18 +239,42 @@ pub struct Config {
 #[serde(default)]
 pub struct PinnedWidget {
     pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instance_id: String,
     pub size: WidgetSize,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, String>,
 }
 impl Default for PinnedWidget {
     fn default() -> Self {
-        Self { id: String::new(), size: WidgetSize::Compact }
+        Self { id: String::new(), instance_id: String::new(), size: WidgetSize::Compact, settings: BTreeMap::new() }
     }
+}
+impl PinnedWidget {
+    pub fn new(id: impl Into<String>, instance_id: impl Into<String>, size: WidgetSize) -> Self {
+        Self { id: id.into(), instance_id: instance_id.into(), size, settings: BTreeMap::new() }
+    }
+}
+
+/// Generate a unique deterministic `instance_id` for a widget ID given existing pinned widgets.
+pub fn next_instance_id(widgets: &[PinnedWidget], widget_id: &str) -> String {
+    let used: std::collections::HashSet<&str> = widgets.iter().map(|w| w.instance_id.as_str()).filter(|s| !s.is_empty()).collect();
+    let slug = widget_id.strip_prefix(crate::custom_widgets::CUSTOM_PREFIX).unwrap_or(widget_id);
+    for n in 1usize.. {
+        let cand = format!("{slug}-{n}");
+        if !used.contains(cand.as_str()) {
+            return cand;
+        }
+    }
+    format!("{slug}-1")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BoardCfg {
     pub widgets: Vec<PinnedWidget>,
+    /// Opt-in gate allowing custom TOML widgets with `source.type = "command"` to execute local commands.
+    pub allow_command_widgets: bool,
     pub win_w: bool,
     pub win_n: bool,
     pub win_x: bool,
@@ -536,7 +572,7 @@ impl Default for Feeds {
 }
 impl Default for BoardCfg {
     fn default() -> Self {
-        let p = |id: &str, size: WidgetSize| PinnedWidget { id: id.into(), size };
+        let p = |id: &str, size: WidgetSize| PinnedWidget::new(id, format!("{id}-1"), size);
         Self {
             widgets: vec![
                 p("clock", WidgetSize::Compact),
@@ -552,6 +588,7 @@ impl Default for BoardCfg {
                 p("scratchpad", WidgetSize::Wide),
                 p("dev-ports", WidgetSize::Compact),
             ],
+            allow_command_widgets: false,
             win_w: true,
             win_n: true,
             win_x: true,
@@ -624,7 +661,7 @@ impl Config {
     }
     pub fn repair(&mut self) {
         let mut seen = std::collections::HashSet::new();
-        self.bar.order.retain(|i| seen.insert(*i));
+        self.bar.order.retain(|i| seen.insert(i.clone()));
         for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
             if !self.bar.order.contains(&must) {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
@@ -659,17 +696,47 @@ impl Config {
         if self.quick.tiles.is_empty() {
             self.quick.tiles = QuickCfg::default().tiles;
         }
-        // Migrate merged legacy board widgets and drop removed/duplicate IDs cleanly.
-        for w in &mut self.board.widgets {
+        // Migrate merged legacy board widgets, keep valid built-in & custom widgets,
+        // allow multiple instances of the same widget ID, and assign deterministic instance_ids.
+        let mut migrated_disks = false;
+        let mut kept = Vec::with_capacity(self.board.widgets.len());
+        for mut w in std::mem::take(&mut self.board.widgets) {
+            let legacy_disk = matches!(w.id.as_str(), "recycle-bin" | "usb-eject");
             match w.id.as_str() {
                 "startup" => w.id = "updates".into(),
                 "workspaces" => w.id = "window-rescue".into(),
                 "recycle-bin" | "usb-eject" => w.id = "disks".into(),
                 _ => {}
             }
+            let valid = crate::widgets::find(&w.id).is_some() || crate::custom_widgets::is_valid_custom_id(&w.id);
+            if !valid {
+                continue;
+            }
+            if legacy_disk && w.instance_id.is_empty() {
+                if migrated_disks {
+                    continue;
+                }
+                migrated_disks = true;
+            }
+            kept.push(w);
         }
-        let mut wseen = std::collections::HashSet::new();
-        self.board.widgets.retain(|w| crate::widgets::find(&w.id).is_some() && wseen.insert(w.id.clone()));
+        let mut used_instances = std::collections::HashSet::new();
+        for w in &mut kept {
+            if !w.instance_id.is_empty() && used_instances.insert(w.instance_id.clone()) {
+                continue;
+            }
+            let slug = w.id.strip_prefix(crate::custom_widgets::CUSTOM_PREFIX).unwrap_or(&w.id);
+            let mut n = 1usize;
+            loop {
+                let cand = format!("{slug}-{n}");
+                if used_instances.insert(cand.clone()) {
+                    w.instance_id = cand;
+                    break;
+                }
+                n += 1;
+            }
+        }
+        self.board.widgets = kept;
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
@@ -704,8 +771,9 @@ mod tests {
         c.alerts.auto_quiet = vec!["zoom".into(), "obs64".into()];
         c.search.bangs.insert("mdn".into(), "https://developer.mozilla.org/search?q={}".into());
         c.feeds.sports_teams = "nfl:DAL, nba:DAL".into();
-        c.bar.order.push(Island::Card("audio-mixer"));
-        c.bar.order.push(Island::Card("beam"));
+        c.bar.order.push(Island::Card("audio-mixer".into()));
+        c.bar.order.push(Island::Card("beam".into()));
+        c.bar.order.push(Island::Card("custom:ci-status".into()));
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
     #[test]
@@ -754,8 +822,40 @@ widgets = [
 ]
 "#;
         let c = Config::parse(toml);
-        assert_eq!(c.bar.order, vec![Island::Status, Island::Pill, Island::Apps, Island::Hearth, Island::Card("updates"), Island::Card("window-rescue"), Island::Disk, Island::Card("beam"),]);
+        assert_eq!(
+            c.bar.order,
+            vec![Island::Status, Island::Pill, Island::Apps, Island::Hearth, Island::Card("updates".into()), Island::Card("window-rescue".into()), Island::Disk, Island::Card("beam".into()),]
+        );
         let ids: Vec<&str> = c.board.widgets.iter().map(|w| w.id.as_str()).collect();
         assert_eq!(ids, vec!["clock", "updates", "window-rescue", "disks", "beam"]);
+        assert_eq!(c.board.widgets[0].instance_id, "clock-1");
+    }
+
+    #[test]
+    fn multi_instance_and_custom_widgets_round_trip() {
+        let toml = r#"
+[bar]
+order = ["status", "pill", "apps", "card:custom:ci-status", "card:clock#clock-2"]
+
+[board]
+widgets = [
+  { id = "clock", size = "compact", settings = { label = "Home" } },
+  { id = "clock", size = "compact", settings = { label = "Tokyo", tz_offset = "+9" } },
+  { id = "custom:ci-status", size = "wide", settings = { repo = "acme/app" } },
+]
+"#;
+        let c = Config::parse(toml);
+        assert!(!c.board.allow_command_widgets);
+        assert_eq!(c.board.widgets.len(), 3);
+        assert_eq!(c.board.widgets[0].instance_id, "clock-1");
+        assert_eq!(c.board.widgets[1].instance_id, "clock-2");
+        assert_eq!(c.board.widgets[1].settings.get("tz_offset").map(String::as_str), Some("+9"));
+        assert_eq!(c.board.widgets[2].id, "custom:ci-status");
+        assert_eq!(c.board.widgets[2].instance_id, "ci-status-1");
+        assert!(c.bar.order.contains(&Island::Card("custom:ci-status".into())));
+        assert!(c.bar.order.contains(&Island::Card("clock#clock-2".into())));
+        // Survives full TOML save/reload without deduplication.
+        let reloaded = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert_eq!(reloaded, c);
     }
 }

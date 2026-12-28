@@ -74,9 +74,9 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
-        What::Widget(i) => settings::island_name(*i).into(),
-        What::Card(id) => soul_core::widgets::find(id).map_or((*id).into(), |w| tr(w.name).into()),
-        What::Island(i) => settings::island_name(*i).into(),
+        What::Widget(i) => settings::island_name(st, i),
+        What::Card(id) => soul_core::widgets::find_runtime(&st.custom_widgets, id).map_or_else(|| id.clone(), |w| soul_core::i18n::tr_str(&w.name).into()),
+        What::Island(i) => settings::island_name(st, i),
     }
 }
 
@@ -165,7 +165,7 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
-        What::Board => ("board".into(), format!("{}{:?}", st.board_gallery, st.board_cat)),
+        What::Board => ("board".into(), format!("{}{:?}{}", st.board_gallery, st.board_cat, st.board_settings_instance.as_deref().unwrap_or(""))),
         What::AppsMgr => ("apps_mgr".into(), format!("{}", st.apps_mgr_startup_tab)),
         What::Peek => ("peek".into(), st.peek.as_ref().map_or(String::new(), |p| p.path.clone())),
         w => (format!("{w:?}"), String::new()),
@@ -176,7 +176,7 @@ pub fn key(st: &State, w: &What) -> Key {
 /// Size in units of the interface, before scaling.
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
-        What::Island(i) => bar::size(st, sh, ctx, *i),
+        What::Island(i) => bar::size(st, sh, ctx, i),
         What::Home => home::size(st, ctx),
         What::Start => start::size(st, ctx),
         What::Code => bar::CODE_SIZE,
@@ -224,7 +224,7 @@ pub fn radius(w: &What, h: f32) -> f32 {
 
 pub fn draw(ui: &mut Ui, w: &What) {
     match w {
-        What::Island(i) => bar::draw(ui, *i),
+        What::Island(i) => bar::draw(ui, i),
         What::Home => home::draw(ui),
         What::Start => start::draw(ui),
         What::Code => bar::code(ui),
