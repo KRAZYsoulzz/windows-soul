@@ -88,8 +88,8 @@ pub enum Menu {
     /// Native Win+X Power User menu.
     WinX,
     Stash(u64),
-    /// A program that may have nothing but its icon in the notification area.
-    Tray(u32),
+    /// A program that may have nothing but its icon in the notification area: stable icon ID and owner PID.
+    Tray(String, u32),
     /// A running process from the CPU / Memory / GPU top list.
     Process(String),
     /// Per-app audio output device picker (PID, display name).
@@ -283,6 +283,9 @@ pub enum Act {
     Plan(u128),
     Tray(usize),
     TrayMenu(usize),
+    PinTray(String),
+    UnpinTray(String),
+    HideTray(String),
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),

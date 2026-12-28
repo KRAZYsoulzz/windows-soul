@@ -554,6 +554,21 @@ impl App {
                 self.tray_icon(i, at, if again { tray::Click::Double } else { tray::Click::Left });
             }
             Act::TrayMenu(i) => self.tray_icon(i, at, tray::Click::Right),
+            Act::PinTray(id) => self.set(|c| {
+                c.bar.hidden_tray.retain(|x| x != &id);
+                if !c.bar.pinned_tray.contains(&id) {
+                    c.bar.pinned_tray.push(id.clone());
+                }
+            }),
+            Act::UnpinTray(id) => self.set(|c| {
+                c.bar.pinned_tray.retain(|x| x != &id);
+            }),
+            Act::HideTray(id) => self.set(|c| {
+                c.bar.pinned_tray.retain(|x| x != &id);
+                if !c.bar.hidden_tray.contains(&id) {
+                    c.bar.hidden_tray.push(id.clone());
+                }
+            }),
 
             Act::Wallpaper(p) => util::thread("set wallpaper", move || {
                 wallpaper::set(&p);
@@ -1217,6 +1232,8 @@ impl App {
     fn tray_icon(&mut self, i: usize, at: At, c: tray::Click) {
         // Keyboard users can have their pointer on an entirely different monitor.
         if let (Some(t), Some(screen)) = (self.st.tray.get(i), self.screen(at.monitor)) {
+            let rect = Self::screen_rect(screen, at.from);
+            tray::update_icon_rect(t, rect);
             let x = screen.m.x + (at.x * screen.scale).round() as i32;
             let y = screen.m.y + (at.y * screen.scale).round() as i32;
             tray::click(t, c, x, y);

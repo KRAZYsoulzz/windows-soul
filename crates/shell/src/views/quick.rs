@@ -12,7 +12,53 @@ const PAD: f32 = 16.0;
 const TRAY_COLS: usize = 8;
 
 fn tray(st: &State) -> Vec<usize> {
-    st.tray.iter().enumerate().filter(|(_, i)| !i.hidden && !i.of_windows() && i.image.is_some()).map(|(i, _)| i).collect()
+    st.tray
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| {
+            if i.hidden || i.of_windows() {
+                return false;
+            }
+            let id = i.stable_id();
+            !st.cfg.bar.hidden_tray.contains(&id) && !st.cfg.bar.pinned_tray.contains(&id)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Visible, non-hidden tray icons pinned directly to the floating bar, in pin order.
+pub fn pinned_tray(st: &State) -> Vec<usize> {
+    let mut out = vec![];
+    for key in &st.cfg.bar.pinned_tray {
+        if st.cfg.bar.hidden_tray.contains(key) {
+            continue;
+        }
+        if let Some((idx, _)) = st.tray.iter().enumerate().find(|(_, i)| !i.hidden && !i.of_windows() && i.stable_id() == *key) {
+            if !out.contains(&idx) {
+                out.push(idx);
+            }
+        }
+    }
+    out
+}
+
+/// Render a single tray icon (or a clear fallback glyph when no bitmap is available)
+/// and register its click/menu/tooltip spot.
+pub fn draw_tray_icon(ui: &mut Ui, idx: usize, q: Rect, icon_size: f32, radius: f32) {
+    let t = &ui.st.tray[idx];
+    let tip = if t.tip.is_empty() { tr("App in the background").to_string() } else { t.tip.replace(['\r', '\n'], " ") };
+    let s = ui.spot(q, &tip, radius, Act::Tray(idx));
+    s.alt = Act::TrayMenu(idx);
+    // v4+ icons without NIF_SHOWTIP draw their own popup on NIN_POPUPOPEN.
+    if t.version < 4 || t.show_tip {
+        s.tip = Some(tip);
+    }
+    let ir = q.center(icon_size, icon_size);
+    if t.image.is_some() {
+        ui.picture(&IconRef::File(format!("tray:{idx}")), ir);
+    } else {
+        ui.p.icon(g::APPS, ir, icon_size * 0.8, ui.c.dim);
+    }
 }
 fn brightness(st: &State, ctx: Ctx) -> Option<&soul_platform::power::Screen> {
     st.screens.iter().find(|s| s.monitor == ctx.monitor)
@@ -27,6 +73,29 @@ fn brightness_never_controls_a_different_screen() {
     assert!(brightness(&st, ctx).is_none());
     st.screens.push(soul_platform::power::Screen { monitor: 1, level: 0.3 });
     assert_eq!(brightness(&st, ctx).unwrap().level, 0.3);
+}
+
+#[test]
+fn tray_filtering_keeps_bitmapless_and_splits_pinned_and_hidden() {
+    let look = soul_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+    let mut st = State::new(Default::default(), look);
+    let make = |uid: u32, exe: &str| {
+        let mut icon = soul_platform::tray::Icon::default();
+        icon.hwnd = 100 + uid as isize;
+        icon.uid = uid;
+        icon.tip = format!("App {uid}");
+        icon.show_tip = true;
+        icon.exe = exe.into();
+        icon.version = 4;
+        icon
+    };
+    st.tray.push(make(1, r"C:\Apps\Vpn.exe"));
+    st.tray.push(make(2, r"C:\Apps\Chat.exe"));
+    st.tray.push(make(3, r"C:\Apps\Noisy.exe"));
+    st.cfg.bar.pinned_tray = vec![st.tray[0].stable_id()];
+    st.cfg.bar.hidden_tray = vec![st.tray[2].stable_id()];
+    assert_eq!(pinned_tray(&st), vec![0]);
+    assert_eq!(tray(&st), vec![1]);
 }
 
 pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
@@ -230,13 +299,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
         ui.text(tr("In the background"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
         for row in icons.chunks(TRAY_COLS) {
             for (i, r) in row.iter().zip(a.cut_top(42.0).columns(TRAY_COLS, 0.0)) {
-                let t = &st.tray[*i];
-                let q = r.center(38.0, 38.0);
-                let tip = if t.tip.is_empty() { tr("App in the background").to_string() } else { t.tip.replace(['\r', '\n'], " ") };
-                let s = ui.spot(q, &tip, 11.0, Act::Tray(*i));
-                s.alt = Act::TrayMenu(*i);
-                s.tip = Some(tip);
-                ui.picture(&IconRef::File(format!("tray:{i}")), q.center(20.0, 20.0));
+                draw_tray_icon(ui, *i, r.center(38.0, 38.0), 20.0, 11.0);
             }
         }
         a.cut_top(8.0);

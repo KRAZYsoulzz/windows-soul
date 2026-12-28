@@ -287,6 +287,16 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     }
                 });
             }
+            let pinned = super::quick::pinned_tray(st);
+            if !pinned.is_empty() {
+                f.gap(2.0);
+                for idx in pinned {
+                    f.add(28.0, |ui, r| {
+                        super::quick::draw_tray_icon(ui, idx, r.center(28.0, 32.0), 16.0, 10.0);
+                    });
+                }
+                f.gap(2.0);
+            }
             let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
             chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
                 if st.sound.mic_muted {
