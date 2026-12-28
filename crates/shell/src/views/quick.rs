@@ -42,6 +42,30 @@ pub fn pinned_tray(st: &State) -> Vec<usize> {
     out
 }
 
+/// Human-readable label for a tray icon's `stable_id`, preferring a live icon's tooltip or exe name.
+pub fn tray_label(st: &State, stable_id: &str) -> String {
+    if let Some(t) = st.tray.iter().find(|i| i.stable_id() == stable_id) {
+        let tip = t.tip.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+        if !tip.is_empty() {
+            return tip.to_string();
+        }
+        if !t.exe.is_empty() {
+            let stem = soul_platform::util::file_stem(&t.exe);
+            if !stem.is_empty() {
+                return stem;
+            }
+        }
+    }
+    if let Some(rest) = stable_id.strip_prefix("exe:") {
+        let path = rest.rsplit_once(':').map_or(rest, |(p, _)| p);
+        let stem = soul_platform::util::file_stem(path);
+        if !stem.is_empty() {
+            return stem;
+        }
+    }
+    stable_id.to_string()
+}
+
 /// Render a single tray icon (or a clear fallback glyph when no bitmap is available)
 /// and register its click/menu/tooltip spot.
 pub fn draw_tray_icon(ui: &mut Ui, idx: usize, q: Rect, icon_size: f32, radius: f32) {
@@ -96,6 +120,8 @@ fn tray_filtering_keeps_bitmapless_and_splits_pinned_and_hidden() {
     st.cfg.bar.hidden_tray = vec![st.tray[2].stable_id()];
     assert_eq!(pinned_tray(&st), vec![0]);
     assert_eq!(tray(&st), vec![1]);
+    assert_eq!(tray_label(&st, &st.tray[2].stable_id()), "App 3");
+    assert_eq!(tray_label(&st, r"exe:c:\tools\helper.exe:9"), "helper");
 }
 
 pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
