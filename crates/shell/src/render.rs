@@ -773,13 +773,21 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             command: r"C:\Users\gagee\AppData\Local\Programs\Windows Soul\windows-soul.exe".into(),
             enabled: true,
             kind: os::apps_mgr::StartupKind::Registry,
+            scope: os::apps_mgr::StartupScope::User,
         },
-        os::apps_mgr::StartupItem { name: "Steam".into(), command: r"C:\Program Files (x86)\Steam\steam.exe -silent".into(), enabled: true, kind: os::apps_mgr::StartupKind::Registry },
+        os::apps_mgr::StartupItem {
+            name: "Steam".into(),
+            command: r"C:\Program Files (x86)\Steam\steam.exe -silent".into(),
+            enabled: true,
+            kind: os::apps_mgr::StartupKind::Registry,
+            scope: os::apps_mgr::StartupScope::MachineWow64,
+        },
         os::apps_mgr::StartupItem {
             name: "OneDrive".into(),
             command: r"C:\Users\gagee\AppData\Local\Microsoft\OneDrive\OneDrive.exe /background".into(),
             enabled: false,
             kind: os::apps_mgr::StartupKind::Registry,
+            scope: os::apps_mgr::StartupScope::User,
         },
     ];
     st.night_light = Some(false);

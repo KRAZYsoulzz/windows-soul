@@ -384,6 +384,8 @@ pub struct SearchCfg {
     pub all_apps: bool,
     /// User-defined web search bangs: keyword -> URL template (with `{}` or query appended).
     pub bangs: BTreeMap<String, String>,
+    /// Extra folders or drives to index and search (in addition to default user profile folders).
+    pub roots: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -517,7 +519,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true, bangs: BTreeMap::new() }
+        Self { engine: Engine::Google, files: true, recent: true, all_apps: true, bangs: BTreeMap::new(), roots: vec![] }
     }
 }
 impl Default for Alerts {
@@ -721,6 +723,7 @@ mod tests {
         c.bar.order.push(Island::Card("beam"));
         c.bar.pinned_tray = vec!["guid:50487227000000000000000000000000".into(), "exe:c:\\vpn\\app.exe:1".into()];
         c.bar.hidden_tray = vec!["exe:c:\\noisy\\helper.exe:2".into()];
+        c.search.roots = vec![r"D:\Projects".into(), r"E:\Archive".into()];
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
     #[test]
@@ -780,5 +783,14 @@ widgets = [
         let c = Config::parse("[alerts]\nfocus_profile = \"alarms-only\"\n");
         assert_eq!(c.alerts.focus_profile, FocusProfile::AlarmsOnly);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()).alerts.focus_profile, FocusProfile::AlarmsOnly);
+    }
+    #[test]
+    fn search_roots_round_trip_and_default_empty() {
+        assert!(Config::default().search.roots.is_empty());
+        let toml = "[search]\nroots = [\"D:\\\\Work\", \"E:\\\\Media\"]\n";
+        let parsed = Config::parse(toml);
+        assert_eq!(parsed.search.roots, vec![r"D:\Work", r"E:\Media"]);
+        let serialized = toml::to_string_pretty(&parsed).unwrap();
+        assert_eq!(Config::parse(&serialized).search.roots, parsed.search.roots);
     }
 }

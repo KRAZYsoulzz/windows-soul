@@ -165,10 +165,49 @@ fn external(m: isize, set: Option<f32>) -> Option<f32> {
     }
 }
 
+fn refresh_screens<FExt>(monitors: &[(isize, bool)], own_panel: Option<f32>, mut read_external: FExt) -> (Vec<Screen>, Option<isize>)
+where
+    FExt: FnMut(isize) -> Option<f32>,
+{
+    let single = monitors.len() == 1;
+    let mut panel_monitor = None;
+    let screens = monitors
+        .iter()
+        .filter_map(|&(id, primary)| {
+            if let Some(level) = read_external(id) {
+                Some(Screen { monitor: id, level })
+            } else if panel_monitor.is_none() && (primary || single) {
+                own_panel.map(|level| {
+                    panel_monitor = Some(id);
+                    Screen { monitor: id, level }
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+    (screens, panel_monitor)
+}
+
+fn apply_brightness<FPanel, FExt>(screens: &mut [Screen], panel_monitor: Option<isize>, monitor: isize, level: f32, mut set_panel: FPanel, mut set_external: FExt) -> bool
+where
+    FPanel: FnMut(f32) -> Option<f32>,
+    FExt: FnMut(isize, f32) -> Option<f32>,
+{
+    let ok = if panel_monitor == Some(monitor) { set_panel(level).is_some() } else { set_external(monitor, level).is_some() };
+    if ok {
+        if let Some(s) = screens.iter_mut().find(|s| s.monitor == monitor) {
+            s.level = level;
+        }
+    }
+    ok
+}
+
 pub fn brightness(post: Post<Vec<Screen>>) -> Sender<Cmd> {
     let (tx, rx) = channel::<Cmd>();
     crate::util::thread("brightness", move || {
         let mut screens: Vec<Screen> = vec![];
+        let mut panel_monitor: Option<isize> = None;
         while let Ok(first) = rx.recv() {
             // A dragged slider sends many values; only the last one for each screen matters.
             let (mut look, mut set) = (false, vec![]);
@@ -182,19 +221,81 @@ pub fn brightness(post: Post<Vec<Screen>>) -> Sender<Cmd> {
                 }
             }
             for (m, v) in set {
-                if external(m, Some(v)).or_else(|| panel(Some(v))).is_some() {
-                    if let Some(s) = screens.iter_mut().find(|s| s.monitor == m) {
-                        s.level = v;
-                    }
-                }
+                apply_brightness(&mut screens, panel_monitor, m, v, |val| panel(Some(val)), |mon, val| external(mon, Some(val)));
             }
             if look {
                 let all = crate::util::monitors();
                 let own = panel(None);
-                screens = all.iter().filter_map(|m| external(m.id, None).or(own.filter(|_| m.primary || all.len() == 1)).map(|level| Screen { monitor: m.id, level })).collect();
+                let mon_list: Vec<(isize, bool)> = all.iter().map(|m| (m.id, m.primary)).collect();
+                let (next_screens, next_panel) = refresh_screens(&mon_list, own, |id| external(id, None));
+                screens = next_screens;
+                panel_monitor = next_panel;
                 post(screens.clone());
             }
         }
     });
     tx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn external_monitor_error_does_not_fallback_to_panel() {
+        // Monitor 1 = laptop primary panel (no DDC/CI), Monitor 2 = external display (DDC/CI).
+        let (mut screens, panel_id) = refresh_screens(&[(1, true), (2, false)], Some(0.8), |id| if id == 2 { Some(0.5) } else { None });
+        assert_eq!(panel_id, Some(1));
+        assert_eq!(screens, vec![Screen { monitor: 1, level: 0.8 }, Screen { monitor: 2, level: 0.5 }]);
+
+        // External DDC/CI write fails: must NOT call panel().
+        let mut panel_called = false;
+        let ok = apply_brightness(
+            &mut screens,
+            panel_id,
+            2,
+            0.3,
+            |_| {
+                panel_called = true;
+                Some(0.3)
+            },
+            |_, _| None,
+        );
+        assert!(!ok);
+        assert!(!panel_called);
+        assert_eq!(screens[0].level, 0.8);
+        assert_eq!(screens[1].level, 0.5);
+
+        // Panel write calls panel() and never external().
+        let mut ext_called = false;
+        let ok = apply_brightness(&mut screens, panel_id, 1, 0.6, Some, |_, _| {
+            ext_called = true;
+            Some(0.6)
+        });
+        assert!(ok);
+        assert!(!ext_called);
+        assert_eq!(screens[0].level, 0.6);
+        assert_eq!(screens[1].level, 0.5);
+    }
+
+    #[test]
+    fn desktop_without_panel_never_calls_panel() {
+        let (mut screens, panel_id) = refresh_screens(&[(10, true)], None, |_| Some(0.7));
+        assert_eq!(panel_id, None);
+        let mut panel_called = false;
+        let ok = apply_brightness(
+            &mut screens,
+            panel_id,
+            10,
+            0.4,
+            |_| {
+                panel_called = true;
+                Some(0.4)
+            },
+            |_, _| None,
+        );
+        assert!(!ok);
+        assert!(!panel_called);
+        assert_eq!(screens[0].level, 0.7);
+    }
 }

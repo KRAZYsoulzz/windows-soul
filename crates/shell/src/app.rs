@@ -351,7 +351,7 @@ impl App {
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         util::watch_file(file("config.toml"), a.link.post(|()| Msg::ConfigReloaded));
-        os::files::warm_index();
+        os::files::warm_index(a.st.cfg.search.roots.clone());
         jobs::refresh_tweaks(&a.link, a.st.cfg.tweaks.guarded.clone());
         jobs::refresh_startup(&a.link);
         a.refresh_apps();
@@ -2587,6 +2587,9 @@ impl App {
         if was.feeds.calendars != now.feeds.calendars {
             self.st.events.clear();
             self.later(Tick::Calendars, 0);
+        }
+        if was.search.roots != now.search.roots {
+            os::files::set_roots(now.search.roots.clone());
         }
         if was.alerts.agents != now.alerts.agents || was.alerts.antigravity != now.alerts.antigravity {
             self.after(Tick::Agents, 0);
