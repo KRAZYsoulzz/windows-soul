@@ -31,7 +31,28 @@ fn children(path: &str) -> Vec<String> {
         out
     }
 }
-fn using(what: &str) -> Vec<String> {
+fn running_exes() -> std::collections::HashSet<String> {
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    let mut set = std::collections::HashSet::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return set };
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        if Process32FirstW(snap, &mut e).is_ok() {
+            loop {
+                if let Some(p) = crate::util::process_path(e.th32ProcessID) {
+                    set.insert(p.to_lowercase());
+                }
+                if Process32NextW(snap, &mut e).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+    set
+}
+
+fn using(what: &str, live: &std::collections::HashSet<String>) -> Vec<String> {
     let base = format!("{STORE}\\{what}");
     let active = |p: &str| {
         let q = |n: &str| crate::util::reg_bytes(HKEY_CURRENT_USER, p, n).filter(|b| b.len() == 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()));
@@ -39,7 +60,14 @@ fn using(what: &str) -> Vec<String> {
     };
     let mut out: Vec<String> = children(&base).into_iter().filter(|c| c != "NonPackaged" && active(&format!("{base}\\{c}"))).collect();
     let desktop = format!("{base}\\NonPackaged");
-    out.extend(children(&desktop).into_iter().filter(|c| active(&format!("{desktop}\\{c}"))).map(|c| c.replace('#', "\\")));
+    out.extend(
+        children(&desktop)
+            .into_iter()
+            .filter(|c| active(&format!("{desktop}\\{c}")))
+            .map(|c| c.replace('#', "\\"))
+            // Ignore orphaned `LastUsedTimeStop = 0` entries from dead/updated app versions (e.g. old Discord builds).
+            .filter(|p| live.contains(&p.to_lowercase())),
+    );
     // Windows' own parts are not worth an alert.
     out.retain(|p| !p.to_lowercase().contains("\\windows\\system32\\"));
     out
@@ -58,7 +86,8 @@ pub fn watch(post: Post<InUse>) {
             if RegNotifyChangeKeyValue(k, true, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, Some(e), true).is_err() {
                 return;
             }
-            let now = InUse { microphone: using("microphone"), camera: using("webcam") };
+            let live = running_exes();
+            let now = InUse { microphone: using("microphone", &live), camera: using("webcam", &live) };
             if now != last {
                 last = now.clone();
                 post(now);
