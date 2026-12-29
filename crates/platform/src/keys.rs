@@ -339,6 +339,10 @@ pub fn paste() {
 pub fn send_ctrl_k() {
     send_combo(&[VK_CONTROL], VK_K);
 }
+/// Press Ctrl+M (e.g. Antigravity Desktop App voice input toggle).
+pub fn send_ctrl_m() {
+    send_combo(&[VK_CONTROL], VK_M);
+}
 /// Press Enter.
 pub fn send_enter() {
     send_combo(&[], VK_RETURN);

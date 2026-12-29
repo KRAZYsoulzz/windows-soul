@@ -600,7 +600,7 @@ fn rows(l: &mut List, p: Page) {
             l.field(tr("Add a calendar"), tr("Private .ics address from Google, Outlook or Apple"), Field::Calendar, "https://…");
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
-            l.field(tr("Game day teams"), tr("Comma-separated: nfl:DAL, nba:DAL, mlb:TEX, nhl:DAL"), Field::SportsTeams, "nfl:DAL");
+            l.field(tr("Game day teams"), "Configure teams inside the Game day widget gear icon, or type nfl:DAL", Field::SportsTeams, "nfl:DAL");
             l.section("Hearth");
             l.field(tr("Household passcode"), tr("Enter your Hearth passcode and press Connect (encrypted locally with DPAPI)"), Field::HearthPasscode, tr("Enter Hearth passcode…"));
             let h_status = if !st.hearth_status.is_empty() {

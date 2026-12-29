@@ -348,6 +348,63 @@ impl App {
                 }
                 self.dirty |= topic::VIEW | topic::APPS;
             }
+            Act::WidgetSettings(w) => {
+                self.st.widget_settings = w;
+                self.dirty |= topic::VIEW | topic::WEATHER | topic::EDIT;
+            }
+            Act::SportsPickerLeague(code) => {
+                if self.st.sports_picker_league.as_deref() == Some(code.as_str()) {
+                    self.st.sports_picker_league = None;
+                } else {
+                    self.st.sports_picker_league = Some(code);
+                }
+                self.dirty |= topic::VIEW | topic::WEATHER;
+            }
+            Act::ToggleSportsTeam(entry) => {
+                let Some((league, abbr)) = entry.split_once(':') else { return };
+                let (league, abbr) = (league.trim().to_ascii_lowercase(), abbr.trim().to_ascii_uppercase());
+                self.set(|c| {
+                    let mut list = soul_core::feeds::parse_sports_teams(&c.feeds.sports_teams);
+                    if let Some(pos) = list.iter().position(|(l, t)| l == &league && t == &abbr) {
+                        list.remove(pos);
+                    } else {
+                        list.push((league.clone(), abbr.clone()));
+                    }
+                    c.feeds.sports_teams = list.into_iter().map(|(l, t)| format!("{l}:{t}")).collect::<Vec<_>>().join(", ");
+                });
+                self.st.drafts.remove(&Field::SportsTeams);
+            }
+            Act::SportsLeague(league) => {
+                if self.st.sports_league != league {
+                    self.st.sports_league = league.clone();
+                    self.st.sports_expanded = None;
+                    if !league.is_empty() {
+                        self.st.league_games.clear();
+                        jobs::sports_league(&self.link, league);
+                    }
+                    self.dirty |= topic::WEATHER | topic::VIEW;
+                }
+            }
+            Act::SportsExpand(key) => {
+                if self.st.sports_expanded.as_deref() == Some(key.as_str()) {
+                    self.st.sports_expanded = None;
+                } else {
+                    self.st.sports_expanded = Some(key.clone());
+                    // On-demand fetch ESPN live/final drive if this is an NFL game without drive data yet.
+                    let need_drive = self
+                        .st
+                        .league_games
+                        .iter()
+                        .chain(self.st.games.iter())
+                        .find(|g| g.event_id == key || g.matchup == key)
+                        .filter(|g| g.league == "NFL" && !g.event_id.is_empty() && g.drive_plays.is_empty() && (g.live || g.final_game))
+                        .map(|g| g.event_id.clone());
+                    if let Some(eid) = need_drive {
+                        jobs::sports_drive(&self.link, eid);
+                    }
+                }
+                self.dirty |= topic::WEATHER | topic::VIEW;
+            }
             Act::ChatFocus => {
                 if let Some(bridge) = &self.chat_bridge {
                     bridge.request_focus();
@@ -376,28 +433,8 @@ impl App {
                 }
                 self.dirty |= topic::APPS | topic::PILL | topic::VIEW;
             }
-            Act::Agent(id) => {
-                // Auto-clear finished/failed threads when the user jumps straight into them.
-                if let Some(phase) = self.st.agents.iter().flatten().find(|a| a.id == id).map(|a| a.phase) {
-                    if matches!(phase, soul_core::agents::Phase::Done | soul_core::agents::Phase::Failed) {
-                        self.st.dismissed_agents.insert(id.clone(), phase);
-                    }
-                }
-                if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
-                    self.st.toast = None;
-                    self.dirty |= topic::NOTES;
-                }
-                let agent = self.st.agents.iter().flatten().find(|a| a.id == id).cloned();
-                let nav = agent.as_ref().map(|a| a.nav.clone()).unwrap_or_else(|| {
-                    // Legacy fallback if clicked from a stale toast after the agent disappeared from the list.
-                    if let Some(uri) = soul_platform::agents::root().and_then(|r| soul_platform::agents::link(&r, &id)) {
-                        soul_core::agents::NavTarget::Uri { uri, fallback_exe: "T3 Code".into(), fallback_title: String::new(), workspace_path: String::new() }
-                    } else {
-                        soul_core::agents::NavTarget::None
-                    }
-                });
-                self.navigate_agent(nav, at);
-            }
+            Act::AgentVoice(id) => self.open_agent(id, at, true),
+            Act::Agent(id) => self.open_agent(id, at, false),
             Act::NoteOpen(id) => {
                 let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
                 self.dismiss(id);
@@ -924,9 +961,9 @@ impl App {
             Act::TotpCopy(id) => {
                 let unix = util::now().max(0) as u64;
                 if let Some((name, code)) = self.st.totp_accounts.iter().find(|a| a.id == id).and_then(|a| Some((a.display_name(), a.code_at(unix)?.0))) {
-                    if self.copy(&code) {
+                    if self.copy_sensitive(&code) {
                         self.st.totp_copied_id = Some((id, Instant::now() + Duration::from_secs(2)));
-                        self.say(&format!("{name}: {code}"), tr("Copied to clipboard"));
+                        self.say(&format!("{name}: 2FA code"), tr("Copied to clipboard"));
                         self.dirty |= topic::VIEW | topic::CLOCK;
                         if self.panel() == Some(&What::Start) {
                             self.close(true);
@@ -1282,6 +1319,12 @@ impl App {
         }
         clipboard::write(self.link_host(), &clipboard::Clip::Text(t.into()))
     }
+    pub fn copy_sensitive(&self, t: &str) -> bool {
+        if self.run.hands_off {
+            return true;
+        }
+        clipboard::write_sensitive_text(self.link_host(), t)
+    }
     fn todos_changed(&mut self) {
         self.unsaved.todos = true;
         self.after(Tick::Save, 500);
@@ -1510,30 +1553,54 @@ impl App {
         }
     }
 
-    /// Deterministically jump to an agent session via typed `NavTarget`:
+    /// Deterministically jump to an agent session via typed `NavTarget` (and optionally toggle
+    /// Antigravity Voice Input via Ctrl+M when explicitly requested via `Act::AgentVoice`):
     /// tries URI deep links first, then exact window or Windows UI Automation matching,
-    /// and falls back safely to focusing/launching the app window with zero keystroke injection.
-    fn navigate_agent(&mut self, nav: soul_core::agents::NavTarget, at: At) {
+    /// and falls back safely to focusing/launching the app window with zero keystroke-based search.
+    fn open_agent(&mut self, id: String, at: At, voice: bool) {
+        // Auto-clear finished/failed threads when the user jumps straight into them.
+        if let Some(phase) = self.st.agents.iter().flatten().find(|a| a.id == id).map(|a| a.phase) {
+            if matches!(phase, soul_core::agents::Phase::Done | soul_core::agents::Phase::Failed) {
+                self.st.dismissed_agents.insert(id.clone(), phase);
+            }
+        }
+        if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
+            self.st.toast = None;
+            self.dirty |= topic::NOTES;
+        }
+        let agent = self.st.agents.iter().flatten().find(|a| a.id == id).cloned();
+        let nav = agent.as_ref().map(|a| a.nav.clone()).unwrap_or_else(|| {
+            // Legacy fallback if clicked from a stale toast after the agent disappeared from the list.
+            if let Some(uri) = soul_platform::agents::root().and_then(|r| soul_platform::agents::link(&r, &id)) {
+                soul_core::agents::NavTarget::Uri { uri, fallback_exe: "T3 Code".into(), fallback_title: String::new(), workspace_path: String::new() }
+            } else {
+                soul_core::agents::NavTarget::None
+            }
+        });
+        self.navigate_agent(nav, at, voice);
+    }
+
+    fn navigate_agent(&mut self, nav: soul_core::agents::NavTarget, at: At, voice: bool) {
         use soul_core::agents::NavTarget;
         match nav {
             NavTarget::Uri { uri, fallback_exe, fallback_title, workspace_path } => {
                 if !uri.trim().is_empty() {
                     self.act(Act::Url(uri), at);
                 } else {
-                    self.focus_matching_window(&fallback_exe, &fallback_title, &workspace_path, None, at);
+                    self.focus_matching_window(&fallback_exe, &fallback_title, &workspace_path, None, at, voice);
                 }
             }
             NavTarget::Window { exe_hint, title_hint, workspace_path, uia_query } => {
-                self.focus_matching_window(&exe_hint, &title_hint, &workspace_path, uia_query, at);
+                self.focus_matching_window(&exe_hint, &title_hint, &workspace_path, uia_query, at, voice);
             }
             NavTarget::App { exe_hint, workspace_path } => {
-                self.focus_matching_window(&exe_hint, "", &workspace_path, None, at);
+                self.focus_matching_window(&exe_hint, "", &workspace_path, None, at, voice);
             }
             NavTarget::None => {}
         }
     }
 
-    fn focus_matching_window(&mut self, exe_hint: &str, title_hint: &str, workspace_path: &str, uia_query: Option<String>, at: At) {
+    fn focus_matching_window(&mut self, exe_hint: &str, title_hint: &str, workspace_path: &str, uia_query: Option<String>, at: At, voice: bool) {
         let hint_lower = exe_hint.to_ascii_lowercase();
         let is_terminal = hint_lower == "windowsterminal";
         let matching_wins: Vec<_> = self
@@ -1565,15 +1632,44 @@ impl App {
         if let Some(hwnd) = exact {
             self.close(false);
             wins::activate(hwnd);
+            if voice {
+                util::thread("agy-voice", move || {
+                    for _ in 0..20 {
+                        std::thread::sleep(Duration::from_millis(25));
+                        if wins::foreground() == hwnd && !soul_platform::keys::busy() {
+                            break;
+                        }
+                    }
+                    if wins::foreground() == hwnd {
+                        std::thread::sleep(Duration::from_millis(80));
+                        soul_platform::keys::send_ctrl_m();
+                    }
+                });
+            }
             return;
         }
 
         if let Some(hwnd) = matching_wins.first().map(|w| w.hwnd) {
             self.close(false);
             wins::activate(hwnd);
-            if let Some(query) = uia_query.filter(|q| q.trim().len() >= 3) {
+            let query = uia_query.filter(|q| q.trim().len() >= 3);
+            if query.is_some() || voice {
                 util::thread("agent-uia", move || {
-                    let _ = wins::focus_uia_item(hwnd, &query);
+                    if let Some(query) = query {
+                        let _ = wins::focus_uia_item(hwnd, &query);
+                    }
+                    if voice {
+                        for _ in 0..20 {
+                            std::thread::sleep(Duration::from_millis(25));
+                            if wins::foreground() == hwnd && !soul_platform::keys::busy() {
+                                break;
+                            }
+                        }
+                        if wins::foreground() == hwnd {
+                            std::thread::sleep(Duration::from_millis(80));
+                            soul_platform::keys::send_ctrl_m();
+                        }
+                    }
                 });
             }
             return;

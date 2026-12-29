@@ -258,6 +258,73 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(x, y), radiusX: radius, radiusY: radius }, &b) }
         }
     }
+    pub fn ellipse(&self, x: f32, y: f32, rx: f32, ry: f32, col: Color) {
+        if col.a <= 0.0 || rx <= 0.0 || ry <= 0.0 {
+            return;
+        }
+        if let Some(b) = self.brush(col) {
+            unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(x, y), radiusX: rx, radiusY: ry }, &b) }
+        }
+    }
+    pub fn stroke_ellipse(&self, x: f32, y: f32, rx: f32, ry: f32, width: f32, col: Color) {
+        if col.a <= 0.0 || rx <= 0.0 || ry <= 0.0 {
+            return;
+        }
+        if let Some(b) = self.brush(col) {
+            unsafe { self.dc.DrawEllipse(&D2D1_ELLIPSE { point: v2(x, y), radiusX: rx, radiusY: ry }, &b, width, None) }
+        }
+    }
+    pub fn line(&self, a: (f32, f32), b: (f32, f32), width: f32, col: Color) {
+        if col.a <= 0.0 || width <= 0.0 {
+            return;
+        }
+        if let Some(br) = self.brush(col) {
+            unsafe { self.dc.DrawLine(v2(a.0, a.1), v2(b.0, b.1), &br, width, &self.gfx.shared.round) }
+        }
+    }
+    pub fn poly(&self, pts: &[(f32, f32)], col: Color) {
+        if col.a <= 0.0 || pts.len() < 3 {
+            return;
+        }
+        let g = self.path(|s| unsafe {
+            s.BeginFigure(v2(pts[0].0, pts[0].1), D2D1_FIGURE_BEGIN_FILLED);
+            for p in &pts[1..] {
+                s.AddLine(v2(p.0, p.1));
+            }
+            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.FillGeometry(&g, &b, None) }
+        }
+    }
+    pub fn poly_gradient(&self, pts: &[(f32, f32)], stops: &[(f32, Color)], a: (f32, f32), b: (f32, f32)) {
+        if pts.len() < 3 {
+            return;
+        }
+        let g = self.path(|s| unsafe {
+            s.BeginFigure(v2(pts[0].0, pts[0].1), D2D1_FIGURE_BEGIN_FILLED);
+            for p in &pts[1..] {
+                s.AddLine(v2(p.0, p.1));
+            }
+            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+        });
+        if let (Some(g), Some(br)) = (g, self.gradient(stops, a, b)) {
+            unsafe { self.dc.FillGeometry(&g, &br, None) }
+        }
+    }
+    pub fn quad_curve(&self, a: (f32, f32), ctrl: (f32, f32), b: (f32, f32), width: f32, col: Color) {
+        if col.a <= 0.0 || width <= 0.0 {
+            return;
+        }
+        let g = self.path(|s| unsafe {
+            s.BeginFigure(v2(a.0, a.1), D2D1_FIGURE_BEGIN_HOLLOW);
+            s.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT { point1: v2(ctrl.0, ctrl.1), point2: v2(b.0, b.1) });
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+        });
+        if let (Some(g), Some(br)) = (g, self.brush(col)) {
+            unsafe { self.dc.DrawGeometry(&g, &br, width, &self.gfx.shared.round) }
+        }
+    }
     fn path(&self, build: impl FnOnce(&ID2D1GeometrySink)) -> Option<ID2D1PathGeometry1> {
         unsafe {
             let g = self.gfx.factory.CreatePathGeometry().ok()?;

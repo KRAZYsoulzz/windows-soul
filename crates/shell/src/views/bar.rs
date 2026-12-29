@@ -374,8 +374,8 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             Pill::Agents => {
                 let busy = st.busy_agents();
                 match busy[..] {
-                    [a] => (format!("{}: {}", a.title, doing(a.phase)), Act::Open(What::Agents)),
-                    _ => (tr("AI Agents").into(), Act::Open(What::Agents)),
+                    [a] => (format!("{}: {}", a.title, doing(a.phase)), Act::Toggle(What::Agents)),
+                    _ => (tr("AI Agents").into(), Act::Toggle(What::Agents)),
                 }
             }
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
@@ -642,10 +642,9 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
         }
         Island::Board => {
-            f.x = 4.0;
-            f.add(32.0, |ui, r| ui.p.icon(g::BOARD, r, 15.0, c.text));
-            f.gap(4.0);
-            return;
+            f.icon(g::BOARD, 14.5, c.accent);
+            f.gap(6.0);
+            f.text(tr("Widgets"), 12.5, 600, c.text);
         }
         Island::Disk => {
             let d = st.stats.disks.first().cloned().unwrap_or_default();

@@ -161,10 +161,24 @@ pub fn hearth(json: &str) -> Option<Hearth> {
     serde_json::from_str::<Hearth>(json).ok()
 }
 
+/// Single play inside a live or final scoring NFL drive, normalized to 0..=100 field yards (0 = away EZ, 100 = home EZ).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DrivePlay {
+    pub start_yard: f32,
+    pub end_yard: f32,
+    pub pass: bool,
+    pub kick: bool,
+    pub incomplete: bool,
+    pub scoring: bool,
+    pub text: String,
+}
+
 /// Multi-league game-day status parsed from ESPN's public scoreboard (NFL, NBA, MLB, NHL).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SportsGame {
+    pub event_id: String,
     pub league: String,
     pub team: String,
     pub matchup: String,
@@ -182,6 +196,18 @@ pub struct SportsGame {
     pub live: bool,
     pub final_game: bool,
     pub today: bool,
+    pub away_color: String,
+    pub home_color: String,
+    pub away_logo: String,
+    pub home_logo: String,
+    pub away_lines: Vec<String>,
+    pub home_lines: Vec<String>,
+    pub home_win_prob: Option<f32>,
+    pub drive_plays: Vec<DrivePlay>,
+    pub drive_team: String,
+    pub drive_summary: String,
+    pub los_yard: Option<f32>,
+    pub first_down_yard: Option<f32>,
 }
 
 /// Supported ESPN public scoreboard leagues.
@@ -216,6 +242,20 @@ pub fn nfl_game_from_espn(json: &str, team_abbr: &str, today_iso: &str) -> Optio
     game_from_espn(json, "NFL", team_abbr, today_iso, "https://www.espn.com/nfl/scoreboard")
 }
 
+/// Parse every game on an ESPN league scoreboard JSON (`NFL`, `NBA`, `MLB`, `NHL`).
+pub fn league_games_from_espn(json: &str, league: &str, today_iso: &str, default_url: &str) -> Vec<SportsGame> {
+    let Ok(v) = serde_json::from_str::<Value>(json) else { return vec![] };
+    let Some(events) = v.get("events").and_then(Value::as_array) else { return vec![] };
+    let mut out = Vec::new();
+    for ev in events {
+        if let Some(g) = parse_espn_event(ev, league, String::new(), today_iso, default_url) {
+            out.push(g);
+        }
+    }
+    out.sort_by_key(|g| (!g.live, !g.today, g.final_game));
+    out
+}
+
 pub fn game_from_espn(json: &str, league: &str, team_abbr: &str, today_iso: &str, default_url: &str) -> Option<SportsGame> {
     let team = team_abbr.trim().to_ascii_uppercase();
     if team.is_empty() {
@@ -227,67 +267,186 @@ pub fn game_from_espn(json: &str, league: &str, team_abbr: &str, today_iso: &str
         if !short.split(|c: char| !c.is_ascii_alphanumeric()).any(|t| t.eq_ignore_ascii_case(&team)) {
             continue;
         }
-        let date = ev.get("date").and_then(Value::as_str).unwrap_or_default();
-        let today = date.starts_with(today_iso);
-        let st = ev.pointer("/status/type")?;
-        let state = st.get("state").and_then(Value::as_str).unwrap_or_default();
-        let live = state == "in";
-        let final_game = state == "post";
-        let detail = st.get("shortDetail").and_then(Value::as_str).unwrap_or_default().to_string();
-        let comp = ev.pointer("/competitions/0");
-        let venue = comp.and_then(|c| c.pointer("/venue/fullName")).and_then(Value::as_str).unwrap_or_default().to_string();
-        let broadcast = comp.and_then(|c| c.pointer("/broadcasts/0/names/0")).and_then(Value::as_str).unwrap_or_default().to_string();
-        let situation = comp.and_then(|c| c.pointer("/situation/shortDownDistanceText").or_else(|| c.pointer("/situation/lastPlay/text"))).and_then(Value::as_str).unwrap_or_default().to_string();
-        let url = ev.pointer("/links/0/href").and_then(Value::as_str).filter(|u| u.starts_with("https://")).unwrap_or(default_url).to_string();
-
-        let mut away = String::new();
-        let mut home = String::new();
-        let mut away_score = String::new();
-        let mut home_score = String::new();
-        let mut away_record = String::new();
-        let mut home_record = String::new();
-        let mut matchup = short.to_string();
-        if let Some(comps) = comp.and_then(|c| c.get("competitors")).and_then(Value::as_array) {
-            for c in comps {
-                let side = c.get("homeAway").and_then(Value::as_str).unwrap_or_default();
-                let abbr = c.pointer("/team/abbreviation").and_then(Value::as_str).unwrap_or_default().to_string();
-                let score = c.get("score").and_then(Value::as_str).unwrap_or("0").to_string();
-                let rec = c.pointer("/records/0/summary").and_then(Value::as_str).unwrap_or_default().to_string();
-                if side == "home" {
-                    (home, home_score, home_record) = (abbr, score, rec);
-                } else {
-                    (away, away_score, away_record) = (abbr, score, rec);
-                }
-            }
-            if !away.is_empty() && !home.is_empty() {
-                if live || final_game {
-                    matchup = format!("{away} {away_score} – {home} {home_score}");
-                } else {
-                    matchup = format!("{away} @ {home}");
-                }
-            }
-        }
-        return Some(SportsGame {
-            league: league.to_ascii_uppercase(),
-            team,
-            matchup,
-            away,
-            home,
-            away_score,
-            home_score,
-            away_record,
-            home_record,
-            status: detail,
-            situation,
-            venue,
-            broadcast,
-            url,
-            live,
-            final_game,
-            today,
-        });
+        return parse_espn_event(ev, league, team, today_iso, default_url);
     }
     None
+}
+
+fn parse_espn_event(ev: &Value, league: &str, team: String, today_iso: &str, default_url: &str) -> Option<SportsGame> {
+    let short = ev.get("shortName").and_then(Value::as_str).unwrap_or_default();
+    let event_id = ev.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    let date = ev.get("date").and_then(Value::as_str).unwrap_or_default();
+    let today = date.starts_with(today_iso);
+    let st = ev.pointer("/status/type")?;
+    let state = st.get("state").and_then(Value::as_str).unwrap_or_default();
+    let live = state == "in";
+    let final_game = state == "post";
+    let detail = st.get("shortDetail").and_then(Value::as_str).unwrap_or_default().to_string();
+    let comp = ev.pointer("/competitions/0");
+    let venue = comp.and_then(|c| c.pointer("/venue/fullName")).and_then(Value::as_str).unwrap_or_default().to_string();
+    let broadcast = comp.and_then(|c| c.pointer("/broadcasts/0/names/0")).and_then(Value::as_str).unwrap_or_default().to_string();
+    let situation = comp.and_then(|c| c.pointer("/situation/shortDownDistanceText").or_else(|| c.pointer("/situation/lastPlay/text"))).and_then(Value::as_str).unwrap_or_default().to_string();
+    let url = ev.pointer("/links/0/href").and_then(Value::as_str).filter(|u| u.starts_with("https://")).unwrap_or(default_url).to_string();
+
+    let mut away = String::new();
+    let mut home = String::new();
+    let mut away_score = String::new();
+    let mut home_score = String::new();
+    let mut away_record = String::new();
+    let mut home_record = String::new();
+    let mut away_color = String::new();
+    let mut home_color = String::new();
+    let mut away_logo = String::new();
+    let mut home_logo = String::new();
+    let mut away_lines = Vec::new();
+    let mut home_lines = Vec::new();
+    let mut matchup = short.to_string();
+    let home_win_prob = comp.and_then(|c| c.pointer("/situation/lastPlay/probability/homeWinPercentage")).and_then(Value::as_f64).map(|p| (p as f32).clamp(0.0, 1.0));
+    if let Some(comps) = comp.and_then(|c| c.get("competitors")).and_then(Value::as_array) {
+        for c in comps {
+            let side = c.get("homeAway").and_then(Value::as_str).unwrap_or_default();
+            let abbr = c.pointer("/team/abbreviation").and_then(Value::as_str).unwrap_or_default().to_string();
+            let score = c.get("score").and_then(Value::as_str).unwrap_or("0").to_string();
+            let rec = c.pointer("/records/0/summary").and_then(Value::as_str).unwrap_or_default().to_string();
+            let col = c.pointer("/team/color").and_then(Value::as_str).unwrap_or_default().trim().trim_start_matches('#').to_string();
+            let logo = c.pointer("/team/logo").and_then(Value::as_str).filter(|u| u.starts_with("https://")).unwrap_or_default().to_string();
+            let lines: Vec<String> = c
+                .get("linescores")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(|x| x.get("value").and_then(Value::as_f64).map(|n| (n.round() as i32).to_string())).collect())
+                .unwrap_or_default();
+            if side == "home" {
+                (home, home_score, home_record, home_color, home_logo, home_lines) = (abbr, score, rec, col, logo, lines);
+            } else {
+                (away, away_score, away_record, away_color, away_logo, away_lines) = (abbr, score, rec, col, logo, lines);
+            }
+        }
+        if !away.is_empty() && !home.is_empty() {
+            if live || final_game {
+                matchup = format!("{away} {away_score} – {home} {home_score}");
+            } else {
+                matchup = format!("{away} @ {home}");
+            }
+        }
+    }
+    Some(SportsGame {
+        event_id,
+        league: league.to_ascii_uppercase(),
+        team,
+        matchup,
+        away,
+        home,
+        away_score,
+        home_score,
+        away_record,
+        home_record,
+        status: detail,
+        situation,
+        venue,
+        broadcast,
+        url,
+        live,
+        final_game,
+        today,
+        away_color,
+        home_color,
+        away_logo,
+        home_logo,
+        away_lines,
+        home_lines,
+        home_win_prob,
+        drive_plays: vec![],
+        drive_team: String::new(),
+        drive_summary: String::new(),
+        los_yard: None,
+        first_down_yard: None,
+    })
+}
+
+/// Parse ESPN's public NFL game summary JSON to extract the live drive (or final scoring drive)
+/// with exact 0..=100 yard coordinates, pass vs. rush classification, LOS, and 1st-down line.
+pub fn attach_nfl_drive(g: &mut SportsGame, summary_json: &str) {
+    let Ok(v) = serde_json::from_str::<Value>(summary_json) else { return };
+    let current = v.pointer("/drives/current");
+    let previous = v.pointer("/drives/previous").and_then(Value::as_array);
+    let drive = if g.live {
+        current.or_else(|| previous.and_then(|a| a.last()))
+    } else {
+        previous.and_then(|a| a.iter().rev().find(|d| d.get("isScore").and_then(Value::as_bool).unwrap_or(false))).or_else(|| previous.and_then(|a| a.last())).or(current)
+    };
+    let Some(drive) = drive else { return };
+    let team = drive.pointer("/team/abbreviation").and_then(Value::as_str).unwrap_or_default().to_string();
+    let desc = drive.get("description").and_then(Value::as_str).unwrap_or_default().to_string();
+    let result = drive.get("displayResult").or_else(|| drive.get("result")).and_then(Value::as_str).unwrap_or_default();
+    g.drive_team = team.clone();
+    g.drive_summary = if !result.is_empty() && !desc.is_empty() {
+        format!("{team} · {result} ({desc})")
+    } else if !desc.is_empty() {
+        format!("{team} · {desc}")
+    } else {
+        String::new()
+    };
+
+    // Map `yardsToEndzone` (100 -> 0) onto left-to-right 0..=100 field:
+    // Away offense drives LEFT -> RIGHT (towards home EZ at 100); Home offense drives RIGHT -> LEFT (towards away EZ at 0).
+    let away_offense = team.eq_ignore_ascii_case(&g.away);
+    let to_field = |yte: f64| -> f32 {
+        let y = yte.clamp(0.0, 100.0) as f32;
+        if away_offense {
+            100.0 - y
+        } else {
+            y
+        }
+    };
+
+    let Some(plays) = drive.get("plays").and_then(Value::as_array) else { return };
+    let mut out = Vec::new();
+    let mut last_end: Option<f32> = None;
+    let mut last_dist: Option<f32> = None;
+    for p in plays {
+        let kind = p.pointer("/type/text").and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase();
+        let text = p.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
+        if kind.contains("timeout") || kind.contains("end period") || kind.contains("two-minute") || kind.contains("kickoff") || kind.contains("extra point") {
+            continue;
+        }
+        let Some(s_yte) = p.pointer("/start/yardsToEndzone").and_then(Value::as_f64) else { continue };
+        let e_yte = p.pointer("/end/yardsToEndzone").and_then(Value::as_f64).unwrap_or(s_yte);
+        let start_yard = to_field(s_yte);
+        let end_yard = to_field(e_yte);
+        let tl = text.to_ascii_lowercase();
+        let kick = kind.contains("field goal") || kind.contains("punt") || tl.contains("field goal");
+        let pass = !kick && (kind.contains("pass") || kind.contains("sack") || tl.contains(" pass "));
+        let incomplete = pass && (kind.contains("incompletion") || tl.contains("incomplete"));
+        let scoring = p.get("scoringPlay").and_then(Value::as_bool).unwrap_or(false);
+        let end_yard = if kick && scoring {
+            if away_offense {
+                100.0
+            } else {
+                0.0
+            }
+        } else {
+            end_yard
+        };
+        last_end = Some(end_yard);
+        if let Some(d) = p.pointer("/end/distance").and_then(Value::as_f64) {
+            if d > 0.0 && d <= 40.0 {
+                last_dist = Some(d as f32);
+            }
+        }
+        out.push(DrivePlay { start_yard, end_yard, pass, kick, incomplete, scoring, text });
+    }
+    if out.len() > 8 {
+        let skip = out.len() - 8;
+        out.drain(..skip);
+    }
+    g.drive_plays = out;
+    if let Some(los) = last_end {
+        g.los_yard = Some(los);
+        if let Some(dist) = last_dist {
+            let fd = if away_offense { (los + dist).min(100.0) } else { (los - dist).max(0.0) };
+            g.first_down_yard = Some(fd);
+        }
+    }
 }
 
 /// `"key" "value"` pairs anywhere in a Valve KeyValues file.

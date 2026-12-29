@@ -862,6 +862,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         live: true,
         final_game: false,
         today: true,
+        ..Default::default()
     }];
     st.game = st.games.first().cloned();
     st.agents = Some(vec![
