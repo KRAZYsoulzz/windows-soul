@@ -19,8 +19,14 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Weather => (400.0, 376.0),
         What::Agents => {
-            let n = st.agents.as_ref().map_or(0, Vec::len);
-            (416.0, (PAD * 2.0 + 38.0 + if n == 0 { 140.0 } else { (n.min(6) as f32 * 52.0) + 8.0 }).min(max))
+            let list = st.visible_agents();
+            let n = list.len();
+            let waiting_n = list.iter().filter(|x| x.phase.waits()).count();
+            let running_n = list.iter().filter(|x| x.phase == soul_core::agents::Phase::Working).count();
+            let done_n = n.saturating_sub(waiting_n + running_n);
+            let groups = usize::from(waiting_n > 0) + usize::from(running_n > 0) + usize::from(done_n > 0);
+            let body_h = if n == 0 { 140.0 } else { n.min(8) as f32 * 52.0 + groups as f32 * 24.0 + 16.0 };
+            (416.0, (PAD * 2.0 + 38.0 + body_h).min(max))
         }
         What::Windows(id) => {
             let n = windows(st, id).len().max(1);
