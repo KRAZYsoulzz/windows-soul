@@ -92,15 +92,10 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             let mut row = a.cut_top(if large { 112.0 } else { 78.0 });
             // Radial 240° tachometer arc gauge on the left.
             let dial = row.cut_left(if large { 96.0 } else { 72.0 });
-            let rad = if large { 36.0 } else { 27.0 };
-            let cx = dial.cx();
-            let cy = dial.cy() + 3.0;
-            ui.p.arc(cx, cy, rad, 5.5, 0.65, 0.70, c.track);
-            if v > 0.005 {
-                ui.p.arc(cx, cy, rad, 8.5, 0.65, (0.70 * v.clamp(0.0, 1.0)).max(0.02), col.alpha(0.22));
-                ui.p.arc(cx, cy, rad, 5.5, 0.65, (0.70 * v.clamp(0.0, 1.0)).max(0.02), col);
-            }
-            ui.center(&percent(v), rect(dial.x, dial.y, dial.w, dial.h), if large { 17.0 } else { 13.5 }, 700, c.text);
+            let rad = if large { 34.0 } else { 25.0 };
+            ui.p.ring(dial.cx(), dial.cy(), rad, 8.5, v, col.alpha(0.22), c.track);
+            ui.p.ring(dial.cx(), dial.cy(), rad, 5.0, v, col, c.track);
+            ui.center(&percent(v), dial, if large { 17.0 } else { 13.0 }, 700, c.text);
             row.cut_left(8.0);
             ui.p.fill(row, 10.0, if c.dark { soul_core::color::rgb(0x000000).alpha(0.22) } else { c.track.alpha(0.55) });
             ui.p.chart(row.inset(6.0, 8.0), &h[h.len() - 30..], 2.0, col, true);
@@ -846,12 +841,27 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             }
         }
         "soundscape" => {
+            let glow_col = match st.ambient {
+                Soundscape::Rain => soul_core::color::rgb(0x38bdf8),
+                Soundscape::Brown => soul_core::color::rgb(0xb45309),
+                Soundscape::Pink => soul_core::color::rgb(0xe879f9),
+                Soundscape::Fireplace => soul_core::color::rgb(0xf97316),
+                Soundscape::Off => c.accent,
+            };
+            if st.ambient != Soundscape::Off {
+                ui.p.fill_gradient(r, 18.0, &[(0.0, glow_col.alpha(if c.dark { 0.20 } else { 0.10 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], false);
+            }
             header(ui, &mut a, g::HEADPHONES, tr("Soundscape"), tr(st.ambient.label()));
             let modes = [Soundscape::Rain, Soundscape::Brown, Soundscape::Pink, Soundscape::Fireplace];
-            let cols = a.cut_top(36.0).columns(4, 6.0);
+            let cols = a.cut_top(38.0).columns(4, 6.0);
             for (m, cr) in modes.into_iter().zip(cols) {
                 let on = st.ambient == m;
-                ui.p.fill(cr, 10.0, if on { c.accent } else { c.track });
+                if on {
+                    ui.p.fill_gradient(cr, 10.0, &[(0.0, glow_col), (1.0, glow_col.alpha(0.75))], false);
+                    ui.p.stroke(cr.inset(0.5, 0.5), 9.5, 1.0, soul_core::color::rgb(0xffffff).alpha(0.32));
+                } else {
+                    ui.p.fill(cr, 10.0, c.track);
+                }
                 let short = match m {
                     Soundscape::Rain => tr("Rain"),
                     Soundscape::Brown => tr("Brown"),
@@ -859,10 +869,10 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                     Soundscape::Fireplace => tr("Fire"),
                     Soundscape::Off => tr("Off"),
                 };
-                ui.center(short, cr, 11.5, 600, if on { c.on_accent } else { c.text });
+                ui.center(short, cr, 11.5, 650, if on { soul_core::color::rgb(0xffffff) } else { c.text });
                 ui.spot(cr, tr(m.label()), 10.0, Act::Soundscape(m)).role = Role::Toggle(on);
             }
-            a.cut_top(12.0);
+            a.cut_top(10.0);
             ui.slider(a.cut_top(34.0), st.ambient_vol, Some(g::SPEAKER), tr("Soundscape"), Slide::AmbientVolume);
         }
         "wallpaper" => {
@@ -947,20 +957,33 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
         "weather" => {
             let town = st.cfg.weather.town.as_ref().map_or(tr("Weather"), |t| t.name.as_str());
             if let Some(w) = &st.weather {
+                let sky_col = if !w.day {
+                    soul_core::color::rgb(0x312e81)
+                } else {
+                    match w.sky {
+                        soul_core::feeds::Sky::Clear => soul_core::color::rgb(0x0284c7),
+                        soul_core::feeds::Sky::Partly => soul_core::color::rgb(0x0ea5e9),
+                        soul_core::feeds::Sky::Cloudy | soul_core::feeds::Sky::Fog => soul_core::color::rgb(0x475569),
+                        soul_core::feeds::Sky::Rain | soul_core::feeds::Sky::Storm => soul_core::color::rgb(0x1e3a8a),
+                        soul_core::feeds::Sky::Snow => soul_core::color::rgb(0x38bdf8),
+                    }
+                };
+                ui.p.fill_gradient(r, 18.0, &[(0.0, sky_col.alpha(if c.dark { 0.36 } else { 0.18 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], false);
                 header(ui, &mut a, g::SUN, town, &wind_speed(st, w.wind));
-                let mut row = a.cut_top(54.0);
-                ui.text(sky_glyph(w.sky, w.day), row.cut_left(44.0), 30.0, 400, c.text);
-                ui.text(&degrees(st, w.temp), row.cut_left(92.0), 32.0, 600, c.text);
-                ui.text(&format!("{} {}", tr("Feels like"), degrees(st, w.feels)), rect(row.x, row.y + 8.0, row.w, 18.0), 12.0, 400, c.dim);
+                let mut row = a.cut_top(52.0);
+                ui.text(sky_glyph(w.sky, w.day), row.cut_left(42.0), 30.0, 400, c.text);
+                ui.text(&degrees(st, w.temp), row.cut_left(88.0), 32.0, 700, c.text);
+                ui.text(&format!("{} {}", tr("Feels like"), degrees(st, w.feels)), rect(row.x, row.y + 8.0, row.w, 18.0), 11.5, 500, c.dim);
                 if let Some(today) = w.days.first() {
-                    ui.text(&format!("{} {} · {} {}", tr("High"), degrees(st, today.2), tr("Low"), degrees(st, today.1)), rect(row.x, row.y + 28.0, row.w, 18.0), 11.5, 400, c.faint);
+                    ui.text(&format!("{} {} · {} {}", tr("High"), degrees(st, today.2), tr("Low"), degrees(st, today.1)), rect(row.x, row.y + 27.0, row.w, 16.0), 11.0, 500, c.faint);
                 }
                 if !w.days.is_empty() && !compact {
                     a.cut_top(6.0);
-                    let cols = a.cut_top(36.0).columns(w.days.len().min(5), 6.0);
+                    let cols = a.cut_top(38.0).columns(w.days.len().min(5), 6.0);
                     for (d, cr) in w.days.iter().take(5).zip(cols) {
-                        ui.center(sky_glyph(d.3, true), rect(cr.x, cr.y, cr.w, 18.0), 13.0, 400, c.text);
-                        ui.center(&degrees(st, d.2), rect(cr.x, cr.y + 18.0, cr.w, 16.0), 11.5, 600, c.dim);
+                        ui.p.fill(cr, 8.0, if c.dark { soul_core::color::rgb(0x000000).alpha(0.24) } else { c.track });
+                        ui.center(sky_glyph(d.3, true), rect(cr.x, cr.y + 2.0, cr.w, 18.0), 13.0, 400, c.text);
+                        ui.center(&degrees(st, d.2), rect(cr.x, cr.y + 19.0, cr.w, 16.0), 11.0, 650, c.dim);
                     }
                 }
                 ui.spot(r, town, 18.0, Act::Open(What::Weather)).glow = None;
@@ -971,14 +994,39 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             }
         }
         "sports" => {
-            header(ui, &mut a, g::TROPHY, tr("Game day"), "");
             if let Some(gm) = st.game.as_ref().or_else(|| st.games.first()) {
-                ui.text(&gm.matchup, a.cut_top(26.0), 17.0, 600, c.text);
-                ui.text(&gm.status, a.cut_top(20.0), 12.5, 600, if gm.live { c.accent } else { c.dim });
-                if !gm.situation.is_empty() {
-                    ui.text(&gm.situation, a.cut_top(18.0), 11.5, 400, c.faint);
+                let away_col = soul_core::color::Color::parse(&format!("#{}", gm.away_color.trim_start_matches('#'))).unwrap_or(c.accent);
+                let home_col = soul_core::color::Color::parse(&format!("#{}", gm.home_color.trim_start_matches('#'))).unwrap_or(c.accent);
+                ui.p.fill_gradient(
+                    r,
+                    18.0,
+                    &[(0.0, away_col.alpha(if c.dark { 0.28 } else { 0.14 })), (0.5, soul_core::color::rgb(0x000000).alpha(0.0)), (1.0, home_col.alpha(if c.dark { 0.28 } else { 0.14 }))],
+                    true,
+                );
+                header(ui, &mut a, g::TROPHY, &gm.league, &gm.status);
+                let mut mid = a.cut_top(44.0);
+                let ll = mid.cut_left(34.0).center(34.0, 34.0);
+                ui.p.fill(ll, 17.0, away_col.alpha(0.28));
+                if let Some(bmp) = st.icon(&format!("sport:{}:{}", gm.league, gm.away)) {
+                    ui.p.image(&bmp, ll.inset(3.0, 3.0), 0.0, 1.0);
+                } else {
+                    ui.center(&gm.away, ll, 9.5, 700, c.text);
+                }
+                let rl = mid.cut_right(34.0).center(34.0, 34.0);
+                ui.p.fill(rl, 17.0, home_col.alpha(0.28));
+                if let Some(bmp) = st.icon(&format!("sport:{}:{}", gm.league, gm.home)) {
+                    ui.p.image(&bmp, rl.inset(3.0, 3.0), 0.0, 1.0);
+                } else {
+                    ui.center(&gm.home, rl, 9.5, 700, c.text);
+                }
+                ui.center(&gm.matchup, mid, 15.5, 700, c.text);
+                if !gm.drive_summary.is_empty() {
+                    ui.text(&gm.drive_summary, a.cut_bottom(16.0), 10.5, 500, c.dim);
+                } else if !gm.venue.is_empty() {
+                    ui.text(&gm.venue, a.cut_bottom(16.0), 10.5, 500, c.faint);
                 }
             } else {
+                header(ui, &mut a, g::TROPHY, tr("Game day"), "");
                 ui.text(tr("Follow teams in Settings → Weather and accounts"), a, 12.0, 400, c.dim);
             }
             ui.spot(r, tr("Game day"), 18.0, Act::Open(What::Widget(Island::Sports))).glow = None;
@@ -1007,13 +1055,22 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
         // 29–35: DEVELOPER & AI POWER TOOLS
         // ══════════════════════════════════════════════════════════════════════
         "ai-agents" => {
-            let count = st.agents.as_ref().map_or(0, Vec::len);
-            header(ui, &mut a, g::BOLT, tr("AI Agents"), &format!("{count}"));
-            if let Some(list) = &st.agents {
+            let list = st.visible_agents();
+            let waiting = list.iter().any(|a| a.phase.waits());
+            if waiting {
+                ui.p.fill_gradient(r, 18.0, &[(0.0, c.warn.alpha(0.14)), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], false);
+            }
+            header(ui, &mut a, g::BOLT, tr("AI Agents"), &format!("{}", list.len()));
+            if !list.is_empty() {
                 for ag in list.iter().take(if large { 6 } else { 3 }) {
                     let mut row = a.cut_top(26.0);
-                    let dot = if matches!(ag.phase, soul_core::agents::Phase::Question | soul_core::agents::Phase::Approval) { c.warn } else { c.accent };
-                    ui.p.circle(row.x + 6.0, row.cy(), 3.5, dot);
+                    let dot = match ag.phase {
+                        soul_core::agents::Phase::Question | soul_core::agents::Phase::Approval => c.warn,
+                        soul_core::agents::Phase::Working => c.accent,
+                        soul_core::agents::Phase::Done => c.good,
+                        _ => c.faint,
+                    };
+                    ui.p.circle(row.x + 6.0, row.cy(), 3.6, dot);
                     row.cut_left(16.0);
                     ui.text(&ag.title, row, 12.0, 600, c.text);
                 }
@@ -1029,12 +1086,13 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 if let Some(w) = p.main(st.cfg.ai.number, utc(st)) {
                     let mut row = a.cut_top(38.0);
                     let frac = (w.used / 100.0).clamp(0.0, 1.0);
+                    let col = load_color(&c, frac);
                     let mut t = row.cut_top(18.0);
-                    ui.right(&limit(&st.cfg.ai, w.used), t.cut_right(64.0), 11.5, 600, load_color(&c, frac));
-                    ui.text(&p.name, t, 12.0, 600, c.text);
-                    let b = rect(row.x, row.y + 5.0, row.w, 6.0);
-                    ui.p.fill(b, 3.0, c.track);
-                    ui.p.fill(rect(b.x, b.y, (b.w * frac).max(6.0), b.h), 3.0, load_color(&c, frac));
+                    ui.right(&limit(&st.cfg.ai, w.used), t.cut_right(64.0), 11.5, 700, col);
+                    ui.text(&p.name, t, 12.0, 650, c.text);
+                    let b = rect(row.x, row.y + 5.0, row.w, 7.0);
+                    ui.p.fill(b, 3.5, c.track);
+                    ui.p.fill_gradient(rect(b.x, b.y, (b.w * frac).max(8.0), b.h), 3.5, &[(0.0, c.accent), (1.0, col)], true);
                     a.cut_top(4.0);
                     shown += 1;
                 }
@@ -1047,6 +1105,7 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
         "github" => {
             let today = Date::of(st.now);
             let today_n = st.github.iter().find(|x| x.0 == today).map_or(0, |x| x.2);
+            ui.p.fill_gradient(r, 18.0, &[(0.0, c.good.alpha(if c.dark { 0.12 } else { 0.06 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], false);
             header(ui, &mut a, g::CODE, "GitHub", &format!("{today_n} {}", tr("today")));
             if st.github.is_empty() {
                 ui.text(tr("Add your GitHub username in Settings"), a, 12.0, 400, c.dim);
@@ -1071,14 +1130,16 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 for dp in st.dev_ports.iter().take(if large { 7 } else { 3 }) {
                     let mut row = a.cut_top(28.0);
                     ui.icon_button(row.cut_right(26.0), g::STOP, tr("End task"), Act::EndProcess(dp.pid));
+                    ui.p.circle(row.x + 5.0, row.cy(), 3.2, c.good);
+                    row.cut_left(13.0);
                     let p_lbl = format!(":{}", dp.port);
-                    let pw = ui.p.measure(&p_lbl, 11.5, 600) + 14.0;
+                    let pw = ui.p.measure(&p_lbl, 11.5, 650) + 14.0;
                     let pill = row.cut_left(pw).center(pw, 22.0);
-                    ui.p.fill(pill, 7.0, c.accent.alpha(0.20));
-                    ui.center(&p_lbl, pill, 11.5, 600, c.accent);
+                    ui.p.fill(pill, 7.0, c.accent.alpha(0.22));
+                    ui.center(&p_lbl, pill, 11.5, 650, c.accent);
                     ui.spot(pill, &format!("http://localhost:{}", dp.port), 7.0, Act::Url(format!("http://localhost:{}", dp.port)));
                     row.cut_left(8.0);
-                    ui.text(&dp.process, row, 12.0, 400, c.text);
+                    ui.text(&dp.process, row, 12.0, 500, c.text);
                 }
             }
         }
@@ -1131,9 +1192,17 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 ui.spot(r, tr("Soul Beam"), 18.0, Act::Open(What::Beam)).glow = None;
             }
             let on = st.beam_url.is_some();
+            if on {
+                ui.p.fill_gradient(r, 18.0, &[(0.0, c.good.alpha(if c.dark { 0.18 } else { 0.09 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], false);
+                // Concentric radar pulse rings on the right!
+                let (rx, ry) = (r.right() - 32.0, r.y + 42.0);
+                ui.p.stroke_ellipse(rx, ry, 20.0, 20.0, 1.0, c.good.alpha(0.20));
+                ui.p.stroke_ellipse(rx, ry, 12.0, 12.0, 1.2, c.good.alpha(0.45));
+                ui.p.circle(rx, ry, 4.0, c.good);
+            }
             header(ui, &mut a, g::CAST, tr("Soul Beam"), if on { tr("Live") } else { tr("Off") });
             let sub = if on { format!("PIN {} · {} {}", st.beam_token, st.beam_received.len(), tr("received")) } else { tr("Zero-app local Wi-Fi phone transfer").into() };
-            ui.text(&sub, a.cut_top(24.0), 12.0, if on { 600 } else { 400 }, if on { c.good } else { c.dim });
+            ui.text(&sub, a.cut_top(24.0), 12.0, if on { 650 } else { 400 }, if on { c.good } else { c.dim });
             let cols = a.cut_bottom(30.0).columns(2, 6.0);
             ui.button(cols[0], None, if on { tr("Stop") } else { tr("Start") }, if on { Kind::Normal } else { Kind::Primary }, Act::BeamToggle);
             ui.button(cols[1], None, tr("QR"), Kind::Normal, Act::Open(What::Beam));
@@ -1153,21 +1222,19 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                     if let Some((code, rem)) = acc.code_at(unix) {
                         let pretty = if code.len() == 6 { format!("{} {}", &code[..3], &code[3..]) } else { code };
                         let copied = st.is_totp_copied(&acc.id);
-                        ui.right(
-                            if copied { tr("Copied") } else { &pretty },
-                            row.cut_right(86.0),
-                            13.5,
-                            700,
-                            if copied {
-                                c.good
-                            } else if rem <= 5 {
-                                c.warn
-                            } else {
-                                c.accent
-                            },
-                        );
+                        let col = if copied {
+                            c.good
+                        } else if rem <= 5 {
+                            c.warn
+                        } else {
+                            c.accent
+                        };
+                        let ring_r = row.cut_right(22.0);
+                        ui.p.ring(ring_r.cx(), ring_r.cy(), 8.0, 2.2, (rem as f32 / 30.0).clamp(0.0, 1.0), col, c.track);
+                        row.cut_right(4.0);
+                        ui.right(if copied { tr("Copied") } else { &pretty }, row.cut_right(72.0), 13.5, 700, col);
                         ui.text(&acc.display_name(), row, 12.0, 500, c.text);
-                        ui.spot(rect(row.x, row.y, row.w + 86.0, row.h), &acc.display_name(), 8.0, Act::TotpCopy(acc.id.clone()));
+                        ui.spot(rect(row.x, row.y, row.w + 98.0, row.h), &acc.display_name(), 8.0, Act::TotpCopy(acc.id.clone()));
                     }
                 }
             }
@@ -1178,6 +1245,8 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             }
             let on_n = st.tweaks.iter().filter(|t| t.enabled).count();
             let drift = st.tweaks_drifted.len();
+            let s_col = if drift > 0 { c.warn } else { c.good };
+            ui.p.fill_gradient(r, 18.0, &[(0.0, s_col.alpha(if c.dark { 0.14 } else { 0.07 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], false);
             let badge = if drift > 0 { format!("{drift} {}", tr("drifted")) } else { format!("{on_n}/{}", st.tweaks.len()) };
             header(ui, &mut a, g::SHIELD, tr("Annoyance Shield"), &badge);
             if drift > 0 {
@@ -1186,8 +1255,8 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             } else {
                 for t in st.tweaks.iter().take(if large { 5 } else { 2 }) {
                     let mut row = a.cut_top(24.0);
-                    ui.right(if t.enabled { tr("On") } else { tr("Off") }, row.cut_right(36.0), 11.5, 600, if t.enabled { c.good } else { c.faint });
-                    ui.text(tr(t.name), row, 12.0, 400, c.text);
+                    ui.right(if t.enabled { tr("On") } else { tr("Off") }, row.cut_right(36.0), 11.5, 650, if t.enabled { c.good } else { c.faint });
+                    ui.text(tr(t.name), row, 12.0, 500, c.text);
                 }
                 ui.button(a.cut_bottom(30.0), None, tr("Manage"), Kind::Normal, Act::Open(What::Settings(Page::Tweaks)));
             }

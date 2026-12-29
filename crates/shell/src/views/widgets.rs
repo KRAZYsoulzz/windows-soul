@@ -115,12 +115,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.p.stroke(r, 16.0, 1.0, c.line.alpha(0.6));
             r = r.inset(14.0, 10.0);
             let dial = r.cut_left(74.0);
-            let (cx, cy) = (dial.cx(), dial.cy() + 3.0);
-            ui.p.arc(cx, cy, 27.0, 5.5, 0.65, 0.70, c.track);
-            if v > 0.005 {
-                ui.p.arc(cx, cy, 27.0, 9.0, 0.65, (0.70 * v.clamp(0.0, 1.0)).max(0.02), col.alpha(0.22));
-                ui.p.arc(cx, cy, 27.0, 5.5, 0.65, (0.70 * v.clamp(0.0, 1.0)).max(0.02), col);
-            }
+            ui.p.ring(dial.cx(), dial.cy(), 26.0, 9.0, v, col.alpha(0.22), c.track);
+            ui.p.ring(dial.cx(), dial.cy(), 26.0, 5.5, v, col, c.track);
             ui.center(&percent(v), dial, 14.5, 700, c.text);
             r.cut_left(10.0);
             let mut h: Vec<f32> = st.cpu.iter().copied().collect();
@@ -315,14 +311,58 @@ fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
 
 fn weather(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
+    if st.widget_settings.as_deref() == Some("weather") {
+        let mut head = a.cut_top(28.0);
+        ui.icon_button(head.cut_left(28.0).center(26.0, 26.0), g::BACK, tr("Back"), Act::WidgetSettings(None));
+        head.cut_left(6.0);
+        ui.text("Weather · Settings", head, 14.5, 650, c.text);
+        a.cut_top(10.0);
+        let units = a.cut_top(32.0);
+        let f_on = st.cfg.weather.units == soul_core::config::Units::Fahrenheit;
+        ui.segments(
+            units,
+            &[
+                ("°F".into(), f_on, Act::Set(std::rc::Rc::new(|cfg| cfg.weather.units = soul_core::config::Units::Fahrenheit))),
+                ("°C".into(), !f_on, Act::Set(std::rc::Rc::new(|cfg| cfg.weather.units = soul_core::config::Units::Celsius))),
+            ],
+        );
+        a.cut_top(12.0);
+        let w_on = st.cfg.weather.show_wind;
+        let wr = a.cut_top(36.0);
+        ui.card(wr);
+        let mut wq = wr.inset(12.0, 0.0);
+        ui.right(if w_on { tr("On") } else { tr("Off") }, wq.cut_right(36.0), 12.0, 650, if w_on { c.accent } else { c.dim });
+        ui.text("Show wind on bar", wq, 12.5, 500, c.text);
+        ui.spot(wr, "Show wind on bar", 12.0, Act::Set(std::rc::Rc::new(|cfg| cfg.weather.show_wind ^= true))).role = Role::Toggle(w_on);
+        a.cut_top(12.0);
+        ui.button(a.cut_top(34.0), Some(g::SETTINGS), "Change city in Settings", Kind::Normal, Act::Open(What::Settings(Page::Feeds)));
+        return;
+    }
     let Some(w) = &st.weather else { return };
     let town = st.cfg.weather.town.as_ref().map_or("", |t| t.name.as_str());
-    let mut h = a.cut_top(64.0);
-    ui.p.text(sky_glyph(w.sky, w.day), h.cut_left(60.0), Ui::style(42.0, 400, c.text, soul_compose::Align::Left));
-    h.cut_left(8.0);
-    ui.text(&degrees(st, w.temp), h.cut_left(84.0), 38.0, 600, c.text);
-    ui.right(town, rect(h.x, h.y + 10.0, h.w, 22.0), 15.0, 600, c.text);
-    ui.right(sky_name(w.sky), rect(h.x, h.y + 32.0, h.w, 18.0), 12.5, 400, c.dim);
+    let sky_col = if !w.day {
+        soul_core::color::rgb(0x312e81)
+    } else {
+        match w.sky {
+            soul_core::feeds::Sky::Clear => soul_core::color::rgb(0x0284c7),
+            soul_core::feeds::Sky::Partly => soul_core::color::rgb(0x0ea5e9),
+            soul_core::feeds::Sky::Cloudy | soul_core::feeds::Sky::Fog => soul_core::color::rgb(0x475569),
+            soul_core::feeds::Sky::Rain | soul_core::feeds::Sky::Storm => soul_core::color::rgb(0x1e3a8a),
+            soul_core::feeds::Sky::Snow => soul_core::color::rgb(0x38bdf8),
+        }
+    };
+    let hero = a.cut_top(72.0);
+    ui.p.fill(hero, 16.0, c.card);
+    ui.p.fill_gradient(hero, 16.0, &[(0.0, sky_col.alpha(if c.dark { 0.42 } else { 0.22 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], true);
+    ui.p.stroke(hero, 16.0, 1.0, soul_core::color::rgb(0xffffff).alpha(0.12));
+    let mut h = hero.inset(12.0, 6.0);
+    ui.icon_button(h.cut_right(26.0).center(24.0, 24.0), g::SETTINGS, tr("Settings"), Act::WidgetSettings(Some("weather".into())));
+    h.cut_right(4.0);
+    ui.p.text(sky_glyph(w.sky, w.day), h.cut_left(54.0), Ui::style(38.0, 400, c.text, soul_compose::Align::Left));
+    h.cut_left(6.0);
+    ui.text(&degrees(st, w.temp), h.cut_left(80.0), 36.0, 700, c.text);
+    ui.right(town, rect(h.x, h.y + 8.0, h.w, 20.0), 14.0, 650, c.text);
+    ui.right(sky_name(w.sky), rect(h.x, h.y + 29.0, h.w, 16.0), 12.0, 500, c.dim);
     a.cut_top(8.0);
     let row = a.cut_top(24.0).columns(3, 4.0);
     for (r, (l, v)) in row.into_iter().zip([(tr("Feels like"), degrees(st, w.feels)), (tr("Wind"), wind_speed(st, w.wind)), (tr("Humidity"), format!("{:.0}%", w.humidity))]) {
@@ -330,24 +370,24 @@ fn weather(ui: &mut Ui, mut a: Rect) {
         ui.text(l, r, 12.0, 400, c.faint);
         ui.text(&v, rect(r.x + lw, r.y, r.w - lw, r.h), 12.0, 600, c.dim);
     }
-    a.cut_top(10.0);
-    let hours = a.cut_top(92.0);
+    a.cut_top(8.0);
+    let hours = a.cut_top(90.0);
     ui.card(hours);
-    for (r, (h, t, s, rain)) in hours.inset(8.0, 8.0).columns(7, 0.0).into_iter().zip(w.hours.iter().step_by(2)) {
+    for (r, (h, t, s, rain)) in hours.inset(8.0, 7.0).columns(7, 0.0).into_iter().zip(w.hours.iter().step_by(2)) {
         ui.center(&st.clock(*h as i64 * 60), rect(r.x, r.y, r.w, 16.0), 10.8, 400, c.faint);
         ui.p.text(sky_glyph(*s, (6..21).contains(h)), rect(r.x, r.y + 18.0, r.w, 24.0), Ui::style(17.0, 400, c.text, soul_compose::Align::Center));
-        ui.center(&degrees(st, *t), rect(r.x, r.y + 43.0, r.w, 18.0), 13.0, 600, c.text);
-        ui.center(&if *rain >= 10.0 { format!("{rain:.0}%") } else { String::new() }, rect(r.x, r.y + 61.0, r.w, 14.0), 10.5, 400, c.accent);
+        ui.center(&degrees(st, *t), rect(r.x, r.y + 42.0, r.w, 18.0), 13.0, 650, c.text);
+        ui.center(&if *rain >= 10.0 { format!("{rain:.0}%") } else { String::new() }, rect(r.x, r.y + 60.0, r.w, 14.0), 10.5, 500, c.accent);
     }
-    a.cut_top(10.0);
+    a.cut_top(8.0);
     let (lo, hi) = w.days.iter().take(5).fold((f32::MAX, f32::MIN), |m, d| (m.0.min(d.1), m.1.max(d.2)));
     for (n, (d, l, h, s)) in w.days.iter().take(5).enumerate() {
-        let mut r = a.cut_top(27.0);
+        let mut r = a.cut_top(26.0);
         let name = if n == 0 { tr("Today").to_string() } else { capital(weekday(d.weekday())) };
-        ui.text(&name, r.cut_left(108.0), 13.0, 400, c.text);
+        ui.text(&name, r.cut_left(108.0), 13.0, 500, c.text);
         ui.p.text(sky_glyph(*s, true), r.cut_left(34.0), Ui::style(15.0, 400, c.text, soul_compose::Align::Center));
         ui.right(&degrees(st, *l), r.cut_left(38.0), 12.5, 400, c.dim);
-        ui.right(&degrees(st, *h), r.cut_right(36.0), 12.5, 600, c.text);
+        ui.right(&degrees(st, *h), r.cut_right(36.0), 12.5, 650, c.text);
         let b = rect(r.x + 10.0, r.cy() - 2.5, r.w - 14.0, 5.0);
         let k = (hi - lo).max(1.0);
         ui.p.fill(b, 2.5, c.track);
@@ -482,20 +522,44 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
 
 fn github(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
+    if st.widget_settings.as_deref() == Some("github") {
+        let mut head = a.cut_top(28.0);
+        ui.icon_button(head.cut_left(28.0).center(26.0, 26.0), g::BACK, tr("Back"), Act::WidgetSettings(None));
+        head.cut_left(6.0);
+        ui.text("GitHub · Settings", head, 14.5, 650, c.text);
+        a.cut_top(10.0);
+        ui.text("GitHub username", a.cut_top(18.0), 12.0, 600, c.dim);
+        a.cut_top(6.0);
+        ui.field(a.cut_top(34.0), Field::Github, tr("User name"), None, 13.0);
+        a.cut_top(10.0);
+        ui.button(a.cut_top(32.0), None, tr("Done"), Kind::Primary, Act::WidgetSettings(None));
+        return;
+    }
     let user = &st.cfg.feeds.github;
-    title(ui, &mut a, "GitHub", user);
+    let mut head = a.cut_top(26.0);
+    a.cut_top(6.0);
+    ui.icon_button(head.cut_right(26.0).center(24.0, 24.0), g::SETTINGS, tr("Settings"), Act::WidgetSettings(Some("github".into())));
+    if !user.is_empty() {
+        head.cut_right(4.0);
+        let uw = ui.p.measure(user, 12.0, 500) + 6.0;
+        ui.right(user, head.cut_right(uw), 12.0, 500, c.dim);
+    }
+    ui.text("GitHub", head, 15.0, 650, c.text);
     if user.is_empty() || st.github.is_empty() {
         ui.empty(rect(a.x, a.y, a.w, a.h - 46.0), g::CODE, if user.is_empty() { tr("Whose contributions?") } else { tr("Nothing to show yet") }, tr("Enter a user name in settings"));
-        ui.button(a.cut_bottom(36.0), None, tr("Open settings"), Kind::Normal, Act::Open(What::Settings(Page::Feeds)));
+        ui.button(a.cut_bottom(36.0), None, tr("Settings"), Kind::Primary, Act::WidgetSettings(Some("github".into())));
         return;
     }
     let today = st.today();
     let sum = |n: i64| st.github.iter().filter(|d| d.0 > today.add(-n) && d.0 <= today).map(|d| d.2 as u64).sum::<u64>();
     let row = a.cut_top(56.0).columns(3, 8.0);
-    for (r, (l, v)) in row.into_iter().zip([(tr("Today"), sum(1)), (tr("Week"), sum(7)), (tr("Streak"), streak(st, today))]) {
-        ui.card(r);
-        ui.text(&v.to_string(), rect(r.x + 13.0, r.y + 7.0, r.w - 20.0, 24.0), 18.0, 600, c.text);
-        ui.text(l, rect(r.x + 13.0, r.y + 31.0, r.w - 20.0, 16.0), 11.5, 400, c.dim);
+    for (i, (r, (l, v))) in row.into_iter().zip([(tr("Today"), sum(1)), (tr("Week"), sum(7)), (tr("Streak"), streak(st, today))]).enumerate() {
+        ui.p.fill(r, 14.0, c.card);
+        if i == 2 && v > 0 {
+            ui.p.fill_gradient(r, 14.0, &[(0.0, c.good.alpha(0.20)), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], false);
+        }
+        ui.text(&v.to_string(), rect(r.x + 13.0, r.y + 7.0, r.w - 20.0, 24.0), 18.0, 700, if i == 2 && v > 0 { c.good } else { c.text });
+        ui.text(l, rect(r.x + 13.0, r.y + 31.0, r.w - 20.0, 16.0), 11.5, 500, c.dim);
     }
     a.cut_top(12.0);
     let weeks = 24;
