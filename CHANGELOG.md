@@ -2,6 +2,19 @@
 
 What is under a version here becomes the text of its release, and what Windows Soul shows before it updates.
 
+## 0.6.3
+
+### New
+
+- **Unread Notification Badges on Bar Icons** — Apps with unread Windows toast notifications (like Discord) now show a crisp red count badge (`1`–`9+`) directly on their bar icon and `(N unread)` in the tooltip.
+- **Messenger Chat Heads** — Inline replies and MV3 extension support with polished pill centering.
+- **Hand-Crafted Widgets & Antigravity Mission Control** — Upgraded System, Windows, Productivity, Media, Weather, Home/Life, and Dev/AI widgets with inline settings, live Widget Gallery previews, spatial 3D Game Day, and grouped Antigravity rows with 1-click Voice Mode (`Ctrl+M`).
+
+### Fixed
+
+- **Notification Fallback (`wpndatabase.db`)** — When Windows denies or fails `UserNotificationListener` (common on unpackaged `.exe` builds), Windows Soul now falls back to reading active toast notifications read-only directly from `wpndatabase.db`.
+- **Security & Stability** — Locked `BluetoothApis` to `System32`, guarded WinHTTP CRLF headers, excluded 2FA codes from clipboard history, ignored orphaned mic/webcam entries, and improved AI Agents panel row layout.
+
 ## 0.6.2
 
 ### New

@@ -1093,10 +1093,12 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let name = st.app_name(&t.id);
             let on = t.windows.contains(&st.active);
             let alert = st.alert(t);
+            let unread = st.unread_for(&t.id);
             let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows", ["okno", "okna", "okien"])) };
-            let s = ui.spot(r.center(38.0, 34.0), &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
+            let tip = if unread > 0 { format!("{name}{open} ({unread} unread)") } else { format!("{name}{open}") };
+            let s = ui.spot(r.center(38.0, 34.0), &tip, 11.0, Act::App(t.id.clone()));
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
-            s.tip = Some(name.clone());
+            s.tip = Some(if unread > 0 { format!("{name} ({unread})") } else { name.clone() });
             s.drag = Some(t.id.clone());
             s.pic = s.drag.clone();
             let icon = rect(r.cx() - ICON / 2.0, r.cy() - ICON / 2.0 - 1.0, ICON, ICON);
@@ -1106,6 +1108,12 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 None => Drawn::Letter(name),
             };
             ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
+            if unread > 0 {
+                let txt = if unread > 9 { "9+".into() } else { unread.to_string() };
+                let bw = if unread > 9 { 18.0 } else { 14.0 };
+                let badge = rect(r.right() - bw + 2.0, r.y + 1.0, bw, 14.0);
+                ui.out.sprites.push(Sprite { key: format!("badge:{}", t.id), r: badge, draw: Drawn::Badge(txt, c.bad, c.on_accent), magnify: false });
+            }
             if !t.windows.is_empty() {
                 let w = if on {
                     16.0
@@ -1122,7 +1130,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                     c.faint
                 };
                 ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4), draw: Drawn::Dot(col), magnify: false });
-                if st.has_topmost(t) {
+                if unread == 0 && st.has_topmost(t) {
                     ui.out.sprites.push(Sprite { key: format!("pin:{}", t.id), r: rect(r.right() - 10.0, r.y + 4.0, 5.0, 5.0), draw: Drawn::Dot(c.accent2), magnify: false });
                 }
             }
