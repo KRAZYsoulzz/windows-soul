@@ -105,45 +105,65 @@ pub fn draw(ui: &mut Ui, w: &What) {
             top(ui, a, true);
         }
         Island::Cpu => {
-            title(ui, &mut a, tr("Processor"), "");
-            let mut r = a.cut_top(80.0);
+            let v = st.stats.cpu;
+            let col = load_color(&c, v);
+            title(ui, &mut a, tr("Processor"), &format!("{} {}", soul_platform::stats::cpu_cores(), tr("cores")));
+            let mut r = a.cut_top(84.0);
             a.cut_top(12.0);
-            ui.card(r);
-            r = r.inset(14.0, 12.0);
-            ui.text(&percent(st.stats.cpu), r.cut_left(86.0), 26.0, 600, c.text);
+            ui.p.fill(r, 16.0, c.card);
+            ui.p.fill_gradient(r, 16.0, &[(0.0, col.alpha(if c.dark { 0.18 } else { 0.09 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], true);
+            ui.p.stroke(r, 16.0, 1.0, c.line.alpha(0.6));
+            r = r.inset(14.0, 10.0);
+            let dial = r.cut_left(74.0);
+            let (cx, cy) = (dial.cx(), dial.cy() + 3.0);
+            ui.p.arc(cx, cy, 27.0, 5.5, 0.65, 0.70, c.track);
+            if v > 0.005 {
+                ui.p.arc(cx, cy, 27.0, 9.0, 0.65, (0.70 * v.clamp(0.0, 1.0)).max(0.02), col.alpha(0.22));
+                ui.p.arc(cx, cy, 27.0, 5.5, 0.65, (0.70 * v.clamp(0.0, 1.0)).max(0.02), col);
+            }
+            ui.center(&percent(v), dial, 14.5, 700, c.text);
+            r.cut_left(10.0);
             let mut h: Vec<f32> = st.cpu.iter().copied().collect();
             while h.len() < 60 {
                 h.insert(0, 0.0);
             }
-            ui.p.chart(r, &h, 2.0, load_color(&c, st.stats.cpu), true);
+            ui.p.chart(r, &h, 2.0, col, true);
             top(ui, a, false);
         }
         Island::Gpu => {
             let s = &st.stats;
+            let gcol = load_color(&c, s.gpu);
             let name = if s.gpu_name.is_empty() { tr("Graphics") } else { &s.gpu_name };
             title(ui, &mut a, tr("Graphics"), if s.gpu_name.is_empty() { "" } else { name });
-            let mut r = a.cut_top(80.0);
+            let mut r = a.cut_top(84.0);
             a.cut_top(10.0);
-            ui.card(r);
-            r = r.inset(14.0, 12.0);
-            ui.text(&percent(s.gpu), r.cut_left(86.0), 26.0, 600, c.text);
+            ui.p.fill(r, 16.0, c.card);
+            ui.p.fill_gradient(r, 16.0, &[(0.0, gcol.alpha(if c.dark { 0.18 } else { 0.09 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], true);
+            ui.p.stroke(r, 16.0, 1.0, c.line.alpha(0.6));
+            r = r.inset(14.0, 10.0);
+            let dial = r.cut_left(74.0);
+            ui.p.ring(dial.cx(), dial.cy(), 26.0, 9.0, s.gpu, gcol.alpha(0.22), c.track);
+            ui.p.ring(dial.cx(), dial.cy(), 26.0, 5.5, s.gpu, gcol, c.track);
+            ui.center(&percent(s.gpu), dial, 14.5, 700, c.text);
+            r.cut_left(10.0);
             let mut h: Vec<f32> = st.gpu.iter().copied().collect();
             while h.len() < 60 {
                 h.insert(0, 0.0);
             }
-            ui.p.chart(r, &h, 2.0, load_color(&c, s.gpu), true);
+            ui.p.chart(r, &h, 2.0, gcol, true);
             let vcard = a.cut_top(66.0);
             a.cut_top(10.0);
             ui.card(vcard);
             let mut vq = vcard.inset(14.0, 11.0);
             let vfrac = if s.vram_total > 0 { s.vram_used as f32 / s.vram_total as f32 } else { 0.0 };
+            let vcol = load_color(&c, vfrac);
             let mut vh = vq.cut_top(20.0);
             ui.right(&format!("{} / {}", bytes(s.vram_used), bytes(s.vram_total)), vh.cut_right(140.0), 12.0, 600, c.text);
             ui.text(tr("Video memory"), vh, 12.5, 600, c.dim);
-            let bar = rect(vq.x, vq.bottom() - 10.0, vq.w, 7.0);
-            ui.p.fill(bar, 3.5, c.track);
+            let bar = rect(vq.x, vq.bottom() - 10.0, vq.w, 8.0);
+            ui.p.fill(bar, 4.0, c.track);
             if vfrac > 0.0 {
-                ui.p.fill(rect(bar.x, bar.y, (bar.w * vfrac.min(1.0)).max(7.0), bar.h), 3.5, load_color(&c, vfrac));
+                ui.p.fill_gradient(rect(bar.x, bar.y, (bar.w * vfrac.min(1.0)).max(8.0), bar.h), 4.0, &[(0.0, c.accent), (1.0, vcol)], true);
             }
             top(ui, a, true);
         }
