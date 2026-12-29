@@ -950,9 +950,9 @@ impl App {
             Act::TotpCopy(id) => {
                 let unix = util::now().max(0) as u64;
                 if let Some((name, code)) = self.st.totp_accounts.iter().find(|a| a.id == id).and_then(|a| Some((a.display_name(), a.code_at(unix)?.0))) {
-                    if self.copy(&code) {
+                    if self.copy_sensitive(&code) {
                         self.st.totp_copied_id = Some((id, Instant::now() + Duration::from_secs(2)));
-                        self.say(&format!("{name}: {code}"), tr("Copied to clipboard"));
+                        self.say(&format!("{name}: 2FA code"), tr("Copied to clipboard"));
                         self.dirty |= topic::VIEW | topic::CLOCK;
                         if self.panel() == Some(&What::Start) {
                             self.close(true);
@@ -1307,6 +1307,12 @@ impl App {
             return true;
         }
         clipboard::write(self.link_host(), &clipboard::Clip::Text(t.into()))
+    }
+    pub fn copy_sensitive(&self, t: &str) -> bool {
+        if self.run.hands_off {
+            return true;
+        }
+        clipboard::write_sensitive_text(self.link_host(), t)
     }
     fn todos_changed(&mut self) {
         self.unsaved.todos = true;
