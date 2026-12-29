@@ -99,6 +99,9 @@ pub enum Msg {
     Beam(os::beam::BeamEvent),
     Chat(os::chat::ChatEvent),
     ChatAvatar(String, Vec<u8>),
+    SportLogo(String, Vec<u8>),
+    LeagueGames(String, Vec<feeds::SportsGame>),
+    GameDrive(String, String),
     AppUpdates(Result<Vec<os::apps_mgr::AppUpdate>, String>),
     AppUpgraded(Option<String>, Result<(), String>),
     StartupItems(Vec<os::apps_mgr::StartupItem>),
@@ -957,7 +960,13 @@ pub fn sports_games(link: &Link, spec: String) {
             let Some((code, api, default_url)) = feeds::espn_scoreboard_url(&league) else { continue };
             let Ok(json) = os::web::get(api) else { continue };
             for team in list {
-                if let Some(g) = feeds::game_from_espn(&json, code, &team, &today_iso, default_url) {
+                if let Some(mut g) = feeds::game_from_espn(&json, code, &team, &today_iso, default_url) {
+                    if g.league == "NFL" && !g.event_id.is_empty() && (g.live || g.final_game) {
+                        let sum_url = format!("https://site.api.espn.com/apis/site/v2/sports/football/nfl/summary?event={}", g.event_id);
+                        if let Ok(sum_json) = os::web::get(&sum_url) {
+                            feeds::attach_nfl_drive(&mut g, &sum_json);
+                        }
+                    }
                     out.push(g);
                 }
             }
@@ -967,11 +976,39 @@ pub fn sports_games(link: &Link, spec: String) {
     });
 }
 
+/// Fetch every live/today/recent game across an entire league (`nfl`, `nba`, `mlb`, `nhl`).
+pub fn sports_league(link: &Link, league: String) {
+    let link = link.clone();
+    thread("sports-league", move || {
+        let Some((code, api, default_url)) = feeds::espn_scoreboard_url(&league) else {
+            return link.send(Msg::LeagueGames(league, vec![]));
+        };
+        let Ok(json) = os::web::get(api) else {
+            return link.send(Msg::LeagueGames(league, vec![]));
+        };
+        let today = Date::of(os::util::local_now());
+        let today_iso = format!("{:04}-{:02}-{:02}", today.y, today.m, today.d);
+        let list = feeds::league_games_from_espn(&json, code, &today_iso, default_url);
+        link.send(Msg::LeagueGames(league, list));
+    });
+}
+
+/// Fetch ESPN Gamecast drive summary on-demand when the user expands an NFL game pill.
+pub fn sports_drive(link: &Link, event_id: String) {
+    let link = link.clone();
+    thread("sports-drive", move || {
+        let url = format!("https://site.api.espn.com/apis/site/v2/sports/football/nfl/summary?event={event_id}");
+        if let Ok(json) = os::web::get(&url) {
+            link.send(Msg::GameDrive(event_id, json));
+        }
+    });
+}
+
 /// Reads live & recent top-level Antigravity conversations from `conversation_summaries.db`
 /// (with exact titles, real `CASCADE_RUN_STATUS_RUNNING` state, and workspace names),
 /// falling back to scanning `brain/` transcripts if the SQLite database isn't present.
 fn antigravity_agents() -> Vec<Agent> {
-    if let Some(rows) = os::agents::read_antigravity(24) {
+    if let Some(rows) = os::agents::read_antigravity(2) {
         let brain = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(r".gemini\antigravity\brain"));
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {

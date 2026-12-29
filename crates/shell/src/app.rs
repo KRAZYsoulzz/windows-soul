@@ -1263,12 +1263,68 @@ impl App {
                 self.dirty |= topic::AGENDA | topic::VIEW;
             }
             Msg::Games(list) => {
+                let to_fetch: Vec<(String, String)> = list
+                    .iter()
+                    .flat_map(|g| [(format!("sport:{}:{}", g.league, g.away), g.away_logo.clone()), (format!("sport:{}:{}", g.league, g.home), g.home_logo.clone())])
+                    .filter(|(k, u)| !u.is_empty() && !st.icons.borrow().contains_key(k))
+                    .collect();
                 let first = list.first().cloned();
                 if st.games != list || st.game != first {
                     st.games = list;
                     st.game = first;
                     self.dirty |= topic::WEATHER | topic::VIEW;
                 }
+                for (key, url) in to_fetch {
+                    if self.st.chat_avatars_loading.insert(url.clone()) {
+                        let link = self.link.clone();
+                        std::thread::Builder::new()
+                            .name("sport-logo".into())
+                            .spawn(move || {
+                                if let Ok(bytes) = os::web::fetch(&url, 256 * 1024, |_| {}) {
+                                    link.send(Msg::SportLogo(key, bytes));
+                                }
+                            })
+                            .ok();
+                    }
+                }
+            }
+            Msg::SportLogo(key, bytes) => {
+                if let Ok(bmp) = os::image::decode(&bytes, 96) {
+                    self.st.icons.borrow_mut().insert(key, Some(Bitmap::new(bmp.w, bmp.h, bmp.bgra)));
+                    self.dirty |= topic::ICONS | topic::VIEW;
+                }
+            }
+            Msg::LeagueGames(league, list) => {
+                if self.st.sports_league == league {
+                    let to_fetch: Vec<(String, String)> = list
+                        .iter()
+                        .flat_map(|g| [(format!("sport:{}:{}", g.league, g.away), g.away_logo.clone()), (format!("sport:{}:{}", g.league, g.home), g.home_logo.clone())])
+                        .filter(|(k, u)| !u.is_empty() && !self.st.icons.borrow().contains_key(k))
+                        .collect();
+                    self.st.league_games = list;
+                    self.dirty |= topic::WEATHER | topic::VIEW;
+                    for (key, url) in to_fetch {
+                        if self.st.chat_avatars_loading.insert(url.clone()) {
+                            let link = self.link.clone();
+                            std::thread::Builder::new()
+                                .name("sport-logo".into())
+                                .spawn(move || {
+                                    if let Ok(bytes) = os::web::fetch(&url, 256 * 1024, |_| {}) {
+                                        link.send(Msg::SportLogo(key, bytes));
+                                    }
+                                })
+                                .ok();
+                        }
+                    }
+                }
+            }
+            Msg::GameDrive(event_id, sum_json) => {
+                for g in self.st.games.iter_mut().chain(self.st.league_games.iter_mut()) {
+                    if g.event_id == event_id {
+                        soul_core::feeds::attach_nfl_drive(g, &sum_json);
+                    }
+                }
+                self.dirty |= topic::WEATHER | topic::VIEW;
             }
             Msg::Github(v) => {
                 st.github = v;
@@ -2188,6 +2244,7 @@ impl App {
         self.commit_field();
         self.set_field(None);
         self.forget_password();
+        self.st.widget_settings = None;
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
         }

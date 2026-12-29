@@ -383,8 +383,8 @@ fn whole(st: &State, i: &Island) -> Option<(String, Act)> {
             Pill::Agents => {
                 let busy = st.busy_agents();
                 match busy[..] {
-                    [a] => (format!("{}: {}", a.title, doing(a.phase)), Act::Open(What::Agents)),
-                    _ => (tr("AI Agents").into(), Act::Open(What::Agents)),
+                    [a] => (format!("{}: {}", a.title, doing(a.phase)), Act::Toggle(What::Agents)),
+                    _ => (tr("AI Agents").into(), Act::Toggle(What::Agents)),
                 }
             }
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
@@ -651,10 +651,9 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: &Island) {
             }
         }
         Island::Board => {
-            f.x = 4.0;
-            f.add(32.0, |ui, r| ui.p.icon(g::BOARD, r, 15.0, c.text));
-            f.gap(4.0);
-            return;
+            f.icon(g::BOARD, 14.5, c.accent);
+            f.gap(6.0);
+            f.text(tr("Widgets"), 12.5, 600, c.text);
         }
         Island::Disk => {
             let d = st.stats.disks.first().cloned().unwrap_or_default();
@@ -1238,7 +1237,7 @@ fn pill(f: &mut Flow, st: &State) {
         }
         Pill::Agents => {
             let list = st.busy_agents();
-            let fallback = st.visible_agents().into_iter().find(|a| a.id.starts_with("agy:"));
+            let recent_done = st.visible_agents().into_iter().filter(|a| a.id.starts_with("agy:") && a.phase == Phase::Done).count();
             let (waits, is_agy, title, sub) = if let Some(a) = list.first() {
                 let waits = a.phase.waits();
                 let n = list.len() as u64;
@@ -1248,9 +1247,8 @@ fn pill(f: &mut Flow, st: &State) {
                     _ => plural(n, "agent at work", "agents at work", ["agent pracuje", "agenci pracują", "agentów pracuje"]),
                 };
                 (waits, a.id.starts_with("agy:"), title, (n == 1).then_some(doing(a.phase)))
-            } else if let Some(a) = fallback {
-                let sub = if a.phase == Phase::Done { tr("Finished") } else { "Ready" };
-                (false, true, a.title.clone(), Some(sub))
+            } else if recent_done > 0 {
+                (false, true, "Antigravity".into(), Some(if recent_done == 1 { "1 done" } else { "Recent ready" }))
             } else {
                 (false, true, "Antigravity".into(), Some("Ready"))
             };
