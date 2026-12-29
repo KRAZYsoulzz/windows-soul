@@ -578,52 +578,77 @@ fn agents_panel(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let mut head = a.cut_top(30.0);
     ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Alerts)));
+    let list = st.visible_agents();
+    let has_done = list.iter().any(|ag| matches!(ag.phase, soul_core::agents::Phase::Done | soul_core::agents::Phase::Failed));
+    if has_done {
+        head.cut_right(6.0);
+        let cw = ui.p.measure("Clear done", 11.5, 600) + 18.0;
+        let cr = head.cut_right(cw).center(cw, 24.0);
+        ui.p.fill(cr, 12.0, c.card);
+        ui.center("Clear done", cr, 11.5, 600, c.dim);
+        ui.spot(cr, "Clear done", 12.0, Act::ClearDoneAgents);
+    }
     ui.text(tr("AI Agents"), head, 15.0, 600, c.text);
     a.cut_top(8.0);
-    let list = st.visible_agents();
     if list.is_empty() {
-        ui.empty(a, g::BOLT, tr("No active agents"), tr("Antigravity and T3 Code sessions appear here automatically"));
+        ui.empty(a, g::BOLT, tr("No active agents"), "Recent chats appear here automatically");
         return;
     }
-    ui.out.body = Some((a, list.len() as f32 * 52.0 + 4.0));
+    let waiting_n = list.iter().filter(|x| x.phase.waits()).count();
+    let running_n = list.iter().filter(|x| x.phase == soul_core::agents::Phase::Working).count();
+    let done_n = list.len().saturating_sub(waiting_n + running_n);
+    let groups = usize::from(waiting_n > 0) + usize::from(running_n > 0) + usize::from(done_n > 0);
+    ui.out.body = Some((a, list.len() as f32 * 52.0 + groups as f32 * 24.0 + 4.0));
 }
 
 fn agents_body(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let list = st.visible_agents();
-    for ag in list {
-        let r = a.cut_top(52.0).inset(0.0, 3.0);
-        ui.card(r);
-        let mut q = r.inset(12.0, 6.0);
-        let close_r = q.cut_right(26.0).center(24.0, 24.0);
-        let open_r = rect(r.x, r.y, (close_r.x - r.x - 4.0).max(0.0), r.h);
-        ui.spot(open_r, &ag.title, 14.0, Act::Agent(ag.id.clone()));
-        ui.icon_button(close_r, g::CLOSE, &format!("{} {}", tr("Close"), ag.title), Act::DismissAgent(ag.id.clone()));
-        let icon_r = q.cut_left(28.0).center(26.0, 26.0);
-        if ag.id.starts_with("agy:") {
-            if let Some(app) = st.antigravity() {
+    let sections: [(&str, bool, soul_core::color::Color, Vec<&soul_core::agents::Agent>); 3] = [
+        ("Needs you", true, c.warn, list.iter().copied().filter(|x| x.phase.waits()).collect()),
+        ("Running", false, c.accent, list.iter().copied().filter(|x| x.phase == soul_core::agents::Phase::Working).collect()),
+        ("Recent", false, c.dim, list.iter().copied().filter(|x| !x.phase.waits() && x.phase != soul_core::agents::Phase::Working).collect()),
+    ];
+    for (label, _hi, col, rows) in sections {
+        if rows.is_empty() {
+            continue;
+        }
+        let hdr = a.cut_top(22.0);
+        ui.text(label, hdr.inset(4.0, 2.0), 11.0, 650, col);
+        for ag in rows {
+            let r = a.cut_top(52.0).inset(0.0, 3.0);
+            ui.card(r);
+            let mut q = r.inset(12.0, 6.0);
+            let close_r = q.cut_right(26.0).center(24.0, 24.0);
+            let open_r = rect(r.x, r.y, (close_r.x - r.x - 4.0).max(0.0), r.h);
+            ui.spot(open_r, &ag.title, 14.0, Act::Agent(ag.id.clone()));
+            ui.icon_button(close_r, g::CLOSE, &format!("{} {}", tr("Close"), ag.title), Act::DismissAgent(ag.id.clone()));
+            let icon_r = q.cut_left(28.0).center(26.0, 26.0);
+            if ag.id.starts_with("agy:") {
+                if let Some(app) = st.antigravity() {
+                    ui.picture(&IconRef::App(app.id.clone()), icon_r);
+                } else {
+                    super::welcome::mark(ui, icon_r);
+                }
+            } else if let Some(app) = st.t3() {
                 ui.picture(&IconRef::App(app.id.clone()), icon_r);
             } else {
-                super::welcome::mark(ui, icon_r);
+                ui.p.icon(g::CODE, icon_r, 15.0, c.dim);
             }
-        } else if let Some(app) = st.t3() {
-            ui.picture(&IconRef::App(app.id.clone()), icon_r);
-        } else {
-            ui.p.icon(g::CODE, icon_r, 15.0, c.dim);
+            q.cut_left(10.0);
+            let dot_col = match ag.phase {
+                soul_core::agents::Phase::Question | soul_core::agents::Phase::Approval => c.warn,
+                soul_core::agents::Phase::Working => c.accent,
+                soul_core::agents::Phase::Done => c.good,
+                soul_core::agents::Phase::Failed => c.bad,
+                soul_core::agents::Phase::Idle => c.faint,
+            };
+            let dot = q.cut_right(14.0);
+            ui.p.circle(dot.cx(), dot.cy(), 4.0, dot_col);
+            ui.text(&ag.title, rect(q.x, q.y, q.w, 19.0), 13.0, 600, c.text);
+            let sub = if ag.project.is_empty() { doing(ag.phase).to_string() } else { format!("{} · {}", doing(ag.phase), ag.project) };
+            ui.text(&sub, rect(q.x, q.y + 19.0, q.w, 16.0), 11.5, 400, if ag.phase.waits() { c.warn } else { c.dim });
         }
-        q.cut_left(10.0);
-        let col = match ag.phase {
-            soul_core::agents::Phase::Question | soul_core::agents::Phase::Approval => c.warn,
-            soul_core::agents::Phase::Working => c.accent,
-            soul_core::agents::Phase::Done => c.good,
-            soul_core::agents::Phase::Failed => c.bad,
-            soul_core::agents::Phase::Idle => c.faint,
-        };
-        let dot = q.cut_right(14.0);
-        ui.p.circle(dot.cx(), dot.cy(), 4.0, col);
-        ui.text(&ag.title, rect(q.x, q.y, q.w, 19.0), 13.0, 600, c.text);
-        let sub = if ag.project.is_empty() { doing(ag.phase).to_string() } else { format!("{} · {}", doing(ag.phase), ag.project) };
-        ui.text(&sub, rect(q.x, q.y + 19.0, q.w, 16.0), 11.5, 400, if ag.phase.waits() { c.warn } else { c.dim });
     }
 }
 

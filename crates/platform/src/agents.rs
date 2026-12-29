@@ -116,12 +116,19 @@ pub fn read_antigravity(hours: i64) -> Option<Vec<AntigravityRow>> {
     let db_path = PathBuf::from(home).join(r".gemini\antigravity\conversation_summaries.db");
     let rows = Db::open(&db_path)?.rows(AGY_SQL, hours)?;
     let mut out = Vec::with_capacity(rows.len());
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut seen_titles = std::collections::HashSet::new();
     for v in rows {
         let Ok([id, title, uris, step_count, running]) = <[String; 5]>::try_from(v) else { continue };
-        if id.is_empty() {
+        if id.is_empty() || !seen_ids.insert(id.clone()) {
             continue;
         }
-        out.push(AntigravityRow { id, title, workspace: workspace_name(&uris), step_count, running: running == "1" });
+        let workspace = workspace_name(&uris);
+        let tkey = (title.trim().to_ascii_lowercase(), workspace.to_ascii_lowercase());
+        if !tkey.0.is_empty() && !seen_titles.insert(tkey) {
+            continue;
+        }
+        out.push(AntigravityRow { id, title, workspace, step_count, running: running == "1" });
     }
     Some(out)
 }

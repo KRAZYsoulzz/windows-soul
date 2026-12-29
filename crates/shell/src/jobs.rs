@@ -963,7 +963,7 @@ pub fn sports_games(link: &Link, spec: String) {
 /// (with exact titles, real `CASCADE_RUN_STATUS_RUNNING` state, and workspace names),
 /// falling back to scanning `brain/` transcripts if the SQLite database isn't present.
 fn antigravity_agents() -> Vec<Agent> {
-    if let Some(rows) = os::agents::read_antigravity(24) {
+    if let Some(rows) = os::agents::read_antigravity(2) {
         let brain = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(r".gemini\antigravity\brain"));
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {

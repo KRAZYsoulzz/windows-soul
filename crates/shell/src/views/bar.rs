@@ -1187,7 +1187,7 @@ fn pill(f: &mut Flow, st: &State) {
         }
         Pill::Agents => {
             let list = st.busy_agents();
-            let fallback = st.visible_agents().into_iter().find(|a| a.id.starts_with("agy:"));
+            let recent_done = st.visible_agents().into_iter().filter(|a| a.id.starts_with("agy:") && a.phase == Phase::Done).count();
             let (waits, is_agy, title, sub) = if let Some(a) = list.first() {
                 let waits = a.phase.waits();
                 let n = list.len() as u64;
@@ -1197,9 +1197,8 @@ fn pill(f: &mut Flow, st: &State) {
                     _ => plural(n, "agent at work", "agents at work", ["agent pracuje", "agenci pracują", "agentów pracuje"]),
                 };
                 (waits, a.id.starts_with("agy:"), title, (n == 1).then_some(doing(a.phase)))
-            } else if let Some(a) = fallback {
-                let sub = if a.phase == Phase::Done { tr("Finished") } else { "Ready" };
-                (false, true, a.title.clone(), Some(sub))
+            } else if recent_done > 0 {
+                (false, true, "Antigravity".into(), Some(if recent_done == 1 { "1 done" } else { "Recent ready" }))
             } else {
                 (false, true, "Antigravity".into(), Some("Ready"))
             };

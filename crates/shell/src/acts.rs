@@ -365,7 +365,24 @@ impl App {
                 }
                 self.dirty |= topic::APPS | topic::PILL | topic::VIEW;
             }
+            Act::ClearDoneAgents => {
+                if let Some(list) = &self.st.agents {
+                    for a in list.iter().filter(|a| matches!(a.phase, soul_core::agents::Phase::Done | soul_core::agents::Phase::Failed)) {
+                        self.st.dismissed_agents.insert(a.id.clone(), a.phase);
+                    }
+                }
+                if self.st.toast.as_ref().is_some_and(|t| matches!(t.to, To::Thread(ref id) if self.st.dismissed_agents.contains_key(id))) {
+                    self.st.toast = None;
+                }
+                self.dirty |= topic::APPS | topic::PILL | topic::VIEW;
+            }
             Act::Agent(id) => {
+                // Auto-clear finished/failed threads when the user jumps straight into them.
+                if let Some(phase) = self.st.agents.iter().flatten().find(|a| a.id == id).map(|a| a.phase) {
+                    if matches!(phase, soul_core::agents::Phase::Done | soul_core::agents::Phase::Failed) {
+                        self.st.dismissed_agents.insert(id.clone(), phase);
+                    }
+                }
                 if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
                     self.st.toast = None;
                     self.dirty |= topic::NOTES;

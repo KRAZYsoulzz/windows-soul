@@ -258,6 +258,7 @@ pub enum Act {
     /// Show a thread of T3 Code.
     Agent(String),
     DismissAgent(String),
+    ClearDoneAgents,
     ChatSend(String),
     ChatDismiss(String),
     ChatFocus,
