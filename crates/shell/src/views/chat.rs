@@ -75,6 +75,13 @@ pub fn draw(ui: &mut Ui, thread_id: &str) {
     }
     a.cut_bottom(8.0);
 
+    // Draw empty state directly in the unclipped main area so icon & subtitle never clip.
+    if t.messages.is_empty() {
+        ui.center("No messages yet", rect(a.x, a.cy() - 14.0, a.w, 20.0), 13.5, 600, c.text);
+        ui.center("Reply below to send immediately", rect(a.x, a.cy() + 6.0, a.w, 16.0), 11.5, 400, c.dim);
+        return;
+    }
+
     let est_h = body_height(t, a.w);
     ui.out.body = Some((a, est_h));
 }
@@ -94,7 +101,6 @@ pub fn body(ui: &mut Ui, thread_id: &str) {
     let mut a = ui.p.area();
     let Some(t) = st.chat_threads.iter().find(|x| x.id == thread_id) else { return };
     if t.messages.is_empty() {
-        ui.empty(a, g::BELL, "No messages yet", "Reply below to send immediately");
         return;
     }
     let max_w = (a.w * 0.78).max(120.0);
