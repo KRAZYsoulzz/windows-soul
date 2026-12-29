@@ -348,6 +348,63 @@ impl App {
                 }
                 self.dirty |= topic::VIEW | topic::APPS;
             }
+            Act::WidgetSettings(w) => {
+                self.st.widget_settings = w;
+                self.dirty |= topic::VIEW | topic::WEATHER | topic::EDIT;
+            }
+            Act::SportsPickerLeague(code) => {
+                if self.st.sports_picker_league.as_deref() == Some(code.as_str()) {
+                    self.st.sports_picker_league = None;
+                } else {
+                    self.st.sports_picker_league = Some(code);
+                }
+                self.dirty |= topic::VIEW | topic::WEATHER;
+            }
+            Act::ToggleSportsTeam(entry) => {
+                let Some((league, abbr)) = entry.split_once(':') else { return };
+                let (league, abbr) = (league.trim().to_ascii_lowercase(), abbr.trim().to_ascii_uppercase());
+                self.set(|c| {
+                    let mut list = soul_core::feeds::parse_sports_teams(&c.feeds.sports_teams);
+                    if let Some(pos) = list.iter().position(|(l, t)| l == &league && t == &abbr) {
+                        list.remove(pos);
+                    } else {
+                        list.push((league.clone(), abbr.clone()));
+                    }
+                    c.feeds.sports_teams = list.into_iter().map(|(l, t)| format!("{l}:{t}")).collect::<Vec<_>>().join(", ");
+                });
+                self.st.drafts.remove(&Field::SportsTeams);
+            }
+            Act::SportsLeague(league) => {
+                if self.st.sports_league != league {
+                    self.st.sports_league = league.clone();
+                    self.st.sports_expanded = None;
+                    if !league.is_empty() {
+                        self.st.league_games.clear();
+                        jobs::sports_league(&self.link, league);
+                    }
+                    self.dirty |= topic::WEATHER | topic::VIEW;
+                }
+            }
+            Act::SportsExpand(key) => {
+                if self.st.sports_expanded.as_deref() == Some(key.as_str()) {
+                    self.st.sports_expanded = None;
+                } else {
+                    self.st.sports_expanded = Some(key.clone());
+                    // On-demand fetch ESPN live/final drive if this is an NFL game without drive data yet.
+                    let need_drive = self
+                        .st
+                        .league_games
+                        .iter()
+                        .chain(self.st.games.iter())
+                        .find(|g| g.event_id == key || g.matchup == key)
+                        .filter(|g| g.league == "NFL" && !g.event_id.is_empty() && g.drive_plays.is_empty() && (g.live || g.final_game))
+                        .map(|g| g.event_id.clone());
+                    if let Some(eid) = need_drive {
+                        jobs::sports_drive(&self.link, eid);
+                    }
+                }
+                self.dirty |= topic::WEATHER | topic::VIEW;
+            }
             Act::ChatFocus => {
                 if let Some(bridge) = &self.chat_bridge {
                     bridge.request_focus();

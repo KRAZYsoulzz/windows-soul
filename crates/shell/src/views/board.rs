@@ -15,7 +15,7 @@ const PAD: f32 = 20.0;
 const COLS: usize = 3;
 const GAP: f32 = 12.0;
 const ROW_H: f32 = 148.0;
-const GALLERY_H: f32 = 114.0;
+const GALLERY_H: f32 = 244.0;
 
 pub fn size(ctx: Ctx) -> (f32, f32) {
     (W.min(ctx.w - 32.0), H.min(ctx.h - 90.0))
@@ -166,18 +166,32 @@ fn gallery_card(ui: &mut Ui, spec: &WidgetSpec, r: Rect, c: soul_core::color::Pa
     ui.p.stroke(r.inset(0.5, 0.5), 15.5, 1.0, if pinned { c.accent.alpha(0.45) } else { c.line });
     // Register card-body click FIRST so the Bar and Add/Pinned buttons sit cleanly on top (`rposition`).
     ui.spot(r, tr(spec.name), 16.0, Act::Open(catalog::open_target(spec.id)));
-    let mut q = r.inset(14.0, 12.0);
+    let mut q = r.inset(12.0, 10.0);
     let mut top = q.cut_top(22.0);
     let cat_txt = tr(spec.cat.label());
-    let cw = ui.p.measure(cat_txt, 10.5, 600) + 12.0;
+    let cw = ui.p.measure(cat_txt, 10.0, 600) + 12.0;
     let pill = top.cut_right(cw).center(cw, 18.0);
     ui.p.fill(pill, 9.0, c.track);
-    ui.center(cat_txt, pill, 10.5, 600, c.dim);
+    ui.center(cat_txt, pill, 10.0, 600, c.dim);
     top.cut_right(6.0);
-    ui.text(tr(spec.name), top, 13.5, 600, c.text);
+    ui.text(tr(spec.name), top, 13.0, 650, c.text);
 
-    q.cut_top(3.0);
-    ui.para(tr(spec.summary), q.cut_top(34.0), 11.5, c.dim);
+    q.cut_top(6.0);
+
+    // Live interactive-style miniature widget preview right inside the gallery card!
+    let prev_r = q.cut_top(142.0);
+    let prev_bg = if c.dark { soul_core::color::rgb(0x0a0d14).alpha(0.75) } else { c.well.alpha(0.75) };
+    ui.p.fill(prev_r, 12.0, prev_bg);
+    ui.p.clip(prev_r);
+    let spots_before = ui.out.spots.len();
+    catalog::draw_widget(ui, spec.id, prev_r, WidgetSize::Compact);
+    // Discard preview-internal click targets so clicking anywhere on the preview opens the real widget cleanly.
+    ui.out.spots.truncate(spots_before);
+    ui.p.unclip();
+    ui.p.stroke(prev_r.inset(0.5, 0.5), 11.5, 1.0, c.line.alpha(0.65));
+
+    q.cut_top(6.0);
+    ui.text(tr(spec.summary), q.cut_top(16.0), 10.5, 400, c.dim);
 
     let mut foot = q.cut_bottom(28.0);
     let act = if pinned { Act::BoardUnpin(spec.id.into()) } else { Act::BoardPin(spec.id.into()) };

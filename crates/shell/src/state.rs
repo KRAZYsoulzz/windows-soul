@@ -263,6 +263,11 @@ pub enum Act {
     ChatSend(String),
     ChatDismiss(String),
     ChatFocus,
+    SportsLeague(String),
+    SportsExpand(String),
+    ToggleSportsTeam(String),
+    WidgetSettings(Option<String>),
+    SportsPickerLeague(String),
     NoteDismiss(u32),
     /// Dismiss all notifications grouped under an app key.
     NoteDismissApp(String),
@@ -568,6 +573,16 @@ pub struct State {
     pub chat_error: Option<(String, String)>,
     /// Avatar URLs currently being fetched on a worker thread.
     pub chat_avatars_loading: HashSet<String>,
+    /// Selected Game Day tab: `""` = My Teams, or `"nfl"`, `"nba"`, `"mlb"`, `"nhl"`.
+    pub sports_league: String,
+    /// Full-league games for the selected league tab.
+    pub league_games: Vec<soul_core::feeds::SportsGame>,
+    /// Currently expanded game ID (or matchup key) in Game Day.
+    pub sports_expanded: Option<String>,
+    /// Active inline per-widget settings flip view (e.g. Some("sports"), Some("weather"), Some("github")).
+    pub widget_settings: Option<String>,
+    /// Expanded collapsible league section inside Game Day settings ("nfl", "nba", "mlb", "nhl").
+    pub sports_picker_league: Option<String>,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
@@ -674,6 +689,11 @@ impl State {
             chat_dismissed: Default::default(),
             chat_error: None,
             chat_avatars_loading: Default::default(),
+            sports_league: String::new(),
+            league_games: vec![],
+            sports_expanded: None,
+            widget_settings: None,
+            sports_picker_league: None,
             tasks: vec![],
             order: vec![],
             taskbar_pins: vec![],
