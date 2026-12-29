@@ -2,6 +2,7 @@
 pub mod bar;
 pub mod board;
 pub mod catalog;
+pub mod chat;
 pub mod clips;
 pub mod home;
 pub mod menu;
@@ -64,6 +65,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Beam => tr("Soul Beam").into(),
         What::Totp => tr("2FA Vault").into(),
         What::AppsMgr => tr("Updates & Startup").into(),
+        What::Chat(id) => st.chat_threads.iter().find(|t| t.id == *id).map_or_else(|| "Messenger".into(), |t| t.name.clone()),
         What::Quick(_) => tr("Quick settings").into(),
         What::Weather => tr("Weather").into(),
         What::Windows(id) => st.app_name(id),
@@ -108,6 +110,7 @@ pub fn topics(w: &What) -> u32 {
         What::Board => ALL,
         What::Shelf | What::Peek | What::Beam | What::AppsMgr => VIEW | EDIT | LISTS | ICONS,
         What::Totp => VIEW | EDIT | CLOCK,
+        What::Chat(_) => VIEW | EDIT | ICONS,
         What::Switcher => VIEW | ICONS | EDIT,
         What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER,
         What::Weather => WEATHER,
@@ -190,6 +193,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Beam => tools::beam_size(ctx),
         What::Totp => tools::totp_size(ctx),
         What::AppsMgr => tools::apps_mgr_size(ctx),
+        What::Chat(_) => chat::size(ctx),
         What::Quick(q) => quick::size(st, ctx, *q),
         What::Widget(_) | What::Weather | What::Windows(_) | What::Agents => widgets::size(st, ctx, w),
         What::Card(id) => catalog::card_size(id),
@@ -238,6 +242,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Beam => tools::beam(ui),
         What::Totp => tools::totp(ui),
         What::AppsMgr => tools::apps_mgr(ui),
+        What::Chat(id) => chat::draw(ui, id),
         What::Quick(q) => quick::draw(ui, *q),
         What::Widget(_) | What::Weather | What::Windows(_) | What::Carried(_) | What::Agents => widgets::draw(ui, w),
         What::Card(id) => catalog::draw_card_panel(ui, id),
@@ -270,6 +275,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Beam => tools::beam_body(ui),
         What::Totp => tools::totp_body(ui),
         What::AppsMgr => tools::apps_mgr_body(ui),
+        What::Chat(id) => chat::body(ui, id),
         What::Widget(_) | What::Weather | What::Windows(_) | What::Agents => widgets::body(ui, w),
         _ => {}
     }

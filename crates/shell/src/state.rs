@@ -48,6 +48,8 @@ pub enum What {
     Totp,
     /// WinGet App Updater & Startup Tamer.
     AppsMgr,
+    /// Facebook Messenger Chat Head inline-reply popover.
+    Chat(String),
     Switcher,
     Quick(Quick),
     Widget(Island),
@@ -158,6 +160,8 @@ pub enum Field {
     Scratchpad,
     /// Comma-separated executables that automatically silence toasts while focused.
     AutoQuiet,
+    /// Inline reply input inside a Messenger Chat Head popup.
+    ChatReply,
     /// Custom `#rrggbb` hex colour for glass backglow.
     GlowColor,
     /// Add a 2FA TOTP account (`otpauth://` URI or `Name: BASE32SECRET`).
@@ -254,6 +258,9 @@ pub enum Act {
     /// Show a thread of T3 Code.
     Agent(String),
     DismissAgent(String),
+    ChatSend(String),
+    ChatDismiss(String),
+    ChatFocus,
     NoteDismiss(u32),
     /// Dismiss all notifications grouped under an app key.
     NoteDismissApp(String),
@@ -551,6 +558,14 @@ pub struct State {
     pub agents: Option<Vec<Agent>>,
     /// Agent notifications dismissed by the user (id -> phase when dismissed).
     pub dismissed_agents: HashMap<String, Phase>,
+    /// Live Facebook Messenger Chat Head threads synced from the companion extension.
+    pub chat_threads: Vec<os::chat::ChatThread>,
+    /// Thread IDs the user closed until a new message arrives.
+    pub chat_dismissed: HashSet<String>,
+    /// Last delivery error for a thread (thread_id, error text).
+    pub chat_error: Option<(String, String)>,
+    /// Avatar URLs currently being fetched on a worker thread.
+    pub chat_avatars_loading: HashSet<String>,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
@@ -653,6 +668,10 @@ impl State {
             attention: Default::default(),
             agents: None,
             dismissed_agents: Default::default(),
+            chat_threads: vec![],
+            chat_dismissed: Default::default(),
+            chat_error: None,
+            chat_avatars_loading: Default::default(),
             tasks: vec![],
             order: vec![],
             taskbar_pins: vec![],
@@ -873,6 +892,10 @@ impl State {
     /// Agents that haven't been dismissed at their current phase.
     pub fn visible_agents(&self) -> Vec<&Agent> {
         self.agents.iter().flatten().filter(|a| self.dismissed_agents.get(&a.id) != Some(&a.phase)).collect()
+    }
+    /// Messenger Chat Head threads that haven't been dismissed.
+    pub fn visible_chat_threads(&self) -> Vec<&os::chat::ChatThread> {
+        self.chat_threads.iter().filter(|t| !self.chat_dismissed.contains(&t.id)).collect()
     }
     /// The agents that wait for the user, or else those at work, if that is of interest.
     pub fn busy_agents(&self) -> Vec<&Agent> {

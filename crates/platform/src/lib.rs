@@ -8,6 +8,7 @@ pub mod apps;
 pub mod apps_mgr;
 pub mod audio;
 pub mod beam;
+pub mod chat;
 pub mod clipboard;
 pub mod desktops;
 pub mod dev;
