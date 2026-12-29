@@ -378,6 +378,102 @@ impl App {
                 }
                 self.todos_changed();
             }
+            Act::ChatSend(id) => {
+                let text = self.st.draft(Field::ChatReply).trim().to_string();
+                if text.is_empty() {
+                    return;
+                }
+                self.st.drafts.remove(&Field::ChatReply);
+                self.st.chat_error = None;
+                let mut thread_name = String::new();
+                if let Some(t) = self.st.chat_threads.iter_mut().find(|x| x.id == id) {
+                    thread_name = t.name.clone();
+                    t.unread = 0;
+                    t.messages.push(soul_platform::chat::ChatMessage { from_me: true, text: text.clone(), ts: util::now().max(0) as u64 });
+                    if t.messages.len() > 30 {
+                        let drop_n = t.messages.len() - 30;
+                        t.messages.drain(..drop_n);
+                    }
+                }
+                if let Some(bridge) = &self.chat_bridge {
+                    bridge.send_reply(id.clone(), thread_name, text);
+                } else {
+                    self.st.chat_error = Some((id, "Extension bridge offline".into()));
+                }
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::ChatDismiss(id) => {
+                self.st.chat_dismissed.insert(id.clone());
+                if self.panel() == Some(&What::Chat(id)) {
+                    self.close(false);
+                }
+                self.dirty |= topic::VIEW | topic::APPS;
+            }
+            Act::WidgetSettings(w) => {
+                self.st.widget_settings = w;
+                self.dirty |= topic::VIEW | topic::WEATHER | topic::EDIT;
+            }
+            Act::SportsPickerLeague(code) => {
+                if self.st.sports_picker_league.as_deref() == Some(code.as_str()) {
+                    self.st.sports_picker_league = None;
+                } else {
+                    self.st.sports_picker_league = Some(code);
+                }
+                self.dirty |= topic::VIEW | topic::WEATHER;
+            }
+            Act::ToggleSportsTeam(entry) => {
+                let Some((league, abbr)) = entry.split_once(':') else { return };
+                let (league, abbr) = (league.trim().to_ascii_lowercase(), abbr.trim().to_ascii_uppercase());
+                self.set(|c| {
+                    let mut list = soul_core::feeds::parse_sports_teams(&c.feeds.sports_teams);
+                    if let Some(pos) = list.iter().position(|(l, t)| l == &league && t == &abbr) {
+                        list.remove(pos);
+                    } else {
+                        list.push((league.clone(), abbr.clone()));
+                    }
+                    c.feeds.sports_teams = list.into_iter().map(|(l, t)| format!("{l}:{t}")).collect::<Vec<_>>().join(", ");
+                });
+                self.st.drafts.remove(&Field::SportsTeams);
+            }
+            Act::SportsLeague(league) => {
+                if self.st.sports_league != league {
+                    self.st.sports_league = league.clone();
+                    self.st.sports_expanded = None;
+                    if !league.is_empty() {
+                        self.st.league_games.clear();
+                        jobs::sports_league(&self.link, league);
+                    }
+                    self.dirty |= topic::WEATHER | topic::VIEW;
+                }
+            }
+            Act::SportsExpand(key) => {
+                if self.st.sports_expanded.as_deref() == Some(key.as_str()) {
+                    self.st.sports_expanded = None;
+                } else {
+                    self.st.sports_expanded = Some(key.clone());
+                    // On-demand fetch ESPN live/final drive if this is an NFL game without drive data yet.
+                    let need_drive = self
+                        .st
+                        .league_games
+                        .iter()
+                        .chain(self.st.games.iter())
+                        .find(|g| g.event_id == key || g.matchup == key)
+                        .filter(|g| g.league == "NFL" && !g.event_id.is_empty() && g.drive_plays.is_empty() && (g.live || g.final_game))
+                        .map(|g| g.event_id.clone());
+                    if let Some(eid) = need_drive {
+                        jobs::sports_drive(&self.link, eid);
+                    }
+                }
+                self.dirty |= topic::WEATHER | topic::VIEW;
+            }
+            Act::ChatFocus => {
+                if let Some(bridge) = &self.chat_bridge {
+                    bridge.request_focus();
+                }
+                if let Some(w) = self.st.wins.iter().find(|w| w.title.to_ascii_lowercase().contains("facebook") || w.title.to_ascii_lowercase().contains("messenger")) {
+                    wins::activate(w.hwnd);
+                }
+            }
             Act::DismissAgent(id) => {
                 if let Some(phase) = self.st.agents.iter().flatten().find(|a| a.id == id).map(|a| a.phase) {
                     self.st.dismissed_agents.insert(id.clone(), phase);
@@ -387,48 +483,19 @@ impl App {
                 }
                 self.dirty |= topic::APPS | topic::PILL | topic::VIEW;
             }
-            Act::Agent(id) => {
-                if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
-                    self.st.toast = None;
-                    self.dirty |= topic::NOTES;
-                }
-                if id.starts_with("agy:") {
-                    let conv_title = self.st.agents.iter().flatten().find(|a| a.id == id).map(|a| a.title.clone()).unwrap_or_default();
-                    let agy_wins: Vec<_> = self.st.wins.iter().filter(|w| w.exe.to_ascii_lowercase().contains("antigravity")).collect();
-                    let exact = agy_wins.iter().find(|w| soul_platform::agents::window_matches_conversation(&w.title, &conv_title)).map(|w| w.hwnd);
-                    let first = agy_wins.first().map(|w| w.hwnd);
-                    if let Some(hwnd) = exact {
-                        self.close(false);
-                        wins::activate(hwnd);
-                    } else if let Some(hwnd) = first {
-                        self.close(false);
-                        wins::activate(hwnd);
-                        if !conv_title.is_empty() && !conv_title.eq_ignore_ascii_case("Antigravity") {
-                            util::thread("agy-jump", move || {
-                                for _ in 0..20 {
-                                    std::thread::sleep(Duration::from_millis(25));
-                                    if wins::foreground() == hwnd && !soul_platform::keys::busy() {
-                                        break;
-                                    }
-                                }
-                                if wins::foreground() == hwnd {
-                                    soul_platform::keys::send_ctrl_k();
-                                    std::thread::sleep(Duration::from_millis(160));
-                                    soul_platform::keys::type_text(&conv_title);
-                                    std::thread::sleep(Duration::from_millis(260));
-                                    soul_platform::keys::send_enter();
-                                }
-                            });
-                        }
-                    } else if let Some(app_id) =
-                        self.st.apps.iter().find(|a| a.name.to_ascii_lowercase().contains("antigravity") || a.target.to_ascii_lowercase().contains("antigravity")).map(|a| a.id.clone())
-                    {
-                        self.act(Act::Launch(app_id), at);
+            Act::ClearDoneAgents => {
+                if let Some(list) = &self.st.agents {
+                    for a in list.iter().filter(|a| matches!(a.phase, soul_core::agents::Phase::Done | soul_core::agents::Phase::Failed)) {
+                        self.st.dismissed_agents.insert(a.id.clone(), a.phase);
                     }
-                } else if let Some(link) = soul_platform::agents::root().and_then(|r| soul_platform::agents::link(&r, &id)) {
-                    self.act(Act::Url(link), at);
                 }
+                if self.st.toast.as_ref().is_some_and(|t| matches!(t.to, To::Thread(ref id) if self.st.dismissed_agents.contains_key(id))) {
+                    self.st.toast = None;
+                }
+                self.dirty |= topic::APPS | topic::PILL | topic::VIEW;
             }
+            Act::AgentVoice(id) => self.open_agent(id, at, true),
+            Act::Agent(id) => self.open_agent(id, at, false),
             Act::NoteOpen(id) => {
                 let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
                 self.dismiss(id);
@@ -955,9 +1022,9 @@ impl App {
             Act::TotpCopy(id) => {
                 let unix = util::now().max(0) as u64;
                 if let Some((name, code)) = self.st.totp_accounts.iter().find(|a| a.id == id).and_then(|a| Some((a.display_name(), a.code_at(unix)?.0))) {
-                    if self.copy(&code) {
+                    if self.copy_sensitive(&code) {
                         self.st.totp_copied_id = Some((id, Instant::now() + Duration::from_secs(2)));
-                        self.say(&format!("{name}: {code}"), tr("Copied to clipboard"));
+                        self.say(&format!("{name}: 2FA code"), tr("Copied to clipboard"));
                         self.dirty |= topic::VIEW | topic::CLOCK;
                         if self.panel() == Some(&What::Start) {
                             self.close(true);
@@ -1313,6 +1380,12 @@ impl App {
         }
         clipboard::write(self.link_host(), &clipboard::Clip::Text(t.into()))
     }
+    pub fn copy_sensitive(&self, t: &str) -> bool {
+        if self.run.hands_off {
+            return true;
+        }
+        clipboard::write_sensitive_text(self.link_host(), t)
+    }
     fn todos_changed(&mut self) {
         self.unsaved.todos = true;
         self.after(Tick::Save, 500);
@@ -1332,6 +1405,11 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
+            Field::ChatReply => {
+                if let Some(What::Chat(id)) = self.panel().cloned() {
+                    self.act(Act::ChatSend(id), self.keyboard());
+                }
+            }
             Field::Search | Field::Filter | Field::Clips | Field::BoardSearch => {}
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
@@ -1541,6 +1619,73 @@ impl App {
             self.say(tr("Copied"), &hex);
         } else {
             self.cursor_tip(hex, x, y);
+        }
+    }
+
+    /// Jump to an agent conversation (and optionally toggle Antigravity Voice Input via Ctrl+M).
+    fn open_agent(&mut self, id: String, at: At, voice: bool) {
+        if let Some(phase) = self.st.agents.iter().flatten().find(|a| a.id == id).map(|a| a.phase) {
+            if matches!(phase, soul_core::agents::Phase::Done | soul_core::agents::Phase::Failed) {
+                self.st.dismissed_agents.insert(id.clone(), phase);
+            }
+        }
+        if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
+            self.st.toast = None;
+            self.dirty |= topic::NOTES;
+        }
+        if id.starts_with("agy:") {
+            let conv_title = self.st.agents.iter().flatten().find(|a| a.id == id).map(|a| a.title.clone()).unwrap_or_default();
+            let agy_wins: Vec<_> = self.st.wins.iter().filter(|w| w.exe.to_ascii_lowercase().contains("antigravity")).collect();
+            let exact = agy_wins.iter().find(|w| soul_platform::agents::window_matches_conversation(&w.title, &conv_title)).map(|w| w.hwnd);
+            let first = agy_wins.first().map(|w| w.hwnd);
+            if let Some(hwnd) = exact {
+                self.close(false);
+                wins::activate(hwnd);
+                if voice {
+                    util::thread("agy-voice", move || {
+                        for _ in 0..20 {
+                            std::thread::sleep(Duration::from_millis(25));
+                            if wins::foreground() == hwnd && !soul_platform::keys::busy() {
+                                break;
+                            }
+                        }
+                        if wins::foreground() == hwnd {
+                            std::thread::sleep(Duration::from_millis(80));
+                            soul_platform::keys::send_ctrl_m();
+                        }
+                    });
+                }
+            } else if let Some(hwnd) = first {
+                self.close(false);
+                wins::activate(hwnd);
+                if !conv_title.is_empty() && !conv_title.eq_ignore_ascii_case("Antigravity") {
+                    util::thread("agy-jump", move || {
+                        for _ in 0..20 {
+                            std::thread::sleep(Duration::from_millis(25));
+                            if wins::foreground() == hwnd && !soul_platform::keys::busy() {
+                                break;
+                            }
+                        }
+                        if wins::foreground() == hwnd {
+                            soul_platform::keys::send_ctrl_k();
+                            std::thread::sleep(Duration::from_millis(160));
+                            soul_platform::keys::type_text(&conv_title);
+                            std::thread::sleep(Duration::from_millis(260));
+                            soul_platform::keys::send_enter();
+                            if voice {
+                                std::thread::sleep(Duration::from_millis(260));
+                                soul_platform::keys::send_ctrl_m();
+                            }
+                        }
+                    });
+                }
+            } else if let Some(app_id) =
+                self.st.apps.iter().find(|a| a.name.to_ascii_lowercase().contains("antigravity") || a.target.to_ascii_lowercase().contains("antigravity")).map(|a| a.id.clone())
+            {
+                self.act(Act::Launch(app_id), at);
+            }
+        } else if let Some(link) = soul_platform::agents::root().and_then(|r| soul_platform::agents::link(&r, &id)) {
+            self.act(Act::Url(link), at);
         }
     }
 

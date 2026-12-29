@@ -48,6 +48,8 @@ pub enum What {
     Totp,
     /// WinGet App Updater & Startup Tamer.
     AppsMgr,
+    /// Facebook Messenger Chat Head inline-reply popover.
+    Chat(String),
     Switcher,
     Quick(Quick),
     Widget(Island),
@@ -160,6 +162,8 @@ pub enum Field {
     Scratchpad,
     /// Comma-separated executables that automatically silence toasts while focused.
     AutoQuiet,
+    /// Inline reply input inside a Messenger Chat Head popup.
+    ChatReply,
     /// Custom `#rrggbb` hex colour for glass backglow.
     GlowColor,
     /// Add a 2FA TOTP account (`otpauth://` URI or `Name: BASE32SECRET`).
@@ -262,7 +266,17 @@ pub enum Act {
     NoteReply(u32),
     /// Show a thread of T3 Code.
     Agent(String),
+    AgentVoice(String),
     DismissAgent(String),
+    ClearDoneAgents,
+    ChatSend(String),
+    ChatDismiss(String),
+    ChatFocus,
+    SportsLeague(String),
+    SportsExpand(String),
+    ToggleSportsTeam(String),
+    WidgetSettings(Option<String>),
+    SportsPickerLeague(String),
     NoteDismiss(u32),
     /// Dismiss all notifications grouped under an app key.
     NoteDismissApp(String),
@@ -575,6 +589,24 @@ pub struct State {
     pub agents: Option<Vec<Agent>>,
     /// Agent notifications dismissed by the user (id -> phase when dismissed).
     pub dismissed_agents: HashMap<String, Phase>,
+    /// Live Facebook Messenger Chat Head threads synced from the companion extension.
+    pub chat_threads: Vec<os::chat::ChatThread>,
+    /// Thread IDs the user closed until a new message arrives.
+    pub chat_dismissed: HashSet<String>,
+    /// Last delivery error for a thread (thread_id, error text).
+    pub chat_error: Option<(String, String)>,
+    /// Avatar URLs currently being fetched on a worker thread.
+    pub chat_avatars_loading: HashSet<String>,
+    /// Selected Game Day tab: `""` = My Teams, or `"nfl"`, `"nba"`, `"mlb"`, `"nhl"`.
+    pub sports_league: String,
+    /// Full-league games for the selected league tab.
+    pub league_games: Vec<soul_core::feeds::SportsGame>,
+    /// Currently expanded game ID (or matchup key) in Game Day.
+    pub sports_expanded: Option<String>,
+    /// Active inline per-widget settings flip view (e.g. Some("sports"), Some("weather"), Some("github")).
+    pub widget_settings: Option<String>,
+    /// Expanded collapsible league section inside Game Day settings ("nfl", "nba", "mlb", "nhl").
+    pub sports_picker_league: Option<String>,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
@@ -680,6 +712,15 @@ impl State {
             attention: Default::default(),
             agents: None,
             dismissed_agents: Default::default(),
+            chat_threads: vec![],
+            chat_dismissed: Default::default(),
+            chat_error: None,
+            chat_avatars_loading: Default::default(),
+            sports_league: String::new(),
+            league_games: vec![],
+            sports_expanded: None,
+            widget_settings: None,
+            sports_picker_league: None,
             tasks: vec![],
             order: vec![],
             taskbar_pins: vec![],
@@ -908,6 +949,10 @@ impl State {
     /// Agents that haven't been dismissed at their current phase.
     pub fn visible_agents(&self) -> Vec<&Agent> {
         self.agents.iter().flatten().filter(|a| self.dismissed_agents.get(&a.id) != Some(&a.phase)).collect()
+    }
+    /// Messenger Chat Head threads that haven't been dismissed.
+    pub fn visible_chat_threads(&self) -> Vec<&os::chat::ChatThread> {
+        self.chat_threads.iter().filter(|t| !self.chat_dismissed.contains(&t.id)).collect()
     }
     /// The agents that wait for the user, or else those at work, if that is of interest.
     pub fn busy_agents(&self) -> Vec<&Agent> {

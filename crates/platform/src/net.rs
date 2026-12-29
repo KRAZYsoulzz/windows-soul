@@ -303,14 +303,16 @@ fn is_classic_audio_cod(cod: u32) -> bool {
 }
 
 fn classic_devices_cod() -> HashMap<u64, u32> {
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
     type FindFirst = unsafe extern "system" fn(*const BtSearch, *mut BtDevInfo) -> HANDLE;
     type FindNext = unsafe extern "system" fn(HANDLE, *mut BtDevInfo) -> BOOL;
     type FindClose = unsafe extern "system" fn(HANDLE) -> BOOL;
 
     let mut map = HashMap::new();
     unsafe {
-        if let Ok(dll) = LoadLibraryW(w!("BluetoothApis.dll")) {
+        if let Ok(dll) = LoadLibraryExW(w!("BluetoothApis.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) {
             let f1 = GetProcAddress(dll, s!("BluetoothFindFirstDevice"));
             let f2 = GetProcAddress(dll, s!("BluetoothFindNextDevice"));
             let f3 = GetProcAddress(dll, s!("BluetoothFindDeviceClose"));
@@ -350,7 +352,9 @@ fn classic_devices_cod() -> HashMap<u64, u32> {
 /// matching by Bluetooth MAC address. Returns `true` only when a real service state change succeeded;
 /// otherwise opens Windows Bluetooth Settings and returns `false`.
 fn toggle_bluetooth_device(address: &str, name: &str, connect: bool) -> bool {
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
     type FindFirst = unsafe extern "system" fn(*const BtSearch, *mut BtDevInfo) -> HANDLE;
     type FindNext = unsafe extern "system" fn(HANDLE, *mut BtDevInfo) -> BOOL;
     type FindClose = unsafe extern "system" fn(HANDLE) -> BOOL;
@@ -359,7 +363,7 @@ fn toggle_bluetooth_device(address: &str, name: &str, connect: bool) -> bool {
     let target_addr = parse_bt_address(address);
     let mut acted = false;
     unsafe {
-        if let Ok(dll) = LoadLibraryW(w!("BluetoothApis.dll")) {
+        if let Ok(dll) = LoadLibraryExW(w!("BluetoothApis.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) {
             let f1 = GetProcAddress(dll, s!("BluetoothFindFirstDevice"));
             let f2 = GetProcAddress(dll, s!("BluetoothFindNextDevice"));
             let f3 = GetProcAddress(dll, s!("BluetoothFindDeviceClose"));

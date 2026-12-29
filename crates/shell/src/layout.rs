@@ -24,7 +24,13 @@ pub fn strip(edge: Edge) -> f32 {
 /// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
-    let order = &st.cfg.bar.order;
+    let mut order_buf = st.cfg.bar.order.clone();
+    // Auto-show individual Messenger Chat Head bubbles right beside the pill whenever threads are synced.
+    if !st.visible_chat_threads().is_empty() && !order_buf.contains(&Island::Card("chat")) {
+        let at = order_buf.iter().position(|i| *i == Island::Pill).map_or(order_buf.len(), |p| (p + 1).min(order_buf.len()));
+        order_buf.insert(at, Island::Card("chat"));
+    }
+    let order = &order_buf;
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
     let edge = st.cfg.bar.edge;
     let n = st.tasks_for(ctx.monitor).len();

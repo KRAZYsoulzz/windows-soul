@@ -131,6 +131,7 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 v = vec![i(g::DOWNLOAD, tr("Update Windows Soul"), Act::Open(What::Update)), None];
             }
             v.extend([
+                i(g::BOARD, tr("Widgets"), Act::Open(What::Board)),
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
                 i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
                 None,

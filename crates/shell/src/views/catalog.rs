@@ -81,42 +81,71 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
         // ══════════════════════════════════════════════════════════════════════
         "cpu" => {
             let v = st.stats.cpu;
-            header(ui, &mut a, g::CPU, tr("Processor"), &percent(v));
+            let col = load_color(&c, v);
+            let bg_tint = col.alpha(if c.dark { 0.14 } else { 0.08 });
+            ui.p.fill_gradient(r, 18.0, &[(0.0, bg_tint), (0.65, soul_core::color::rgb(0x000000).alpha(0.0))], false);
+            header(ui, &mut a, g::CPU, tr("Processor"), &format!("{} {}", soul_platform::stats::cpu_cores(), tr("cores")));
             let mut h: Vec<f32> = st.cpu.iter().copied().collect();
             while h.len() < 30 {
                 h.insert(0, 0.0);
             }
-            ui.p.chart(a.cut_top(if large { 140.0 } else { 60.0 }), &h[h.len() - 30..], 2.0, load_color(&c, v), true);
-            ui.text(&format!("{} {}", soul_platform::stats::cpu_cores(), tr("cores")), a.cut_bottom(18.0), 11.5, 400, c.faint);
+            let mut row = a.cut_top(if large { 112.0 } else { 78.0 });
+            // Radial 240° tachometer arc gauge on the left.
+            let dial = row.cut_left(if large { 96.0 } else { 72.0 });
+            let rad = if large { 34.0 } else { 25.0 };
+            ui.p.ring(dial.cx(), dial.cy(), rad, 8.5, v, col.alpha(0.22), c.track);
+            ui.p.ring(dial.cx(), dial.cy(), rad, 5.0, v, col, c.track);
+            ui.center(&percent(v), dial, if large { 17.0 } else { 13.0 }, 700, c.text);
+            row.cut_left(8.0);
+            ui.p.fill(row, 10.0, if c.dark { soul_core::color::rgb(0x000000).alpha(0.22) } else { c.track.alpha(0.55) });
+            ui.p.chart(row.inset(6.0, 8.0), &h[h.len() - 30..], 2.0, col, true);
             ui.spot(r, tr("Processor"), 18.0, Act::Open(What::Widget(Island::Cpu))).glow = None;
         }
         "gpu" => {
             let s = &st.stats;
-            header(ui, &mut a, g::GPU, tr("Graphics"), &percent(s.gpu));
+            let gcol = load_color(&c, s.gpu);
             let vfrac = if s.vram_total > 0 { s.vram_used as f32 / s.vram_total as f32 } else { 0.0 };
+            let vcol = load_color(&c, vfrac);
+            ui.p.fill_gradient(r, 18.0, &[(0.0, gcol.alpha(if c.dark { 0.14 } else { 0.08 })), (1.0, vcol.alpha(0.04))], true);
             let name = if s.gpu_name.is_empty() { tr("GPU") } else { &s.gpu_name };
-            ui.text(name, a.cut_top(18.0), 11.5, 400, c.dim);
-            a.cut_top(10.0);
-            ui.text(&format!("VRAM {} / {}", bytes(s.vram_used), bytes(s.vram_total)), a.cut_top(18.0), 12.0, 600, c.text);
-            a.cut_top(6.0);
-            let bar = a.cut_top(8.0);
+            header(ui, &mut a, g::GPU, tr("Graphics"), &percent(s.gpu));
+            let mut row = a.cut_top(if large { 96.0 } else { 64.0 });
+            let dial = row.cut_left(64.0);
+            ui.p.ring(dial.cx(), dial.cy(), 24.0, 7.5, s.gpu, gcol.alpha(0.20), c.track);
+            ui.p.ring(dial.cx(), dial.cy(), 24.0, 5.0, s.gpu, gcol, c.track);
+            ui.center(&percent(s.gpu), dial, 12.5, 700, c.text);
+            row.cut_left(10.0);
+            ui.text(name, row.cut_top(18.0), 11.5, 600, c.dim);
+            row.cut_top(4.0);
+            ui.text(&format!("VRAM {} / {}", bytes(s.vram_used), bytes(s.vram_total)), row.cut_top(17.0), 11.5, 600, c.text);
+            row.cut_top(5.0);
+            let bar = row.cut_top(8.0);
             ui.p.fill(bar, 4.0, c.track);
             if vfrac > 0.0 {
-                ui.p.fill(rect(bar.x, bar.y, (bar.w * vfrac.min(1.0)).max(8.0), bar.h), 4.0, load_color(&c, vfrac));
+                let fw = (bar.w * vfrac.min(1.0)).max(8.0);
+                ui.p.fill_gradient(rect(bar.x, bar.y, fw, bar.h), 4.0, &[(0.0, c.accent), (1.0, vcol)], true);
             }
             ui.spot(r, tr("Graphics"), 18.0, Act::Open(What::Widget(Island::Gpu))).glow = None;
         }
         "memory" => {
             let s = &st.stats;
             let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
+            let col = load_color(&c, v);
+            ui.p.fill_gradient(r, 18.0, &[(0.0, col.alpha(if c.dark { 0.12 } else { 0.07 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], true);
             header(ui, &mut a, g::MEMORY, tr("Memory"), &percent(v));
-            let mut row = a.cut_top(64.0);
-            let ring = row.cut_left(64.0);
-            ui.p.ring(ring.cx(), ring.cy(), 24.0, 5.5, v, load_color(&c, v), c.track);
-            ui.center(&percent(v), ring, 13.0, 600, c.text);
+            let mut row = a.cut_top(68.0);
+            let ring = row.cut_left(68.0);
+            ui.p.ring(ring.cx(), ring.cy(), 26.0, 9.0, v, col.alpha(0.20), c.track);
+            ui.p.ring(ring.cx(), ring.cy(), 26.0, 5.5, v, col, c.track);
+            ui.center(&percent(v), ring, 13.5, 700, c.text);
             row.cut_left(10.0);
-            ui.text(&bytes(s.mem_used), rect(row.x, row.y + 12.0, row.w, 22.0), 16.0, 600, c.text);
-            ui.text(&format!("{} {}", tr("of"), bytes(s.mem_total)), rect(row.x, row.y + 34.0, row.w, 18.0), 12.0, 400, c.dim);
+            ui.text(&bytes(s.mem_used), rect(row.x, row.y + 8.0, row.w, 22.0), 17.0, 700, c.text);
+            ui.text(&format!("{} {}", tr("of"), bytes(s.mem_total)), rect(row.x, row.y + 30.0, row.w, 16.0), 11.5, 500, c.dim);
+            let seg = rect(row.x, row.y + 50.0, row.w, 6.0);
+            ui.p.fill(seg, 3.0, c.track);
+            if v > 0.0 {
+                ui.p.fill_gradient(rect(seg.x, seg.y, (seg.w * v.clamp(0.0, 1.0)).max(8.0), seg.h), 3.0, &[(0.0, c.accent), (1.0, col)], true);
+            }
             ui.spot(r, tr("Memory"), 18.0, Act::Open(What::Widget(Island::Memory))).glow = None;
         }
         "disks" => {
@@ -138,17 +167,18 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             } else {
                 2
             };
-            let row_h = if large { 34.0 } else { 30.0 };
+            let row_h = if large { 36.0 } else { 32.0 };
             for d in st.stats.disks.iter().take(max_disks) {
                 let mut row = a.cut_top(row_h);
                 let mut t = row.cut_top(16.0);
-                ui.right(&format!("{} {}", bytes(d.free), tr("free")), t.cut_right(86.0), 11.0, 400, c.dim);
+                ui.right(&format!("{} {}", bytes(d.free), tr("free")), t.cut_right(86.0), 11.0, 500, c.dim);
                 let label = if d.label.is_empty() { format!("{}:", d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
-                ui.text(&label, t, 11.5, 600, c.text);
-                let b = rect(row.x, row.y + 4.0, row.w, 5.0);
+                ui.text(&label, t, 11.5, 650, c.text);
+                let b = rect(row.x, row.y + 4.0, row.w, 7.0);
                 let frac = 1.0 - d.free as f32 / d.total.max(1) as f32;
-                ui.p.fill(b, 2.5, c.track);
-                ui.p.fill(rect(b.x, b.y, (b.w * frac).max(5.0), b.h), 2.5, load_color(&c, frac));
+                let col = load_color(&c, frac);
+                ui.p.fill(b, 3.5, c.track);
+                ui.p.fill_gradient(rect(b.x, b.y, (b.w * frac).max(8.0), b.h), 3.5, &[(0.0, c.accent), (1.0, col)], true);
                 a.cut_top(2.0);
             }
 
@@ -167,7 +197,6 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 }
             }
 
-            // Bottom action strip: inline USB eject pill(s) on compact/wide + Recycle Bin status & Empty action.
             if !large && !st.removable.is_empty() {
                 for u in st.removable.iter().take(if compact { 1 } else { 2 }) {
                     let lbl = format!("{}:", u.letter);
@@ -208,16 +237,29 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             ui.text(&bin_lbl, foot, 11.0, 500, c.dim);
         }
         "network" => {
-            let ping = st.pings.back().map_or_else(String::new, |m| format!("{m} ms"));
+            let cur_ms = st.pings.back().copied();
+            let ping = cur_ms.map_or_else(String::new, |m| format!("{m} ms"));
+            ui.p.fill_gradient(r, 18.0, &[(0.0, c.accent.alpha(if c.dark { 0.12 } else { 0.06 })), (1.0, c.good.alpha(0.05))], true);
             header(ui, &mut a, g::WIFI[4], tr("Network"), &ping);
-            let cols = a.cut_top(48.0).columns(2, 8.0);
+            let cols = a.cut_top(42.0).columns(2, 8.0);
             for (cr, (l, v, col)) in cols.into_iter().zip([(tr("Download"), st.stats.down, c.accent), (tr("Upload"), st.stats.up, c.good)]) {
-                ui.p.fill(cr, 10.0, c.track);
-                ui.text(l, rect(cr.x + 10.0, cr.y + 6.0, cr.w - 16.0, 16.0), 11.0, 400, c.dim);
-                ui.text(&speed(v), rect(cr.x + 10.0, cr.y + 23.0, cr.w - 16.0, 20.0), 13.5, 600, col);
+                ui.p.fill(cr, 10.0, if c.dark { soul_core::color::rgb(0x000000).alpha(0.26) } else { c.track });
+                ui.p.circle(cr.x + 10.0, cr.y + 12.0, 3.0, col);
+                ui.text(l, rect(cr.x + 17.0, cr.y + 5.0, cr.w - 22.0, 14.0), 10.0, 500, c.dim);
+                ui.text(&speed(v), rect(cr.x + 10.0, cr.y + 20.0, cr.w - 16.0, 18.0), 13.0, 700, col);
+            }
+            a.cut_top(6.0);
+            let peak = st.traffic.iter().flat_map(|t| [t.0, t.1]).fold(64.0 * 1024.0, f32::max);
+            let wave_r = a.cut_top(if large { 88.0 } else { 24.0 });
+            if wave_r.h >= 18.0 {
+                let mut h: Vec<f32> = st.traffic.iter().map(|t| t.0 / peak).collect();
+                while h.len() < 24 {
+                    h.insert(0, 0.0);
+                }
+                ui.p.chart(wave_r, &h[h.len() - 24..], 1.8, c.accent, true);
             }
             let ip = if st.net.local_ip.is_empty() { "—" } else { &st.net.local_ip };
-            ui.text(&format!("IP: {ip}"), a.cut_bottom(18.0), 11.5, 400, c.faint);
+            ui.text(&format!("IP: {ip}"), a.cut_bottom(16.0), 11.0, 500, c.faint);
             ui.spot(r, tr("Network"), 18.0, Act::Open(What::Widget(Island::Network))).glow = None;
         }
         "battery" => {
@@ -225,7 +267,26 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 ui.spot(r, tr("Power"), 18.0, Act::Open(What::Quick(Quick::Power))).glow = None;
             }
             let mode_lbl = st.mode.map(super::quick::mode_name).unwrap_or("");
+            let pct = st.battery.as_ref().map_or(100, |b| b.percent);
+            let bcol = if st.battery.as_ref().is_some_and(|b| b.charging) {
+                c.good
+            } else if pct <= 20 {
+                c.bad
+            } else {
+                c.accent
+            };
+            ui.p.fill_gradient(r, 18.0, &[(0.0, bcol.alpha(if c.dark { 0.14 } else { 0.07 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], true);
             header(ui, &mut a, g::BOLT, tr("Power"), mode_lbl);
+            // Sculpted physical battery cell graphic with metallic terminal nub!
+            let mut brow = a.cut_top(30.0);
+            let cell_r = brow.cut_left(58.0).center(54.0, 24.0);
+            let body_r = rect(cell_r.x, cell_r.y, cell_r.w - 4.0, cell_r.h);
+            ui.p.fill(body_r, 6.0, c.track);
+            ui.p.stroke(body_r, 6.0, 1.2, c.line);
+            ui.p.fill(rect(body_r.right(), body_r.cy() - 4.5, 4.0, 9.0), 2.0, c.dim);
+            let fill_w = ((body_r.w - 4.0) * (pct as f32 / 100.0).clamp(0.06, 1.0)).max(6.0);
+            ui.p.fill_gradient(rect(body_r.x + 2.0, body_r.y + 2.0, fill_w, body_r.h - 4.0), 4.0, &[(0.0, bcol.alpha(0.75)), (1.0, bcol)], true);
+            brow.cut_left(8.0);
             if let Some(b) = &st.battery {
                 let sub = if b.charging {
                     tr("Charging").to_string()
@@ -234,9 +295,10 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 } else {
                     b.minutes.map_or(tr("On battery").to_string(), |m| format!("{} {}", span(m as i64 * 60), tr("left")))
                 };
-                ui.text(&format!("{}% · {sub}", b.percent), a.cut_top(26.0), 15.0, 600, c.text);
+                ui.text(&format!("{}%", b.percent), rect(brow.x, brow.y, brow.w, 17.0), 15.0, 700, c.text);
+                ui.text(&sub, rect(brow.x, brow.y + 16.0, brow.w, 14.0), 10.5, 500, c.dim);
             } else {
-                ui.text(tr("AC Desktop"), a.cut_top(26.0), 14.0, 600, c.text);
+                ui.text(tr("AC Desktop"), rect(brow.x, brow.y + 5.0, brow.w, 20.0), 14.0, 700, c.text);
             }
             a.cut_top(8.0);
             let cur = st.mode.unwrap_or(Mode::Balanced);
@@ -245,7 +307,7 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 (tr("Bal").to_string(), cur == Mode::Balanced, Act::Mode(Mode::Balanced)),
                 (tr("Perf").to_string(), cur == Mode::Performance, Act::Mode(Mode::Performance)),
             ];
-            ui.segments(a.cut_top(32.0), &segs);
+            ui.segments(a.cut_top(30.0), &segs);
         }
 
         // ══════════════════════════════════════════════════════════════════════
@@ -275,11 +337,16 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 let strip = a.cut_top(42.0);
                 a.cut_top(6.0);
                 for ((gl, lbl, on, act), cell) in row.iter().zip(strip.columns(count, 6.0)) {
-                    ui.p.fill(cell, 11.0, if *on { c.accent } else { c.track });
+                    if *on {
+                        ui.p.fill_gradient(cell, 11.0, &[(0.0, c.accent), (1.0, c.accent.alpha(0.78))], false);
+                        ui.p.stroke(cell.inset(0.5, 0.5), 10.5, 1.0, soul_core::color::rgb(0xffffff).alpha(0.28));
+                    } else {
+                        ui.p.fill(cell, 11.0, c.track);
+                    }
                     let mut q = cell.inset(10.0, 0.0);
                     ui.p.icon(*gl, q.cut_left(18.0), 14.0, if *on { c.on_accent } else { c.text });
                     q.cut_left(6.0);
-                    ui.text(lbl, q, 11.5, 600, if *on { c.on_accent } else { c.text });
+                    ui.text(lbl, q, 11.5, 650, if *on { c.on_accent } else { c.text });
                     ui.spot(cell, lbl, 11.0, act.clone()).role = Role::Toggle(*on);
                 }
             }
@@ -404,15 +471,23 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
         }
         "desktops" => {
             header(ui, &mut a, g::APPS, tr("Virtual desktops"), &format!("{} / {}", st.desktops.current + 1, st.desktops.count.max(1)));
-            let mut strip = a.cut_top(34.0);
+            let mut strip = a.cut_top(44.0);
             let n = st.desktops.count.clamp(1, 5);
             for i in 0..n {
-                let name = st.desktops.names.get(i).cloned().unwrap_or_else(|| format!("Desktop {}", i + 1));
-                let w = ((strip.w - 64.0) / n as f32).clamp(58.0, 112.0);
+                let name = st.desktops.names.get(i).cloned().unwrap_or_else(|| format!("D{}", i + 1));
+                let w = ((strip.w - 64.0) / n as f32).clamp(52.0, 112.0);
                 let cell = strip.cut_left(w - 6.0);
                 let on = i == st.desktops.current;
-                ui.p.fill(cell, 10.0, if on { c.accent } else { c.track });
-                ui.center(&name, cell, 11.5, 600, if on { c.on_accent } else { c.text });
+                // Mini monitor workspace preview card!
+                if on {
+                    ui.p.fill_gradient(cell, 10.0, &[(0.0, c.accent.alpha(0.38)), (1.0, c.accent.alpha(0.16))], false);
+                    ui.p.stroke(cell.inset(0.5, 0.5), 9.5, 1.4, c.accent);
+                } else {
+                    ui.p.fill(cell, 10.0, c.track);
+                }
+                // Mini window silhouette inside each desktop thumbnail.
+                ui.p.fill(rect(cell.x + 6.0, cell.y + 6.0, (cell.w * 0.45).max(12.0), 10.0), 3.0, if on { c.accent.alpha(0.65) } else { c.dim.alpha(0.20) });
+                ui.center(&name, rect(cell.x, cell.bottom() - 20.0, cell.w, 16.0), 10.5, 650, if on { c.text } else { c.dim });
                 ui.spot(cell, &name, 10.0, Act::DesktopGo(i));
                 strip.cut_left(6.0);
             }
@@ -420,8 +495,8 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 ui.icon_button(strip.cut_right(28.0), g::CLOSE, tr("Close"), Act::DesktopClose);
             }
             ui.icon_button(strip.cut_right(30.0), g::ADD, tr("New desktop"), Act::DesktopNew);
-            a.cut_top(10.0);
-            let cols = a.cut_top(30.0).columns(2, 8.0);
+            a.cut_top(8.0);
+            let cols = a.cut_top(28.0).columns(2, 8.0);
             ui.button(cols[0], Some(g::BACK), tr("Previous"), Kind::Normal, Act::DesktopPrev);
             ui.button(cols[1], Some(g::RIGHT), tr("Next"), Kind::Normal, Act::DesktopNext);
         }
@@ -430,32 +505,68 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
         // 12–18: PRODUCTIVITY & TIME
         // ══════════════════════════════════════════════════════════════════════
         "clock" => {
-            ui.text(&greeting(st), a.cut_top(18.0), 12.0, 600, c.accent);
-            a.cut_top(4.0);
-            ui.text(&st.clock(minutes(st.now)), a.cut_top(42.0), 34.0, 600, c.text);
-            ui.text(&capital(&long_date(st.today())), a.cut_top(20.0), 12.5, 400, c.dim);
+            ui.p.fill_gradient(r, 18.0, &[(0.0, c.accent.alpha(if c.dark { 0.14 } else { 0.07 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], true);
+            let mins = minutes(st.now);
+            let mut row = a;
+            // Analog glass watch dial on the left!
+            let dial_sz = if large { 116.0 } else { 88.0 };
+            let dial = row.cut_left(dial_sz).center(dial_sz, dial_sz);
+            let (cx, cy, rad) = (dial.cx(), dial.cy(), dial_sz * 0.44);
+            ui.p.circle(cx, cy, rad + 2.0, if c.dark { soul_core::color::rgb(0x000000).alpha(0.32) } else { c.track });
+            ui.p.stroke_ellipse(cx, cy, rad + 2.0, rad + 2.0, 1.3, c.accent.alpha(0.45));
+            for h in 0..12 {
+                let ang = (h as f32 / 12.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+                let (s, cs) = ang.sin_cos();
+                let major = h % 3 == 0;
+                let r0 = rad - if major { 6.5 } else { 3.5 };
+                let r1 = rad - 1.5;
+                ui.p.line((cx + cs * r0, cy + s * r0), (cx + cs * r1, cy + s * r1), if major { 1.6 } else { 1.0 }, if major { c.text.alpha(0.75) } else { c.faint });
+            }
+            let hr_ang = (((mins as f32 / 60.0) % 12.0) / 12.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            let mn_ang = ((mins as f32 % 60.0) / 60.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            ui.p.line((cx, cy), (cx + hr_ang.cos() * (rad * 0.52), cy + hr_ang.sin() * (rad * 0.52)), 2.6, c.text);
+            ui.p.line((cx, cy), (cx + mn_ang.cos() * (rad * 0.76), cy + mn_ang.sin() * (rad * 0.76)), 1.8, c.accent);
+            ui.p.circle(cx, cy, 3.0, c.accent);
+
+            row.cut_left(10.0);
+            ui.text(&greeting(st), row.cut_top(18.0), 11.5, 650, c.accent);
+            row.cut_top(2.0);
+            ui.text(&st.clock(mins), row.cut_top(38.0), if compact { 26.0 } else { 32.0 }, 700, c.text);
+            ui.text(&capital(&long_date(st.today())), row.cut_top(18.0), 11.5, 500, c.dim);
             if let Some(t) = &st.timer {
                 let left = countdown(t.left().as_secs_f32().ceil() as i64);
-                ui.text(&format!("{} · {left}", if t.focus { tr("Focus") } else { tr("Timer") }), a.cut_bottom(18.0), 11.5, 600, c.accent);
+                ui.text(&format!("{} · {left}", if t.focus { tr("Focus") } else { tr("Timer") }), row.cut_bottom(18.0), 11.5, 650, c.accent);
             }
         }
         "pomodoro" => {
-            let round = format!("{} {}/4", tr("Round"), st.pomo_round.max(1));
-            header(ui, &mut a, g::FOCUS, tr("Focus"), &round);
+            let round = st.pomo_round.clamp(1, 4);
+            ui.p.fill_gradient(r, 18.0, &[(0.0, c.accent.alpha(if st.timer.is_some() { 0.16 } else { 0.06 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], false);
+            header(ui, &mut a, g::FOCUS, tr("Focus"), &format!("{} {round}/4", tr("Round")));
             if let Some(t) = &st.timer {
                 let left = t.left().as_secs_f32();
-                let mut row = a.cut_top(46.0);
-                let ring = row.cut_left(44.0);
-                ui.p.ring(ring.cx(), ring.cy(), 17.0, 3.8, left / t.total.max(1) as f32, c.accent, c.track);
-                row.cut_left(8.0);
-                ui.text(&countdown(left.ceil() as i64), row, 22.0, 600, c.text);
+                let frac = (left / t.total.max(1) as f32).clamp(0.0, 1.0);
+                let mut row = a.cut_top(52.0);
+                let ring = row.cut_left(52.0);
+                ui.p.ring(ring.cx(), ring.cy(), 21.0, 7.5, frac, c.accent.alpha(0.22), c.track);
+                ui.p.ring(ring.cx(), ring.cy(), 21.0, 4.2, frac, c.accent, c.track);
+                row.cut_left(10.0);
+                ui.text(&countdown(left.ceil() as i64), rect(row.x, row.y + 4.0, row.w, 28.0), 23.0, 700, c.text);
+                // 4 session progress dots!
+                for i in 0..4 {
+                    let dx = row.x + 5.0 + i as f32 * 12.0;
+                    ui.p.circle(dx, row.y + 39.0, 3.2, if i < round as usize { c.accent } else { c.track });
+                }
                 let cols = a.cut_bottom(30.0).columns(2, 6.0);
                 let pl = if t.paused.is_some() { tr("Resume") } else { tr("Pause") };
                 ui.button(cols[0], None, pl, Kind::Primary, Act::TimerPause);
                 ui.button(cols[1], None, tr("End"), Kind::Normal, Act::TimerStop);
             } else {
-                ui.text(if st.pomo_break { tr("Take a quick breather") } else { tr("Ready for deep work") }, a.cut_top(26.0), 12.0, 400, c.dim);
-                let cols = a.cut_bottom(32.0).columns(3, 6.0);
+                ui.text(if st.pomo_break { tr("Take a quick breather") } else { tr("Ready for deep work") }, a.cut_top(24.0), 12.0, 500, c.dim);
+                let dots = a.cut_top(14.0);
+                for i in 0..4 {
+                    ui.p.circle(dots.x + 5.0 + i as f32 * 12.0, dots.cy(), 3.0, if i < round as usize { c.accent.alpha(0.7) } else { c.track });
+                }
+                let cols = a.cut_bottom(30.0).columns(3, 6.0);
                 ui.button(cols[0], None, "15m", Kind::Normal, Act::Timer(15 * 60));
                 ui.button(cols[1], None, "25m", Kind::Primary, Act::Focus);
                 ui.button(cols[2], None, "45m", Kind::Normal, Act::Timer(45 * 60));
@@ -465,19 +576,30 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             if !st.board_edit {
                 ui.spot(r, tr("To do"), 18.0, Act::Open(What::Home)).glow = None;
             }
-            let left = st.todos.iter().filter(|t| !t.done).count();
+            let total = st.todos.len();
+            let done_n = st.todos.iter().filter(|t| t.done).count();
+            let left = total.saturating_sub(done_n);
             header(ui, &mut a, g::TODO, tr("To do"), &format!("{left} {}", tr("left")));
+            if total > 0 {
+                let p = a.cut_top(5.0);
+                ui.p.fill(p, 2.5, c.track);
+                let frac = done_n as f32 / total as f32;
+                if frac > 0.0 {
+                    ui.p.fill_gradient(rect(p.x, p.y, (p.w * frac).max(6.0), p.h), 2.5, &[(0.0, c.accent), (1.0, c.good)], true);
+                }
+                a.cut_top(6.0);
+            }
             if st.todos.is_empty() {
-                ui.text(tr("All done"), a, 12.5, 400, c.dim);
+                ui.text(tr("All done"), a, 12.5, 500, c.dim);
             } else {
                 for (i, t) in st.todos.iter().take(if large { 7 } else { 3 }).enumerate() {
                     let mut row = a.cut_top(26.0);
                     let b = row.cut_left(18.0).center(16.0, 16.0);
                     if t.done {
-                        ui.p.fill(b, 5.0, c.accent);
+                        ui.p.fill(b, 5.0, c.good);
                         ui.p.icon(g::CHECK, b, 9.5, c.on_accent);
                     } else {
-                        ui.p.stroke(b, 5.0, 1.4, c.dim);
+                        ui.p.stroke(b, 5.0, 1.4, c.accent.alpha(0.75));
                     }
                     ui.spot(rect(row.x - 18.0, row.y, row.w + 18.0, row.h), &t.text, 6.0, Act::TodoDone(i));
                     row.cut_left(6.0);
@@ -486,6 +608,7 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             }
         }
         "scratchpad" => {
+            ui.p.fill_gradient(r, 18.0, &[(0.0, soul_core::color::rgb(0xf59e0b).alpha(if c.dark { 0.12 } else { 0.07 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], false);
             header(ui, &mut a, g::NOTE, tr("Scratchpad"), &format!("{}", st.vault.notes.len()));
             let mut input_row = a.cut_bottom(30.0);
             a.cut_bottom(6.0);
@@ -497,10 +620,12 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 ui.text(tr("Type 'note ...' in Start to pin a sticky note"), a, 12.0, 400, c.dim);
             } else {
                 for n in st.vault.notes.iter().take(if large { 6 } else { 2 }) {
-                    let mut row = a.cut_top(26.0);
-                    ui.icon_button(row.cut_right(24.0), g::DELETE, tr("Delete"), Act::NoteRemove(n.id));
-                    ui.icon_button(row.cut_right(24.0), g::COPY, tr("Copy"), Act::NoteCopy(n.id));
-                    ui.text(&n.body, row, 12.0, 400, c.text);
+                    let nr = a.cut_top(26.0).inset(0.0, 1.5);
+                    ui.p.fill(nr, 7.0, if c.dark { soul_core::color::rgb(0x000000).alpha(0.22) } else { c.track });
+                    let mut row = nr.inset(6.0, 0.0);
+                    ui.icon_button(row.cut_right(22.0), g::DELETE, tr("Delete"), Act::NoteRemove(n.id));
+                    ui.icon_button(row.cut_right(22.0), g::COPY, tr("Copy"), Act::NoteCopy(n.id));
+                    ui.text(&n.body, row, 11.5, 500, c.text);
                 }
             }
         }
@@ -514,13 +639,22 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             if evs.is_empty() {
                 ui.text(tr("Nothing planned today"), a, 12.5, 400, c.dim);
             } else {
-                for (start, end, title, _, own) in evs.iter().take(if large { 7 } else { 3 }) {
+                let shown: Vec<_> = evs.iter().take(if large { 7 } else { 3 }).collect();
+                let spine_x = a.x + 5.0;
+                if shown.len() > 1 {
+                    ui.p.line((spine_x, a.y + 13.0), (spine_x, a.y + (shown.len() - 1) as f32 * 26.0 + 13.0), 1.5, c.accent.alpha(0.32));
+                }
+                for (start, end, title, _, own) in shown {
                     let mut row = a.cut_top(26.0);
-                    ui.p.fill(rect(row.x, row.y + 5.0, 3.0, row.h - 10.0), 1.5, c.accent);
-                    row.cut_left(10.0);
+                    ui.p.circle(spine_x, row.cy(), 3.6, c.accent);
+                    row.cut_left(14.0);
                     let all_day = end - start >= 86400 || minutes(*start) == 0 && (own.is_some() || end > start && minutes(*end) == 0);
                     let time = if all_day { tr("All day").to_string() } else { st.clock(minutes(*start)) };
-                    ui.right(&time, row.cut_right(70.0), 11.5, 600, c.accent);
+                    let tw = ui.p.measure(&time, 10.5, 650) + 12.0;
+                    let pill = row.cut_right(tw.min(72.0)).center(tw.min(72.0), 19.0);
+                    ui.p.fill(pill, 9.5, c.accent.alpha(0.18));
+                    ui.center(&time, pill, 10.5, 650, c.accent);
+                    row.cut_right(6.0);
                     ui.text(title, row, 12.0, 600, c.text);
                 }
             }
@@ -707,12 +841,27 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             }
         }
         "soundscape" => {
+            let glow_col = match st.ambient {
+                Soundscape::Rain => soul_core::color::rgb(0x38bdf8),
+                Soundscape::Brown => soul_core::color::rgb(0xb45309),
+                Soundscape::Pink => soul_core::color::rgb(0xe879f9),
+                Soundscape::Fireplace => soul_core::color::rgb(0xf97316),
+                Soundscape::Off => c.accent,
+            };
+            if st.ambient != Soundscape::Off {
+                ui.p.fill_gradient(r, 18.0, &[(0.0, glow_col.alpha(if c.dark { 0.20 } else { 0.10 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], false);
+            }
             header(ui, &mut a, g::HEADPHONES, tr("Soundscape"), tr(st.ambient.label()));
             let modes = [Soundscape::Rain, Soundscape::Brown, Soundscape::Pink, Soundscape::Fireplace];
-            let cols = a.cut_top(36.0).columns(4, 6.0);
+            let cols = a.cut_top(38.0).columns(4, 6.0);
             for (m, cr) in modes.into_iter().zip(cols) {
                 let on = st.ambient == m;
-                ui.p.fill(cr, 10.0, if on { c.accent } else { c.track });
+                if on {
+                    ui.p.fill_gradient(cr, 10.0, &[(0.0, glow_col), (1.0, glow_col.alpha(0.75))], false);
+                    ui.p.stroke(cr.inset(0.5, 0.5), 9.5, 1.0, soul_core::color::rgb(0xffffff).alpha(0.32));
+                } else {
+                    ui.p.fill(cr, 10.0, c.track);
+                }
                 let short = match m {
                     Soundscape::Rain => tr("Rain"),
                     Soundscape::Brown => tr("Brown"),
@@ -720,10 +869,10 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                     Soundscape::Fireplace => tr("Fire"),
                     Soundscape::Off => tr("Off"),
                 };
-                ui.center(short, cr, 11.5, 600, if on { c.on_accent } else { c.text });
+                ui.center(short, cr, 11.5, 650, if on { soul_core::color::rgb(0xffffff) } else { c.text });
                 ui.spot(cr, tr(m.label()), 10.0, Act::Soundscape(m)).role = Role::Toggle(on);
             }
-            a.cut_top(12.0);
+            a.cut_top(10.0);
             ui.slider(a.cut_top(34.0), st.ambient_vol, Some(g::SPEAKER), tr("Soundscape"), Slide::AmbientVolume);
         }
         "wallpaper" => {
@@ -808,20 +957,33 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
         "weather" => {
             let town = st.cfg.weather.town.as_ref().map_or(tr("Weather"), |t| t.name.as_str());
             if let Some(w) = &st.weather {
+                let sky_col = if !w.day {
+                    soul_core::color::rgb(0x312e81)
+                } else {
+                    match w.sky {
+                        soul_core::feeds::Sky::Clear => soul_core::color::rgb(0x0284c7),
+                        soul_core::feeds::Sky::Partly => soul_core::color::rgb(0x0ea5e9),
+                        soul_core::feeds::Sky::Cloudy | soul_core::feeds::Sky::Fog => soul_core::color::rgb(0x475569),
+                        soul_core::feeds::Sky::Rain | soul_core::feeds::Sky::Storm => soul_core::color::rgb(0x1e3a8a),
+                        soul_core::feeds::Sky::Snow => soul_core::color::rgb(0x38bdf8),
+                    }
+                };
+                ui.p.fill_gradient(r, 18.0, &[(0.0, sky_col.alpha(if c.dark { 0.36 } else { 0.18 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], false);
                 header(ui, &mut a, g::SUN, town, &wind_speed(st, w.wind));
-                let mut row = a.cut_top(54.0);
-                ui.text(sky_glyph(w.sky, w.day), row.cut_left(44.0), 30.0, 400, c.text);
-                ui.text(&degrees(st, w.temp), row.cut_left(92.0), 32.0, 600, c.text);
-                ui.text(&format!("{} {}", tr("Feels like"), degrees(st, w.feels)), rect(row.x, row.y + 8.0, row.w, 18.0), 12.0, 400, c.dim);
+                let mut row = a.cut_top(52.0);
+                ui.text(sky_glyph(w.sky, w.day), row.cut_left(42.0), 30.0, 400, c.text);
+                ui.text(&degrees(st, w.temp), row.cut_left(88.0), 32.0, 700, c.text);
+                ui.text(&format!("{} {}", tr("Feels like"), degrees(st, w.feels)), rect(row.x, row.y + 8.0, row.w, 18.0), 11.5, 500, c.dim);
                 if let Some(today) = w.days.first() {
-                    ui.text(&format!("{} {} · {} {}", tr("High"), degrees(st, today.2), tr("Low"), degrees(st, today.1)), rect(row.x, row.y + 28.0, row.w, 18.0), 11.5, 400, c.faint);
+                    ui.text(&format!("{} {} · {} {}", tr("High"), degrees(st, today.2), tr("Low"), degrees(st, today.1)), rect(row.x, row.y + 27.0, row.w, 16.0), 11.0, 500, c.faint);
                 }
                 if !w.days.is_empty() && !compact {
                     a.cut_top(6.0);
-                    let cols = a.cut_top(36.0).columns(w.days.len().min(5), 6.0);
+                    let cols = a.cut_top(38.0).columns(w.days.len().min(5), 6.0);
                     for (d, cr) in w.days.iter().take(5).zip(cols) {
-                        ui.center(sky_glyph(d.3, true), rect(cr.x, cr.y, cr.w, 18.0), 13.0, 400, c.text);
-                        ui.center(&degrees(st, d.2), rect(cr.x, cr.y + 18.0, cr.w, 16.0), 11.5, 600, c.dim);
+                        ui.p.fill(cr, 8.0, if c.dark { soul_core::color::rgb(0x000000).alpha(0.24) } else { c.track });
+                        ui.center(sky_glyph(d.3, true), rect(cr.x, cr.y + 2.0, cr.w, 18.0), 13.0, 400, c.text);
+                        ui.center(&degrees(st, d.2), rect(cr.x, cr.y + 19.0, cr.w, 16.0), 11.0, 650, c.dim);
                     }
                 }
                 ui.spot(r, town, 18.0, Act::Open(What::Weather)).glow = None;
@@ -832,14 +994,39 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             }
         }
         "sports" => {
-            header(ui, &mut a, g::TROPHY, tr("Game day"), "");
             if let Some(gm) = st.game.as_ref().or_else(|| st.games.first()) {
-                ui.text(&gm.matchup, a.cut_top(26.0), 17.0, 600, c.text);
-                ui.text(&gm.status, a.cut_top(20.0), 12.5, 600, if gm.live { c.accent } else { c.dim });
-                if !gm.situation.is_empty() {
-                    ui.text(&gm.situation, a.cut_top(18.0), 11.5, 400, c.faint);
+                let away_col = soul_core::color::Color::parse(&format!("#{}", gm.away_color.trim_start_matches('#'))).unwrap_or(c.accent);
+                let home_col = soul_core::color::Color::parse(&format!("#{}", gm.home_color.trim_start_matches('#'))).unwrap_or(c.accent);
+                ui.p.fill_gradient(
+                    r,
+                    18.0,
+                    &[(0.0, away_col.alpha(if c.dark { 0.28 } else { 0.14 })), (0.5, soul_core::color::rgb(0x000000).alpha(0.0)), (1.0, home_col.alpha(if c.dark { 0.28 } else { 0.14 }))],
+                    true,
+                );
+                header(ui, &mut a, g::TROPHY, &gm.league, &gm.status);
+                let mut mid = a.cut_top(44.0);
+                let ll = mid.cut_left(34.0).center(34.0, 34.0);
+                ui.p.fill(ll, 17.0, away_col.alpha(0.28));
+                if let Some(bmp) = st.icon(&format!("sport:{}:{}", gm.league, gm.away)) {
+                    ui.p.image(&bmp, ll.inset(3.0, 3.0), 0.0, 1.0);
+                } else {
+                    ui.center(&gm.away, ll, 9.5, 700, c.text);
+                }
+                let rl = mid.cut_right(34.0).center(34.0, 34.0);
+                ui.p.fill(rl, 17.0, home_col.alpha(0.28));
+                if let Some(bmp) = st.icon(&format!("sport:{}:{}", gm.league, gm.home)) {
+                    ui.p.image(&bmp, rl.inset(3.0, 3.0), 0.0, 1.0);
+                } else {
+                    ui.center(&gm.home, rl, 9.5, 700, c.text);
+                }
+                ui.center(&gm.matchup, mid, 15.5, 700, c.text);
+                if !gm.drive_summary.is_empty() {
+                    ui.text(&gm.drive_summary, a.cut_bottom(16.0), 10.5, 500, c.dim);
+                } else if !gm.venue.is_empty() {
+                    ui.text(&gm.venue, a.cut_bottom(16.0), 10.5, 500, c.faint);
                 }
             } else {
+                header(ui, &mut a, g::TROPHY, tr("Game day"), "");
                 ui.text(tr("Follow teams in Settings → Weather and accounts"), a, 12.0, 400, c.dim);
             }
             ui.spot(r, tr("Game day"), 18.0, Act::Open(What::Widget(Island::Sports))).glow = None;
@@ -868,13 +1055,22 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
         // 29–35: DEVELOPER & AI POWER TOOLS
         // ══════════════════════════════════════════════════════════════════════
         "ai-agents" => {
-            let count = st.agents.as_ref().map_or(0, Vec::len);
-            header(ui, &mut a, g::BOLT, tr("AI Agents"), &format!("{count}"));
-            if let Some(list) = &st.agents {
+            let list = st.visible_agents();
+            let waiting = list.iter().any(|a| a.phase.waits());
+            if waiting {
+                ui.p.fill_gradient(r, 18.0, &[(0.0, c.warn.alpha(0.14)), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], false);
+            }
+            header(ui, &mut a, g::BOLT, tr("AI Agents"), &format!("{}", list.len()));
+            if !list.is_empty() {
                 for ag in list.iter().take(if large { 6 } else { 3 }) {
                     let mut row = a.cut_top(26.0);
-                    let dot = if matches!(ag.phase, soul_core::agents::Phase::Question | soul_core::agents::Phase::Approval) { c.warn } else { c.accent };
-                    ui.p.circle(row.x + 6.0, row.cy(), 3.5, dot);
+                    let dot = match ag.phase {
+                        soul_core::agents::Phase::Question | soul_core::agents::Phase::Approval => c.warn,
+                        soul_core::agents::Phase::Working => c.accent,
+                        soul_core::agents::Phase::Done => c.good,
+                        _ => c.faint,
+                    };
+                    ui.p.circle(row.x + 6.0, row.cy(), 3.6, dot);
                     row.cut_left(16.0);
                     ui.text(&ag.title, row, 12.0, 600, c.text);
                 }
@@ -890,12 +1086,13 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 if let Some(w) = p.main(st.cfg.ai.number, utc(st)) {
                     let mut row = a.cut_top(38.0);
                     let frac = (w.used / 100.0).clamp(0.0, 1.0);
+                    let col = load_color(&c, frac);
                     let mut t = row.cut_top(18.0);
-                    ui.right(&limit(&st.cfg.ai, w.used), t.cut_right(64.0), 11.5, 600, load_color(&c, frac));
-                    ui.text(&p.name, t, 12.0, 600, c.text);
-                    let b = rect(row.x, row.y + 5.0, row.w, 6.0);
-                    ui.p.fill(b, 3.0, c.track);
-                    ui.p.fill(rect(b.x, b.y, (b.w * frac).max(6.0), b.h), 3.0, load_color(&c, frac));
+                    ui.right(&limit(&st.cfg.ai, w.used), t.cut_right(64.0), 11.5, 700, col);
+                    ui.text(&p.name, t, 12.0, 650, c.text);
+                    let b = rect(row.x, row.y + 5.0, row.w, 7.0);
+                    ui.p.fill(b, 3.5, c.track);
+                    ui.p.fill_gradient(rect(b.x, b.y, (b.w * frac).max(8.0), b.h), 3.5, &[(0.0, c.accent), (1.0, col)], true);
                     a.cut_top(4.0);
                     shown += 1;
                 }
@@ -908,6 +1105,7 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
         "github" => {
             let today = Date::of(st.now);
             let today_n = st.github.iter().find(|x| x.0 == today).map_or(0, |x| x.2);
+            ui.p.fill_gradient(r, 18.0, &[(0.0, c.good.alpha(if c.dark { 0.12 } else { 0.06 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], false);
             header(ui, &mut a, g::CODE, "GitHub", &format!("{today_n} {}", tr("today")));
             if st.github.is_empty() {
                 ui.text(tr("Add your GitHub username in Settings"), a, 12.0, 400, c.dim);
@@ -932,14 +1130,16 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 for dp in st.dev_ports.iter().take(if large { 7 } else { 3 }) {
                     let mut row = a.cut_top(28.0);
                     ui.icon_button(row.cut_right(26.0), g::STOP, tr("End task"), Act::EndProcess(dp.pid));
+                    ui.p.circle(row.x + 5.0, row.cy(), 3.2, c.good);
+                    row.cut_left(13.0);
                     let p_lbl = format!(":{}", dp.port);
-                    let pw = ui.p.measure(&p_lbl, 11.5, 600) + 14.0;
+                    let pw = ui.p.measure(&p_lbl, 11.5, 650) + 14.0;
                     let pill = row.cut_left(pw).center(pw, 22.0);
-                    ui.p.fill(pill, 7.0, c.accent.alpha(0.20));
-                    ui.center(&p_lbl, pill, 11.5, 600, c.accent);
+                    ui.p.fill(pill, 7.0, c.accent.alpha(0.22));
+                    ui.center(&p_lbl, pill, 11.5, 650, c.accent);
                     ui.spot(pill, &format!("http://localhost:{}", dp.port), 7.0, Act::Url(format!("http://localhost:{}", dp.port)));
                     row.cut_left(8.0);
-                    ui.text(&dp.process, row, 12.0, 400, c.text);
+                    ui.text(&dp.process, row, 12.0, 500, c.text);
                 }
             }
         }
@@ -992,9 +1192,17 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 ui.spot(r, tr("Soul Beam"), 18.0, Act::Open(What::Beam)).glow = None;
             }
             let on = st.beam_url.is_some();
+            if on {
+                ui.p.fill_gradient(r, 18.0, &[(0.0, c.good.alpha(if c.dark { 0.18 } else { 0.09 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], false);
+                // Concentric radar pulse rings on the right!
+                let (rx, ry) = (r.right() - 32.0, r.y + 42.0);
+                ui.p.stroke_ellipse(rx, ry, 20.0, 20.0, 1.0, c.good.alpha(0.20));
+                ui.p.stroke_ellipse(rx, ry, 12.0, 12.0, 1.2, c.good.alpha(0.45));
+                ui.p.circle(rx, ry, 4.0, c.good);
+            }
             header(ui, &mut a, g::CAST, tr("Soul Beam"), if on { tr("Live") } else { tr("Off") });
             let sub = if on { format!("PIN {} · {} {}", st.beam_token, st.beam_received.len(), tr("received")) } else { tr("Zero-app local Wi-Fi phone transfer").into() };
-            ui.text(&sub, a.cut_top(24.0), 12.0, if on { 600 } else { 400 }, if on { c.good } else { c.dim });
+            ui.text(&sub, a.cut_top(24.0), 12.0, if on { 650 } else { 400 }, if on { c.good } else { c.dim });
             let cols = a.cut_bottom(30.0).columns(2, 6.0);
             ui.button(cols[0], None, if on { tr("Stop") } else { tr("Start") }, if on { Kind::Normal } else { Kind::Primary }, Act::BeamToggle);
             ui.button(cols[1], None, tr("QR"), Kind::Normal, Act::Open(What::Beam));
@@ -1014,21 +1222,19 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                     if let Some((code, rem)) = acc.code_at(unix) {
                         let pretty = if code.len() == 6 { format!("{} {}", &code[..3], &code[3..]) } else { code };
                         let copied = st.is_totp_copied(&acc.id);
-                        ui.right(
-                            if copied { tr("Copied") } else { &pretty },
-                            row.cut_right(86.0),
-                            13.5,
-                            700,
-                            if copied {
-                                c.good
-                            } else if rem <= 5 {
-                                c.warn
-                            } else {
-                                c.accent
-                            },
-                        );
+                        let col = if copied {
+                            c.good
+                        } else if rem <= 5 {
+                            c.warn
+                        } else {
+                            c.accent
+                        };
+                        let ring_r = row.cut_right(22.0);
+                        ui.p.ring(ring_r.cx(), ring_r.cy(), 8.0, 2.2, (rem as f32 / 30.0).clamp(0.0, 1.0), col, c.track);
+                        row.cut_right(4.0);
+                        ui.right(if copied { tr("Copied") } else { &pretty }, row.cut_right(72.0), 13.5, 700, col);
                         ui.text(&acc.display_name(), row, 12.0, 500, c.text);
-                        ui.spot(rect(row.x, row.y, row.w + 86.0, row.h), &acc.display_name(), 8.0, Act::TotpCopy(acc.id.clone()));
+                        ui.spot(rect(row.x, row.y, row.w + 98.0, row.h), &acc.display_name(), 8.0, Act::TotpCopy(acc.id.clone()));
                     }
                 }
             }
@@ -1039,6 +1245,8 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             }
             let on_n = st.tweaks.iter().filter(|t| t.enabled).count();
             let drift = st.tweaks_drifted.len();
+            let s_col = if drift > 0 { c.warn } else { c.good };
+            ui.p.fill_gradient(r, 18.0, &[(0.0, s_col.alpha(if c.dark { 0.14 } else { 0.07 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], false);
             let badge = if drift > 0 { format!("{drift} {}", tr("drifted")) } else { format!("{on_n}/{}", st.tweaks.len()) };
             header(ui, &mut a, g::SHIELD, tr("Annoyance Shield"), &badge);
             if drift > 0 {
@@ -1047,8 +1255,8 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             } else {
                 for t in st.tweaks.iter().take(if large { 5 } else { 2 }) {
                     let mut row = a.cut_top(24.0);
-                    ui.right(if t.enabled { tr("On") } else { tr("Off") }, row.cut_right(36.0), 11.5, 600, if t.enabled { c.good } else { c.faint });
-                    ui.text(tr(t.name), row, 12.0, 400, c.text);
+                    ui.right(if t.enabled { tr("On") } else { tr("Off") }, row.cut_right(36.0), 11.5, 650, if t.enabled { c.good } else { c.faint });
+                    ui.text(tr(t.name), row, 12.0, 500, c.text);
                 }
                 ui.button(a.cut_bottom(30.0), None, tr("Manage"), Kind::Normal, Act::Open(What::Settings(Page::Tweaks)));
             }
