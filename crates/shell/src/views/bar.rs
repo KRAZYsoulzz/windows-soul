@@ -156,7 +156,11 @@ fn detail(st: &State, i: Island) -> String {
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
         Island::Card("chat") => {
             let n = st.visible_chat_threads().len();
-            if n > 0 { format!("Messenger ({n})") } else { "Messenger".into() }
+            if n > 0 {
+                format!("Messenger ({n})")
+            } else {
+                "Messenger".into()
+            }
         }
         Island::Card(id) => card_detail(st, id),
         _ => String::new(),

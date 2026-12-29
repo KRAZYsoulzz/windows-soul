@@ -44,19 +44,8 @@ pub struct OutgoingReply {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChatEvent {
     Sync(Vec<ChatThread>),
-    Message {
-        thread_id: String,
-        name: String,
-        avatar_url: String,
-        from_me: bool,
-        text: String,
-        ts: u64,
-    },
-    Ack {
-        reply_id: u64,
-        ok: bool,
-        error: String,
-    },
+    Message { thread_id: String, name: String, avatar_url: String, from_me: bool, text: String, ts: u64 },
+    Ack { reply_id: u64, ok: bool, error: String },
     FocusTab,
 }
 
@@ -146,11 +135,7 @@ fn origin_allowed(origin: &str) -> bool {
         return true;
     }
     let o = origin.to_ascii_lowercase();
-    o.starts_with("chrome-extension://")
-        || o.starts_with("edge-extension://")
-        || o.starts_with("moz-extension://")
-        || o == "https://www.facebook.com"
-        || o == "https://facebook.com"
+    o.starts_with("chrome-extension://") || o.starts_with("edge-extension://") || o.starts_with("moz-extension://") || o == "https://www.facebook.com" || o == "https://facebook.com"
 }
 
 fn parse_request(stream: &mut TcpStream) -> Option<(String, String, String, Vec<u8>)> {
@@ -224,12 +209,7 @@ fn respond(stream: &mut TcpStream, status: &str, origin: &str, json_body: &str) 
     let _ = stream.flush();
 }
 
-fn handle(
-    mut stream: TcpStream,
-    post: Post<ChatEvent>,
-    queue: Arc<(Mutex<QueueState>, Condvar)>,
-    running: Arc<AtomicBool>,
-) -> std::io::Result<()> {
+fn handle(mut stream: TcpStream, post: Post<ChatEvent>, queue: Arc<(Mutex<QueueState>, Condvar)>, running: Arc<AtomicBool>) -> std::io::Result<()> {
     let Some((method, target, origin, body)) = parse_request(&mut stream) else {
         return Ok(());
     };
@@ -285,12 +265,7 @@ fn handle(
             respond(&mut stream, "200 OK", &origin, r#"{"ok":true}"#);
         }
         ("GET", "/poll") => {
-            let wait_secs = query
-                .split('&')
-                .find_map(|p| p.strip_prefix("wait="))
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(20)
-                .min(30);
+            let wait_secs = query.split('&').find_map(|p| p.strip_prefix("wait=")).and_then(|v| v.parse::<u64>().ok()).unwrap_or(20).min(30);
             let deadline = Instant::now() + Duration::from_secs(wait_secs);
             let (lock, cv) = &*queue;
             let mut q = match lock.lock() {
@@ -361,11 +336,7 @@ pub fn parse_threads(body: &[u8]) -> Vec<ChatThread> {
                 if text.is_empty() {
                     continue;
                 }
-                messages.push(ChatMessage {
-                    from_me: m.get("from_me").and_then(Value::as_bool).unwrap_or(false),
-                    text,
-                    ts: m.get("ts").and_then(Value::as_u64).unwrap_or(0),
-                });
+                messages.push(ChatMessage { from_me: m.get("from_me").and_then(Value::as_bool).unwrap_or(false), text, ts: m.get("ts").and_then(Value::as_u64).unwrap_or(0) });
             }
         }
         out.push(ChatThread { id, name, avatar_url, unread, messages, updated_at });

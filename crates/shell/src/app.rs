@@ -1245,12 +1245,7 @@ impl App {
             Msg::Games(list) => {
                 let to_fetch: Vec<(String, String)> = list
                     .iter()
-                    .flat_map(|g| {
-                        [
-                            (format!("sport:{}:{}", g.league, g.away), g.away_logo.clone()),
-                            (format!("sport:{}:{}", g.league, g.home), g.home_logo.clone()),
-                        ]
-                    })
+                    .flat_map(|g| [(format!("sport:{}:{}", g.league, g.away), g.away_logo.clone()), (format!("sport:{}:{}", g.league, g.home), g.home_logo.clone())])
                     .filter(|(k, u)| !u.is_empty() && !st.icons.borrow().contains_key(k))
                     .collect();
                 let first = list.first().cloned();
@@ -1283,12 +1278,7 @@ impl App {
                 if self.st.sports_league == league {
                     let to_fetch: Vec<(String, String)> = list
                         .iter()
-                        .flat_map(|g| {
-                            [
-                                (format!("sport:{}:{}", g.league, g.away), g.away_logo.clone()),
-                                (format!("sport:{}:{}", g.league, g.home), g.home_logo.clone()),
-                            ]
-                        })
+                        .flat_map(|g| [(format!("sport:{}:{}", g.league, g.away), g.away_logo.clone()), (format!("sport:{}:{}", g.league, g.home), g.home_logo.clone())])
                         .filter(|(k, u)| !u.is_empty() && !self.st.icons.borrow().contains_key(k))
                         .collect();
                     self.st.league_games = list;
@@ -2971,11 +2961,14 @@ impl App {
             return;
         }
         let link = self.link.clone();
-        std::thread::Builder::new().name("chat-avatar".into()).spawn(move || {
-            if let Ok(bytes) = os::web::fetch(&url, 256 * 1024, |_| {}) {
-                link.send(Msg::ChatAvatar(thread_id, bytes));
-            }
-        }).ok();
+        std::thread::Builder::new()
+            .name("chat-avatar".into())
+            .spawn(move || {
+                if let Ok(bytes) = os::web::fetch(&url, 256 * 1024, |_| {}) {
+                    link.send(Msg::ChatAvatar(thread_id, bytes));
+                }
+            })
+            .ok();
     }
 }
 

@@ -49,11 +49,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
                 }
                 let list = sports_games_list(st);
                 let n = list.len();
-                let body_h = if n == 0 {
-                    150.0
-                } else {
-                    sports_body_height(st, list)
-                };
+                let body_h = if n == 0 { 150.0 } else { sports_body_height(st, list) };
                 (456.0, (PAD * 2.0 + 68.0 + body_h).min(max).min(620.0))
             }
             Island::Github => (400.0, 260.0),
@@ -831,14 +827,7 @@ fn team_color(hex: &str, abbr: &str, fallback: soul_core::color::Color) -> soul_
     }
 }
 
-fn draw_spatial_3d_arena(
-    ui: &mut Ui,
-    r: Rect,
-    g: &soul_core::feeds::SportsGame,
-    away_col: soul_core::color::Color,
-    home_col: soul_core::color::Color,
-    away_share: f32,
-) {
+fn draw_spatial_3d_arena(ui: &mut Ui, r: Rect, g: &soul_core::feeds::SportsGame, away_col: soul_core::color::Color, home_col: soul_core::color::Color, away_share: f32) {
     // True 3D perspective projector:
     // u in 0..=1 (left -> right across field), v in 0..=1 (far sideline -> near sideline), z = height off turf.
     let top_inset = 26.0;
@@ -877,12 +866,7 @@ fn draw_spatial_3d_arena(
     match g.league.as_str() {
         "NFL" => {
             // Deep stadium turf gradient (darker near far sideline for atmospheric depth).
-            ui.p.poly_gradient(
-                &quad,
-                &[(0.0, soul_core::color::rgb(0x0b2b18)), (0.55, soul_core::color::rgb(0x134224)), (1.0, soul_core::color::rgb(0x19532e))],
-                (r.cx(), top_y),
-                (r.cx(), bot_y),
-            );
+            ui.p.poly_gradient(&quad, &[(0.0, soul_core::color::rgb(0x0b2b18)), (0.55, soul_core::color::rgb(0x134224)), (1.0, soul_core::color::rgb(0x19532e))], (r.cx(), top_y), (r.cx(), bot_y));
             // Alternating mowed grass stripes in true perspective (10x 10-yard bands).
             let ez = 0.085;
             let yard_u = |yd: f32| -> f32 { ez + (1.0 - ez * 2.0) * (yd.clamp(0.0, 100.0) / 100.0) };
@@ -959,7 +943,11 @@ fn draw_spatial_3d_arena(
                 let play_col = if p.kick || p.scoring {
                     soul_core::color::rgb(0xfacc15)
                 } else if p.pass {
-                    if latest { soul_core::color::rgb(0x38bdf8) } else { bright_col }
+                    if latest {
+                        soul_core::color::rgb(0x38bdf8)
+                    } else {
+                        bright_col
+                    }
                 } else if latest {
                     bright_col
                 } else {
@@ -970,11 +958,7 @@ fn draw_spatial_3d_arena(
                     // Soft cast shadow straight along the grass below the airborne trajectory!
                     ui.p.line((g0.0, g0.1 + 1.5), (g1.0, g1.1 + 1.5), if latest { 2.4 } else { 1.4 }, black.alpha(0.40 * alpha));
                     // High soaring 3D parabolic arc (extra high golden arc for Field Goals / Kicks!).
-                    let lift = if p.kick {
-                        (26.0 + dist * 0.45).clamp(26.0, 38.0)
-                    } else {
-                        (14.0 + dist * 0.50).clamp(15.0, 32.0)
-                    };
+                    let lift = if p.kick { (26.0 + dist * 0.45).clamp(26.0, 38.0) } else { (14.0 + dist * 0.50).clamp(15.0, 32.0) };
                     let a0 = pt(u0, v, 1.5);
                     let a1 = pt(u1, v, 1.5);
                     let apex = ((a0.0 + a1.0) * 0.5, (a0.1 + a1.1) * 0.5 - lift);
@@ -1012,12 +996,7 @@ fn draw_spatial_3d_arena(
         }
         "NBA" => {
             // 3D tilted hardwood court with perspective painted keys & center jump circle.
-            ui.p.poly_gradient(
-                &quad,
-                &[(0.0, soul_core::color::rgb(0x4a3019)), (0.55, soul_core::color::rgb(0x6b4523)), (1.0, soul_core::color::rgb(0x80542c))],
-                (r.cx(), top_y),
-                (r.cx(), bot_y),
-            );
+            ui.p.poly_gradient(&quad, &[(0.0, soul_core::color::rgb(0x4a3019)), (0.55, soul_core::color::rgb(0x6b4523)), (1.0, soul_core::color::rgb(0x80542c))], (r.cx(), top_y), (r.cx(), bot_y));
             ui.p.poly(&[pt(0.0, 0.22, 0.0), pt(0.16, 0.22, 0.0), pt(0.16, 0.78, 0.0), pt(0.0, 0.78, 0.0)], away_col.alpha(0.68));
             ui.p.poly(&[pt(0.84, 0.22, 0.0), pt(1.0, 0.22, 0.0), pt(1.0, 0.78, 0.0), pt(0.84, 0.78, 0.0)], home_col.alpha(0.68));
             ui.p.line(pt(0.5, 0.0, 0.0), pt(0.5, 1.0, 0.0), 1.4, white.alpha(0.45));
@@ -1030,12 +1009,7 @@ fn draw_spatial_3d_arena(
         }
         "NHL" => {
             // 3D tilted frosted ice rink with red center line, blue lines, and faceoff circles.
-            ui.p.poly_gradient(
-                &quad,
-                &[(0.0, soul_core::color::rgb(0x132838)), (0.55, soul_core::color::rgb(0x1d3c52)), (1.0, soul_core::color::rgb(0x274d68))],
-                (r.cx(), top_y),
-                (r.cx(), bot_y),
-            );
+            ui.p.poly_gradient(&quad, &[(0.0, soul_core::color::rgb(0x132838)), (0.55, soul_core::color::rgb(0x1d3c52)), (1.0, soul_core::color::rgb(0x274d68))], (r.cx(), top_y), (r.cx(), bot_y));
             ui.p.line(pt(0.34, 0.0, 0.0), pt(0.34, 1.0, 0.0), 2.0, soul_core::color::rgb(0x3b82f6).alpha(0.75));
             ui.p.line(pt(0.66, 0.0, 0.0), pt(0.66, 1.0, 0.0), 2.0, soul_core::color::rgb(0x3b82f6).alpha(0.75));
             ui.p.line(pt(0.50, 0.0, 0.0), pt(0.50, 1.0, 0.0), 2.0, soul_core::color::rgb(0xef4444).alpha(0.75));
@@ -1088,7 +1062,11 @@ fn sports_card_height(g: &soul_core::feeds::SportsGame, expanded: bool) -> f32 {
         return 58.0;
     }
     let has_lines = !g.away_lines.is_empty() && g.away_lines.len() == g.home_lines.len();
-    if has_lines { 296.0 } else { 236.0 }
+    if has_lines {
+        296.0
+    } else {
+        236.0
+    }
 }
 
 fn sports_body_height(st: &State, list: &[soul_core::feeds::SportsGame]) -> f32 {
@@ -1101,32 +1079,32 @@ const SPORTS_LEAGUES: [(&str, &str, &[&str]); 4] = [
         "nfl",
         "NFL",
         &[
-            "ARI", "ATL", "BAL", "BUF", "CAR", "CHI", "CIN", "CLE", "DAL", "DEN", "DET", "GB", "HOU", "IND", "JAX", "KC",
-            "LV", "LAC", "LAR", "MIA", "MIN", "NE", "NO", "NYG", "NYJ", "PHI", "PIT", "SF", "SEA", "TB", "TEN", "WSH",
+            "ARI", "ATL", "BAL", "BUF", "CAR", "CHI", "CIN", "CLE", "DAL", "DEN", "DET", "GB", "HOU", "IND", "JAX", "KC", "LV", "LAC", "LAR", "MIA", "MIN", "NE", "NO", "NYG", "NYJ", "PHI", "PIT",
+            "SF", "SEA", "TB", "TEN", "WSH",
         ],
     ),
     (
         "nba",
         "NBA",
         &[
-            "ATL", "BOS", "BKN", "CHA", "CHI", "CLE", "DAL", "DEN", "DET", "GS", "HOU", "IND", "LAC", "LAL", "MEM", "MIA",
-            "MIL", "MIN", "NO", "NY", "OKC", "ORL", "PHI", "PHX", "POR", "SAC", "SA", "TOR", "UTAH", "WSH",
+            "ATL", "BOS", "BKN", "CHA", "CHI", "CLE", "DAL", "DEN", "DET", "GS", "HOU", "IND", "LAC", "LAL", "MEM", "MIA", "MIL", "MIN", "NO", "NY", "OKC", "ORL", "PHI", "PHX", "POR", "SAC", "SA",
+            "TOR", "UTAH", "WSH",
         ],
     ),
     (
         "mlb",
         "MLB",
         &[
-            "ARI", "ATL", "BAL", "BOS", "CHC", "CWS", "CIN", "CLE", "COL", "DET", "HOU", "KC", "LAA", "LAD", "MIA", "MIL",
-            "MIN", "NYM", "NYY", "ATH", "PHI", "PIT", "SD", "SF", "SEA", "STL", "TB", "TEX", "TOR", "WSH",
+            "ARI", "ATL", "BAL", "BOS", "CHC", "CWS", "CIN", "CLE", "COL", "DET", "HOU", "KC", "LAA", "LAD", "MIA", "MIL", "MIN", "NYM", "NYY", "ATH", "PHI", "PIT", "SD", "SF", "SEA", "STL", "TB",
+            "TEX", "TOR", "WSH",
         ],
     ),
     (
         "nhl",
         "NHL",
         &[
-            "ANA", "BOS", "BUF", "CGY", "CAR", "CHI", "COL", "CBJ", "DAL", "DET", "EDM", "FLA", "LA", "MIN", "MTL", "NSH",
-            "NJ", "NYI", "NYR", "OTT", "PHI", "PIT", "SJ", "SEA", "STL", "TB", "TOR", "UTA", "VAN", "VGK", "WSH", "WPG",
+            "ANA", "BOS", "BUF", "CGY", "CAR", "CHI", "COL", "CBJ", "DAL", "DET", "EDM", "FLA", "LA", "MIN", "MTL", "NSH", "NJ", "NYI", "NYR", "OTT", "PHI", "PIT", "SJ", "SEA", "STL", "TB", "TOR",
+            "UTA", "VAN", "VGK", "WSH", "WPG",
         ],
     ),
 ];
@@ -1305,12 +1283,7 @@ fn sports_body(ui: &mut Ui, mut a: Rect) {
         ui.p.fill_gradient(
             r,
             18.0,
-            &[
-                (0.0, away_col.alpha(if c.dark { 0.34 } else { 0.20 })),
-                (0.46, midnight.alpha(0.08)),
-                (0.54, midnight.alpha(0.08)),
-                (1.0, home_col.alpha(if c.dark { 0.34 } else { 0.20 })),
-            ],
+            &[(0.0, away_col.alpha(if c.dark { 0.34 } else { 0.20 })), (0.46, midnight.alpha(0.08)), (0.54, midnight.alpha(0.08)), (1.0, home_col.alpha(if c.dark { 0.34 } else { 0.20 }))],
             true,
         );
 
@@ -1447,12 +1420,7 @@ fn sports_body(ui: &mut Ui, mut a: Rect) {
             let n = g.away_lines.len().min(5);
             let team_w = 34.0;
             let col_w = ((b.w - team_w) / n as f32).floor();
-            let max_pts = g
-                .away_lines
-                .iter()
-                .chain(g.home_lines.iter())
-                .filter_map(|s| s.parse::<f32>().ok())
-                .fold(7.0f32, f32::max);
+            let max_pts = g.away_lines.iter().chain(g.home_lines.iter()).filter_map(|s| s.parse::<f32>().ok()).fold(7.0f32, f32::max);
 
             ui.p.circle(b.x + 3.0, b.y + 19.0, 2.8, away_col);
             ui.text(&g.away, rect(b.x + 9.0, b.y + 12.0, team_w - 9.0, 14.0), 9.5, 700, c.dim);

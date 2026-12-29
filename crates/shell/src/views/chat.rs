@@ -90,7 +90,7 @@ fn body_height(t: &soul_platform::chat::ChatThread, w: f32) -> f32 {
     let max_chars = ((w - 72.0) / 6.8).max(16.0) as usize;
     let mut h = 8.0;
     for m in &t.messages {
-        let lines = ((m.text.chars().count().max(1) + max_chars - 1) / max_chars).max(1) as f32;
+        let lines = m.text.chars().count().max(1).div_ceil(max_chars).max(1) as f32;
         h += 14.0 + lines * 16.5 + 8.0;
     }
     h.max(40.0)
@@ -111,11 +111,7 @@ pub fn body(ui: &mut Ui, thread_id: &str) {
         let lines = (raw_w / inner_w).ceil().max(1.0);
         let bh = (lines * 16.5 + 14.0).max(30.0);
         let row = a.cut_top(bh + 6.0);
-        let br = if m.from_me {
-            rect(row.right() - bw, row.y, bw, bh)
-        } else {
-            rect(row.x, row.y, bw, bh)
-        };
+        let br = if m.from_me { rect(row.right() - bw, row.y, bw, bh) } else { rect(row.x, row.y, bw, bh) };
         let (bg, fg) = if m.from_me { (c.accent, c.on_accent) } else { (c.card, c.text) };
         ui.p.fill(br, 14.0, bg);
         ui.text(&m.text, br.inset(11.0, 7.0), 12.5, 400, fg);
