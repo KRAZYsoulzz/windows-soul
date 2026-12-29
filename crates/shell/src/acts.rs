@@ -317,6 +317,45 @@ impl App {
                 }
                 self.todos_changed();
             }
+            Act::ChatSend(id) => {
+                let text = self.st.draft(Field::ChatReply).trim().to_string();
+                if text.is_empty() {
+                    return;
+                }
+                self.st.drafts.remove(&Field::ChatReply);
+                self.st.chat_error = None;
+                let mut thread_name = String::new();
+                if let Some(t) = self.st.chat_threads.iter_mut().find(|x| x.id == id) {
+                    thread_name = t.name.clone();
+                    t.unread = 0;
+                    t.messages.push(soul_platform::chat::ChatMessage { from_me: true, text: text.clone(), ts: util::now().max(0) as u64 });
+                    if t.messages.len() > 30 {
+                        let drop_n = t.messages.len() - 30;
+                        t.messages.drain(..drop_n);
+                    }
+                }
+                if let Some(bridge) = &self.chat_bridge {
+                    bridge.send_reply(id.clone(), thread_name, text);
+                } else {
+                    self.st.chat_error = Some((id, "Extension bridge offline".into()));
+                }
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::ChatDismiss(id) => {
+                self.st.chat_dismissed.insert(id.clone());
+                if self.panel() == Some(&What::Chat(id)) {
+                    self.close(false);
+                }
+                self.dirty |= topic::VIEW | topic::APPS;
+            }
+            Act::ChatFocus => {
+                if let Some(bridge) = &self.chat_bridge {
+                    bridge.request_focus();
+                }
+                if let Some(w) = self.st.wins.iter().find(|w| w.title.to_ascii_lowercase().contains("facebook") || w.title.to_ascii_lowercase().contains("messenger")) {
+                    wins::activate(w.hwnd);
+                }
+            }
             Act::DismissAgent(id) => {
                 if let Some(phase) = self.st.agents.iter().flatten().find(|a| a.id == id).map(|a| a.phase) {
                     self.st.dismissed_agents.insert(id.clone(), phase);
@@ -326,7 +365,24 @@ impl App {
                 }
                 self.dirty |= topic::APPS | topic::PILL | topic::VIEW;
             }
+            Act::ClearDoneAgents => {
+                if let Some(list) = &self.st.agents {
+                    for a in list.iter().filter(|a| matches!(a.phase, soul_core::agents::Phase::Done | soul_core::agents::Phase::Failed)) {
+                        self.st.dismissed_agents.insert(a.id.clone(), a.phase);
+                    }
+                }
+                if self.st.toast.as_ref().is_some_and(|t| matches!(t.to, To::Thread(ref id) if self.st.dismissed_agents.contains_key(id))) {
+                    self.st.toast = None;
+                }
+                self.dirty |= topic::APPS | topic::PILL | topic::VIEW;
+            }
             Act::Agent(id) => {
+                // Auto-clear finished/failed threads when the user jumps straight into them.
+                if let Some(phase) = self.st.agents.iter().flatten().find(|a| a.id == id).map(|a| a.phase) {
+                    if matches!(phase, soul_core::agents::Phase::Done | soul_core::agents::Phase::Failed) {
+                        self.st.dismissed_agents.insert(id.clone(), phase);
+                    }
+                }
                 if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
                     self.st.toast = None;
                     self.dirty |= topic::NOTES;
@@ -1245,6 +1301,11 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
+            Field::ChatReply => {
+                if let Some(What::Chat(id)) = self.panel().cloned() {
+                    self.act(Act::ChatSend(id), self.keyboard());
+                }
+            }
             Field::Search | Field::Filter | Field::Clips | Field::BoardSearch => {}
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();

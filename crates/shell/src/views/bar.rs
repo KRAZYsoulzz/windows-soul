@@ -105,6 +105,14 @@ fn detail(st: &State, i: Island) -> String {
             what + &all.join(", ")
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Card("chat") => {
+            let n = st.visible_chat_threads().len();
+            if n > 0 {
+                format!("Messenger ({n})")
+            } else {
+                "Messenger".into()
+            }
+        }
         Island::Card(id) => card_detail(st, id),
         _ => String::new(),
     }
@@ -387,6 +395,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::Board => Some((tr("Widgets").to_string(), Act::Toggle(What::Board))),
+        Island::Card("chat") => None,
         Island::Card(id) => {
             let name = soul_core::widgets::find(id).map_or(id, |s| tr(s.name)).to_string();
             Some((name, Act::Toggle(super::catalog::open_target(id))))
@@ -499,6 +508,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     match i {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
+        Island::Card("chat") => return chat_heads(f, st),
         Island::Status => {
             f.gap(6.0);
             let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
@@ -749,6 +759,37 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         _ => {}
     }
     f.gap(14.0);
+}
+
+/// Individual circular Messenger Chat Head bubbles inside the bar.
+fn chat_heads(f: &mut Flow, st: &State) {
+    let c = f.c;
+    let threads = st.visible_chat_threads();
+    if threads.is_empty() {
+        return;
+    }
+    f.gap(8.0);
+    for (idx, t) in threads.iter().take(5).enumerate() {
+        if idx > 0 {
+            f.gap(6.0);
+        }
+        let tip = if t.unread > 0 { format!("{} ({} unread)", t.name, t.unread) } else { t.name.clone() };
+        let id = t.id.clone();
+        let name = t.name.clone();
+        let unread = t.unread;
+        f.add(30.0, |ui, r| {
+            let br = r.center(30.0, 30.0);
+            super::chat::draw_avatar(ui, &id, &name, br, c.accent);
+            if unread > 0 {
+                let badge = rect(br.right() - 11.0, br.y - 2.0, 14.0, 14.0);
+                ui.p.fill(badge, 7.0, c.bad);
+                let txt = if unread > 9 { "9+".into() } else { unread.to_string() };
+                ui.center(&txt, badge, 9.0, 700, c.on_accent);
+            }
+            ui.spot(br, &tip, 15.0, Act::Toggle(What::Chat(id.clone())));
+        });
+    }
+    f.gap(8.0);
 }
 
 /// Live compact glass bar pill for any of the curated catalog widgets pinned to the bar.
@@ -1150,7 +1191,7 @@ fn pill(f: &mut Flow, st: &State) {
         }
         Pill::Agents => {
             let list = st.busy_agents();
-            let fallback = st.visible_agents().into_iter().find(|a| a.id.starts_with("agy:"));
+            let recent_done = st.visible_agents().into_iter().filter(|a| a.id.starts_with("agy:") && a.phase == Phase::Done).count();
             let (waits, is_agy, title, sub) = if let Some(a) = list.first() {
                 let waits = a.phase.waits();
                 let n = list.len() as u64;
@@ -1160,9 +1201,8 @@ fn pill(f: &mut Flow, st: &State) {
                     _ => plural(n, "agent at work", "agents at work", ["agent pracuje", "agenci pracują", "agentów pracuje"]),
                 };
                 (waits, a.id.starts_with("agy:"), title, (n == 1).then_some(doing(a.phase)))
-            } else if let Some(a) = fallback {
-                let sub = if a.phase == Phase::Done { tr("Finished") } else { "Ready" };
-                (false, true, a.title.clone(), Some(sub))
+            } else if recent_done > 0 {
+                (false, true, "Antigravity".into(), Some(if recent_done == 1 { "1 done" } else { "Recent ready" }))
             } else {
                 (false, true, "Antigravity".into(), Some("Ready"))
             };

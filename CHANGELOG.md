@@ -2,6 +2,17 @@
 
 What is under a version here becomes the text of its release, and what Windows Soul shows before it updates.
 
+## 0.6.2
+
+### New
+
+- **QuickLook Upgrades** — PDF page previews with Prev/Next navigation, pure-Rust ZIP/ZIP64 archive inspection, long-path (>260 char) fix, and active Explorer tab matching.
+- **System Tray, Wi-Fi & Focus Assist** — Full tray protocol with bar pinning, hover popups, and Settings unhide controls; Wi-Fi Forget, BLE GATT battery, honest Bluetooth feedback, and WPA3 fix; Windows Focus Assist WNF sync with toast actions and inline replies.
+
+### Improved
+
+- **Widget Telemetry & Stability Fixes** — Live bar pill readouts and inline board controls, IPv6 & Git worktree dev discovery, locale-safe WinGet & UWP startup detection, external DDC/CI brightness isolation, and configurable `search.roots`.
+
 ## 0.6.1
 
 ### Fixed

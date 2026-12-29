@@ -70,6 +70,7 @@ pub fn owns_panel(w: &What, i: Island) -> bool {
         (What::Quick(Quick::Sound), Island::Card("audio-mixer")) => true,
         (What::Quick(Quick::Display), Island::Card("display")) => true,
         (What::Quick(Quick::Power), Island::Card("battery")) => true,
+        (What::Chat(_), Island::Card("chat")) => true,
         _ => false,
     }
 }
