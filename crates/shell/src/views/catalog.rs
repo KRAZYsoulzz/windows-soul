@@ -342,11 +342,16 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 let strip = a.cut_top(42.0);
                 a.cut_top(6.0);
                 for ((gl, lbl, on, act), cell) in row.iter().zip(strip.columns(count, 6.0)) {
-                    ui.p.fill(cell, 11.0, if *on { c.accent } else { c.track });
+                    if *on {
+                        ui.p.fill_gradient(cell, 11.0, &[(0.0, c.accent), (1.0, c.accent.alpha(0.78))], false);
+                        ui.p.stroke(cell.inset(0.5, 0.5), 10.5, 1.0, soul_core::color::rgb(0xffffff).alpha(0.28));
+                    } else {
+                        ui.p.fill(cell, 11.0, c.track);
+                    }
                     let mut q = cell.inset(10.0, 0.0);
                     ui.p.icon(*gl, q.cut_left(18.0), 14.0, if *on { c.on_accent } else { c.text });
                     q.cut_left(6.0);
-                    ui.text(lbl, q, 11.5, 600, if *on { c.on_accent } else { c.text });
+                    ui.text(lbl, q, 11.5, 650, if *on { c.on_accent } else { c.text });
                     ui.spot(cell, lbl, 11.0, act.clone()).role = Role::Toggle(*on);
                 }
             }
@@ -471,15 +476,23 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
         }
         "desktops" => {
             header(ui, &mut a, g::APPS, tr("Virtual desktops"), &format!("{} / {}", st.desktops.current + 1, st.desktops.count.max(1)));
-            let mut strip = a.cut_top(34.0);
+            let mut strip = a.cut_top(44.0);
             let n = st.desktops.count.clamp(1, 5);
             for i in 0..n {
-                let name = st.desktops.names.get(i).cloned().unwrap_or_else(|| format!("Desktop {}", i + 1));
-                let w = ((strip.w - 64.0) / n as f32).clamp(58.0, 112.0);
+                let name = st.desktops.names.get(i).cloned().unwrap_or_else(|| format!("D{}", i + 1));
+                let w = ((strip.w - 64.0) / n as f32).clamp(52.0, 112.0);
                 let cell = strip.cut_left(w - 6.0);
                 let on = i == st.desktops.current;
-                ui.p.fill(cell, 10.0, if on { c.accent } else { c.track });
-                ui.center(&name, cell, 11.5, 600, if on { c.on_accent } else { c.text });
+                // Mini monitor workspace preview card!
+                if on {
+                    ui.p.fill_gradient(cell, 10.0, &[(0.0, c.accent.alpha(0.38)), (1.0, c.accent.alpha(0.16))], false);
+                    ui.p.stroke(cell.inset(0.5, 0.5), 9.5, 1.4, c.accent);
+                } else {
+                    ui.p.fill(cell, 10.0, c.track);
+                }
+                // Mini window silhouette inside each desktop thumbnail.
+                ui.p.fill(rect(cell.x + 6.0, cell.y + 6.0, (cell.w * 0.45).max(12.0), 10.0), 3.0, if on { c.accent.alpha(0.65) } else { c.dim.alpha(0.20) });
+                ui.center(&name, rect(cell.x, cell.bottom() - 20.0, cell.w, 16.0), 10.5, 650, if on { c.text } else { c.dim });
                 ui.spot(cell, &name, 10.0, Act::DesktopGo(i));
                 strip.cut_left(6.0);
             }
@@ -487,8 +500,8 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 ui.icon_button(strip.cut_right(28.0), g::CLOSE, tr("Close"), Act::DesktopClose);
             }
             ui.icon_button(strip.cut_right(30.0), g::ADD, tr("New desktop"), Act::DesktopNew);
-            a.cut_top(10.0);
-            let cols = a.cut_top(30.0).columns(2, 8.0);
+            a.cut_top(8.0);
+            let cols = a.cut_top(28.0).columns(2, 8.0);
             ui.button(cols[0], Some(g::BACK), tr("Previous"), Kind::Normal, Act::DesktopPrev);
             ui.button(cols[1], Some(g::RIGHT), tr("Next"), Kind::Normal, Act::DesktopNext);
         }
@@ -497,32 +510,68 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
         // 12–18: PRODUCTIVITY & TIME
         // ══════════════════════════════════════════════════════════════════════
         "clock" => {
-            ui.text(&greeting(st), a.cut_top(18.0), 12.0, 600, c.accent);
-            a.cut_top(4.0);
-            ui.text(&st.clock(minutes(st.now)), a.cut_top(42.0), 34.0, 600, c.text);
-            ui.text(&capital(&long_date(st.today())), a.cut_top(20.0), 12.5, 400, c.dim);
+            ui.p.fill_gradient(r, 18.0, &[(0.0, c.accent.alpha(if c.dark { 0.14 } else { 0.07 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], true);
+            let mins = minutes(st.now);
+            let mut row = a;
+            // Analog glass watch dial on the left!
+            let dial_sz = if large { 116.0 } else { 88.0 };
+            let dial = row.cut_left(dial_sz).center(dial_sz, dial_sz);
+            let (cx, cy, rad) = (dial.cx(), dial.cy(), dial_sz * 0.44);
+            ui.p.circle(cx, cy, rad + 2.0, if c.dark { soul_core::color::rgb(0x000000).alpha(0.32) } else { c.track });
+            ui.p.stroke_ellipse(cx, cy, rad + 2.0, rad + 2.0, 1.3, c.accent.alpha(0.45));
+            for h in 0..12 {
+                let ang = (h as f32 / 12.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+                let (s, cs) = ang.sin_cos();
+                let major = h % 3 == 0;
+                let r0 = rad - if major { 6.5 } else { 3.5 };
+                let r1 = rad - 1.5;
+                ui.p.line((cx + cs * r0, cy + s * r0), (cx + cs * r1, cy + s * r1), if major { 1.6 } else { 1.0 }, if major { c.text.alpha(0.75) } else { c.faint });
+            }
+            let hr_ang = (((mins as f32 / 60.0) % 12.0) / 12.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            let mn_ang = ((mins as f32 % 60.0) / 60.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            ui.p.line((cx, cy), (cx + hr_ang.cos() * (rad * 0.52), cy + hr_ang.sin() * (rad * 0.52)), 2.6, c.text);
+            ui.p.line((cx, cy), (cx + mn_ang.cos() * (rad * 0.76), cy + mn_ang.sin() * (rad * 0.76)), 1.8, c.accent);
+            ui.p.circle(cx, cy, 3.0, c.accent);
+
+            row.cut_left(10.0);
+            ui.text(&greeting(st), row.cut_top(18.0), 11.5, 650, c.accent);
+            row.cut_top(2.0);
+            ui.text(&st.clock(mins), row.cut_top(38.0), if compact { 26.0 } else { 32.0 }, 700, c.text);
+            ui.text(&capital(&long_date(st.today())), row.cut_top(18.0), 11.5, 500, c.dim);
             if let Some(t) = &st.timer {
                 let left = countdown(t.left().as_secs_f32().ceil() as i64);
-                ui.text(&format!("{} · {left}", if t.focus { tr("Focus") } else { tr("Timer") }), a.cut_bottom(18.0), 11.5, 600, c.accent);
+                ui.text(&format!("{} · {left}", if t.focus { tr("Focus") } else { tr("Timer") }), row.cut_bottom(18.0), 11.5, 650, c.accent);
             }
         }
         "pomodoro" => {
-            let round = format!("{} {}/4", tr("Round"), st.pomo_round.max(1));
-            header(ui, &mut a, g::FOCUS, tr("Focus"), &round);
+            let round = st.pomo_round.clamp(1, 4);
+            ui.p.fill_gradient(r, 18.0, &[(0.0, c.accent.alpha(if st.timer.is_some() { 0.16 } else { 0.06 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], false);
+            header(ui, &mut a, g::FOCUS, tr("Focus"), &format!("{} {round}/4", tr("Round")));
             if let Some(t) = &st.timer {
                 let left = t.left().as_secs_f32();
-                let mut row = a.cut_top(46.0);
-                let ring = row.cut_left(44.0);
-                ui.p.ring(ring.cx(), ring.cy(), 17.0, 3.8, left / t.total.max(1) as f32, c.accent, c.track);
-                row.cut_left(8.0);
-                ui.text(&countdown(left.ceil() as i64), row, 22.0, 600, c.text);
+                let frac = (left / t.total.max(1) as f32).clamp(0.0, 1.0);
+                let mut row = a.cut_top(52.0);
+                let ring = row.cut_left(52.0);
+                ui.p.ring(ring.cx(), ring.cy(), 21.0, 7.5, frac, c.accent.alpha(0.22), c.track);
+                ui.p.ring(ring.cx(), ring.cy(), 21.0, 4.2, frac, c.accent, c.track);
+                row.cut_left(10.0);
+                ui.text(&countdown(left.ceil() as i64), rect(row.x, row.y + 4.0, row.w, 28.0), 23.0, 700, c.text);
+                // 4 session progress dots!
+                for i in 0..4 {
+                    let dx = row.x + 5.0 + i as f32 * 12.0;
+                    ui.p.circle(dx, row.y + 39.0, 3.2, if i < round as usize { c.accent } else { c.track });
+                }
                 let cols = a.cut_bottom(30.0).columns(2, 6.0);
                 let pl = if t.paused.is_some() { tr("Resume") } else { tr("Pause") };
                 ui.button(cols[0], None, pl, Kind::Primary, Act::TimerPause);
                 ui.button(cols[1], None, tr("End"), Kind::Normal, Act::TimerStop);
             } else {
-                ui.text(if st.pomo_break { tr("Take a quick breather") } else { tr("Ready for deep work") }, a.cut_top(26.0), 12.0, 400, c.dim);
-                let cols = a.cut_bottom(32.0).columns(3, 6.0);
+                ui.text(if st.pomo_break { tr("Take a quick breather") } else { tr("Ready for deep work") }, a.cut_top(24.0), 12.0, 500, c.dim);
+                let dots = a.cut_top(14.0);
+                for i in 0..4 {
+                    ui.p.circle(dots.x + 5.0 + i as f32 * 12.0, dots.cy(), 3.0, if i < round as usize { c.accent.alpha(0.7) } else { c.track });
+                }
+                let cols = a.cut_bottom(30.0).columns(3, 6.0);
                 ui.button(cols[0], None, "15m", Kind::Normal, Act::Timer(15 * 60));
                 ui.button(cols[1], None, "25m", Kind::Primary, Act::Focus);
                 ui.button(cols[2], None, "45m", Kind::Normal, Act::Timer(45 * 60));
@@ -532,19 +581,30 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             if !st.board_edit {
                 ui.spot(r, tr("To do"), 18.0, Act::Open(What::Home)).glow = None;
             }
-            let left = st.todos.iter().filter(|t| !t.done).count();
+            let total = st.todos.len();
+            let done_n = st.todos.iter().filter(|t| t.done).count();
+            let left = total.saturating_sub(done_n);
             header(ui, &mut a, g::TODO, tr("To do"), &format!("{left} {}", tr("left")));
+            if total > 0 {
+                let p = a.cut_top(5.0);
+                ui.p.fill(p, 2.5, c.track);
+                let frac = done_n as f32 / total as f32;
+                if frac > 0.0 {
+                    ui.p.fill_gradient(rect(p.x, p.y, (p.w * frac).max(6.0), p.h), 2.5, &[(0.0, c.accent), (1.0, c.good)], true);
+                }
+                a.cut_top(6.0);
+            }
             if st.todos.is_empty() {
-                ui.text(tr("All done"), a, 12.5, 400, c.dim);
+                ui.text(tr("All done"), a, 12.5, 500, c.dim);
             } else {
                 for (i, t) in st.todos.iter().take(if large { 7 } else { 3 }).enumerate() {
                     let mut row = a.cut_top(26.0);
                     let b = row.cut_left(18.0).center(16.0, 16.0);
                     if t.done {
-                        ui.p.fill(b, 5.0, c.accent);
+                        ui.p.fill(b, 5.0, c.good);
                         ui.p.icon(g::CHECK, b, 9.5, c.on_accent);
                     } else {
-                        ui.p.stroke(b, 5.0, 1.4, c.dim);
+                        ui.p.stroke(b, 5.0, 1.4, c.accent.alpha(0.75));
                     }
                     ui.spot(rect(row.x - 18.0, row.y, row.w + 18.0, row.h), &t.text, 6.0, Act::TodoDone(i));
                     row.cut_left(6.0);
@@ -553,6 +613,7 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             }
         }
         "scratchpad" => {
+            ui.p.fill_gradient(r, 18.0, &[(0.0, soul_core::color::rgb(0xf59e0b).alpha(if c.dark { 0.12 } else { 0.07 })), (1.0, soul_core::color::rgb(0x000000).alpha(0.0))], false);
             header(ui, &mut a, g::NOTE, tr("Scratchpad"), &format!("{}", st.vault.notes.len()));
             let mut input_row = a.cut_bottom(30.0);
             a.cut_bottom(6.0);
@@ -564,10 +625,12 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
                 ui.text(tr("Type 'note ...' in Start to pin a sticky note"), a, 12.0, 400, c.dim);
             } else {
                 for n in st.vault.notes.iter().take(if large { 6 } else { 2 }) {
-                    let mut row = a.cut_top(26.0);
-                    ui.icon_button(row.cut_right(24.0), g::DELETE, tr("Delete"), Act::NoteRemove(n.id));
-                    ui.icon_button(row.cut_right(24.0), g::COPY, tr("Copy"), Act::NoteCopy(n.id));
-                    ui.text(&n.body, row, 12.0, 400, c.text);
+                    let nr = a.cut_top(26.0).inset(0.0, 1.5);
+                    ui.p.fill(nr, 7.0, if c.dark { soul_core::color::rgb(0x000000).alpha(0.22) } else { c.track });
+                    let mut row = nr.inset(6.0, 0.0);
+                    ui.icon_button(row.cut_right(22.0), g::DELETE, tr("Delete"), Act::NoteRemove(n.id));
+                    ui.icon_button(row.cut_right(22.0), g::COPY, tr("Copy"), Act::NoteCopy(n.id));
+                    ui.text(&n.body, row, 11.5, 500, c.text);
                 }
             }
         }
@@ -581,13 +644,22 @@ pub fn draw_widget(ui: &mut Ui, id: &str, r: Rect, size: WidgetSize) {
             if evs.is_empty() {
                 ui.text(tr("Nothing planned today"), a, 12.5, 400, c.dim);
             } else {
-                for (start, end, title, _, own) in evs.iter().take(if large { 7 } else { 3 }) {
+                let shown: Vec<_> = evs.iter().take(if large { 7 } else { 3 }).collect();
+                let spine_x = a.x + 5.0;
+                if shown.len() > 1 {
+                    ui.p.line((spine_x, a.y + 13.0), (spine_x, a.y + (shown.len() - 1) as f32 * 26.0 + 13.0), 1.5, c.accent.alpha(0.32));
+                }
+                for (start, end, title, _, own) in shown {
                     let mut row = a.cut_top(26.0);
-                    ui.p.fill(rect(row.x, row.y + 5.0, 3.0, row.h - 10.0), 1.5, c.accent);
-                    row.cut_left(10.0);
+                    ui.p.circle(spine_x, row.cy(), 3.6, c.accent);
+                    row.cut_left(14.0);
                     let all_day = end - start >= 86400 || minutes(*start) == 0 && (own.is_some() || end > start && minutes(*end) == 0);
                     let time = if all_day { tr("All day").to_string() } else { st.clock(minutes(*start)) };
-                    ui.right(&time, row.cut_right(70.0), 11.5, 600, c.accent);
+                    let tw = ui.p.measure(&time, 10.5, 650) + 12.0;
+                    let pill = row.cut_right(tw.min(72.0)).center(tw.min(72.0), 19.0);
+                    ui.p.fill(pill, 9.5, c.accent.alpha(0.18));
+                    ui.center(&time, pill, 10.5, 650, c.accent);
+                    row.cut_right(6.0);
                     ui.text(title, row, 12.0, 600, c.text);
                 }
             }
