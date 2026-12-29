@@ -738,6 +738,7 @@ impl App {
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
+            What::Chat(_) => Some(Field::ChatReply),
             What::Board if self.st.board_gallery => Some(Field::BoardSearch),
             _ => None,
         }
