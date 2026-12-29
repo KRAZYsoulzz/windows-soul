@@ -376,54 +376,8 @@ impl App {
                 }
                 self.dirty |= topic::APPS | topic::PILL | topic::VIEW;
             }
-            Act::Agent(id) => {
-                // Auto-clear finished/failed threads when the user jumps straight into them.
-                if let Some(phase) = self.st.agents.iter().flatten().find(|a| a.id == id).map(|a| a.phase) {
-                    if matches!(phase, soul_core::agents::Phase::Done | soul_core::agents::Phase::Failed) {
-                        self.st.dismissed_agents.insert(id.clone(), phase);
-                    }
-                }
-                if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
-                    self.st.toast = None;
-                    self.dirty |= topic::NOTES;
-                }
-                if id.starts_with("agy:") {
-                    let conv_title = self.st.agents.iter().flatten().find(|a| a.id == id).map(|a| a.title.clone()).unwrap_or_default();
-                    let agy_wins: Vec<_> = self.st.wins.iter().filter(|w| w.exe.to_ascii_lowercase().contains("antigravity")).collect();
-                    let exact = agy_wins.iter().find(|w| soul_platform::agents::window_matches_conversation(&w.title, &conv_title)).map(|w| w.hwnd);
-                    let first = agy_wins.first().map(|w| w.hwnd);
-                    if let Some(hwnd) = exact {
-                        self.close(false);
-                        wins::activate(hwnd);
-                    } else if let Some(hwnd) = first {
-                        self.close(false);
-                        wins::activate(hwnd);
-                        if !conv_title.is_empty() && !conv_title.eq_ignore_ascii_case("Antigravity") {
-                            util::thread("agy-jump", move || {
-                                for _ in 0..20 {
-                                    std::thread::sleep(Duration::from_millis(25));
-                                    if wins::foreground() == hwnd && !soul_platform::keys::busy() {
-                                        break;
-                                    }
-                                }
-                                if wins::foreground() == hwnd {
-                                    soul_platform::keys::send_ctrl_k();
-                                    std::thread::sleep(Duration::from_millis(160));
-                                    soul_platform::keys::type_text(&conv_title);
-                                    std::thread::sleep(Duration::from_millis(260));
-                                    soul_platform::keys::send_enter();
-                                }
-                            });
-                        }
-                    } else if let Some(app_id) =
-                        self.st.apps.iter().find(|a| a.name.to_ascii_lowercase().contains("antigravity") || a.target.to_ascii_lowercase().contains("antigravity")).map(|a| a.id.clone())
-                    {
-                        self.act(Act::Launch(app_id), at);
-                    }
-                } else if let Some(link) = soul_platform::agents::root().and_then(|r| soul_platform::agents::link(&r, &id)) {
-                    self.act(Act::Url(link), at);
-                }
-            }
+            Act::AgentVoice(id) => self.open_agent(id, at, true),
+            Act::Agent(id) => self.open_agent(id, at, false),
             Act::NoteOpen(id) => {
                 let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
                 self.dismiss(id);
@@ -1539,6 +1493,73 @@ impl App {
             self.say(tr("Copied"), &hex);
         } else {
             self.cursor_tip(hex, x, y);
+        }
+    }
+
+    /// Jump to an agent conversation (and optionally toggle Antigravity Voice Input via Ctrl+M).
+    fn open_agent(&mut self, id: String, at: At, voice: bool) {
+        if let Some(phase) = self.st.agents.iter().flatten().find(|a| a.id == id).map(|a| a.phase) {
+            if matches!(phase, soul_core::agents::Phase::Done | soul_core::agents::Phase::Failed) {
+                self.st.dismissed_agents.insert(id.clone(), phase);
+            }
+        }
+        if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
+            self.st.toast = None;
+            self.dirty |= topic::NOTES;
+        }
+        if id.starts_with("agy:") {
+            let conv_title = self.st.agents.iter().flatten().find(|a| a.id == id).map(|a| a.title.clone()).unwrap_or_default();
+            let agy_wins: Vec<_> = self.st.wins.iter().filter(|w| w.exe.to_ascii_lowercase().contains("antigravity")).collect();
+            let exact = agy_wins.iter().find(|w| soul_platform::agents::window_matches_conversation(&w.title, &conv_title)).map(|w| w.hwnd);
+            let first = agy_wins.first().map(|w| w.hwnd);
+            if let Some(hwnd) = exact {
+                self.close(false);
+                wins::activate(hwnd);
+                if voice {
+                    util::thread("agy-voice", move || {
+                        for _ in 0..20 {
+                            std::thread::sleep(Duration::from_millis(25));
+                            if wins::foreground() == hwnd && !soul_platform::keys::busy() {
+                                break;
+                            }
+                        }
+                        if wins::foreground() == hwnd {
+                            std::thread::sleep(Duration::from_millis(80));
+                            soul_platform::keys::send_ctrl_m();
+                        }
+                    });
+                }
+            } else if let Some(hwnd) = first {
+                self.close(false);
+                wins::activate(hwnd);
+                if !conv_title.is_empty() && !conv_title.eq_ignore_ascii_case("Antigravity") {
+                    util::thread("agy-jump", move || {
+                        for _ in 0..20 {
+                            std::thread::sleep(Duration::from_millis(25));
+                            if wins::foreground() == hwnd && !soul_platform::keys::busy() {
+                                break;
+                            }
+                        }
+                        if wins::foreground() == hwnd {
+                            soul_platform::keys::send_ctrl_k();
+                            std::thread::sleep(Duration::from_millis(160));
+                            soul_platform::keys::type_text(&conv_title);
+                            std::thread::sleep(Duration::from_millis(260));
+                            soul_platform::keys::send_enter();
+                            if voice {
+                                std::thread::sleep(Duration::from_millis(260));
+                                soul_platform::keys::send_ctrl_m();
+                            }
+                        }
+                    });
+                }
+            } else if let Some(app_id) =
+                self.st.apps.iter().find(|a| a.name.to_ascii_lowercase().contains("antigravity") || a.target.to_ascii_lowercase().contains("antigravity")).map(|a| a.id.clone())
+            {
+                self.act(Act::Launch(app_id), at);
+            }
+        } else if let Some(link) = soul_platform::agents::root().and_then(|r| soul_platform::agents::link(&r, &id)) {
+            self.act(Act::Url(link), at);
         }
     }
 

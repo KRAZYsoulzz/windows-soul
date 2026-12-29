@@ -257,6 +257,7 @@ pub enum Act {
     NoteReply(u32),
     /// Show a thread of T3 Code.
     Agent(String),
+    AgentVoice(String),
     DismissAgent(String),
     ClearDoneAgents,
     ChatSend(String),

@@ -626,8 +626,18 @@ fn agents_body(ui: &mut Ui, mut a: Rect) {
             ui.card(r);
             let mut q = r.inset(12.0, 6.0);
             let close_r = q.cut_right(26.0).center(24.0, 24.0);
-            let open_r = rect(r.x, r.y, (close_r.x - r.x - 4.0).max(0.0), r.h);
+            let voice_r = if ag.id.starts_with("agy:") {
+                q.cut_right(2.0);
+                Some(q.cut_right(26.0).center(24.0, 24.0))
+            } else {
+                None
+            };
+            let right_edge = voice_r.map_or(close_r.x, |v| v.x);
+            let open_r = rect(r.x, r.y, (right_edge - r.x - 4.0).max(0.0), r.h);
             ui.spot(open_r, &ag.title, 14.0, Act::Agent(ag.id.clone()));
+            if let Some(vr) = voice_r {
+                ui.icon_button(vr, g::MIC, &format!("Voice · {}", ag.title), Act::AgentVoice(ag.id.clone()));
+            }
             ui.icon_button(close_r, g::CLOSE, &format!("{} {}", tr("Close"), ag.title), Act::DismissAgent(ag.id.clone()));
             let icon_r = q.cut_left(28.0).center(26.0, 26.0);
             if ag.id.starts_with("agy:") {
