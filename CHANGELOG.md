@@ -2,6 +2,12 @@
 
 What is under a version here becomes the text of its release, and what Windows Soul shows before it updates.
 
+## 0.6.4
+
+### New
+
+- **Full-Width Bar Backdrop** — Optional toggle in *Settings → Bar* adds a full-width themed strip and subtle edge hairline behind the floating islands so maximized windows don't reveal a bare strip of desktop wallpaper underneath.
+
 ## 0.6.3
 
 ### New

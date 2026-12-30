@@ -159,6 +159,8 @@ pub struct Overlay {
     thumbs: Thumbs,
     thumbs_at: Option<Instant>,
     strip: Option<Strip>,
+    /// Optional full-width themed backdrop strip and hairline behind the floating islands.
+    backdrop: Option<(soul_core::color::Color, f32, bool, [Frame; 2])>,
     pub bar: Vec<(Island, Surface)>,
     /// What takes each of them over the edge and back.
     carriers: Vec<(Island, Carrier)>,
@@ -225,6 +227,7 @@ impl Overlay {
             thumbs: Thumbs::new(show),
             thumbs_at: None,
             strip: None,
+            backdrop: None,
             bar: vec![],
             carriers: vec![],
             pop: None,
@@ -341,6 +344,36 @@ impl Overlay {
         let size = (self.m.w as f32, self.m.h as f32);
         let first = self.bar.is_empty();
         let unseen = std::mem::take(&mut self.unseen);
+
+        let show_backdrop = st.cfg.bar.backdrop && self.side == Side::Here && !self.kept_off && !self.alone;
+        let strip_h = (layout::STRIP * self.scale).round().max(1.0);
+        let strip_col = st.pal.solid;
+        if show_backdrop {
+            let needs_new = self.backdrop.as_ref().is_none_or(|(c, h, b, _)| *c != strip_col || (*h - strip_h).abs() > 0.5 || *b != bottom);
+            if needs_new {
+                if let Some((_, _, _, old)) = self.backdrop.take() {
+                    let kids = self.bars.Children()?;
+                    for f in old {
+                        let _ = kids.Remove(&f.visual);
+                    }
+                }
+                let fill = Frame::new(&self.gfx, size, 0.0, strip_col)?;
+                let line = Frame::new(&self.gfx, size, 0.0, st.pal.line)?;
+                let y = if bottom { self.m.h as f32 - strip_h } else { 0.0 };
+                let line_y = if bottom { y } else { strip_h - 1.0 };
+                fill.go(rect(0.0, y, self.m.w as f32, strip_h), 0.0, None, motion.popover())?;
+                line.go(rect(0.0, line_y, self.m.w as f32, 1.0), 0.0, None, motion.popover())?;
+                let kids = self.bars.Children()?;
+                kids.InsertAtBottom(&line.visual)?;
+                kids.InsertAtBottom(&fill.visual)?;
+                self.backdrop = Some((strip_col, strip_h, bottom, [fill, line]));
+            }
+        } else if let Some((_, _, _, old)) = self.backdrop.take() {
+            let kids = self.bars.Children()?;
+            for f in old {
+                let _ = kids.Remove(&f.visual);
+            }
+        }
 
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {
