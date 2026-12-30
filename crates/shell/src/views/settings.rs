@@ -284,6 +284,7 @@ fn rows(l: &mut List, p: Page) {
                 Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }
+            l.toggle(tr("Glass shelf behind windows"), tr("Shows a frosted glass shelf behind the pills only when a window reaches the bar"), cfg.bar.backdrop, |c| c.bar.backdrop ^= true);
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
             for i in Island::ALL.iter().filter(|i| !i.fixed()) {

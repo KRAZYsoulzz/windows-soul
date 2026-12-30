@@ -994,31 +994,148 @@ fn draw_spatial_3d_arena(ui: &mut Ui, r: Rect, g: &soul_core::feeds::SportsGame,
             ui.p.line((ball.0 - 2.0, ball.1), (ball.0 + 2.0, ball.1), 1.0, white.alpha(0.9));
         }
         "NBA" => {
-            // 3D tilted hardwood court with perspective painted keys & center jump circle.
-            ui.p.poly_gradient(&quad, &[(0.0, soul_core::color::rgb(0x4a3019)), (0.55, soul_core::color::rgb(0x6b4523)), (1.0, soul_core::color::rgb(0x80542c))], (r.cx(), top_y), (r.cx(), bot_y));
-            ui.p.poly(&[pt(0.0, 0.22, 0.0), pt(0.16, 0.22, 0.0), pt(0.16, 0.78, 0.0), pt(0.0, 0.78, 0.0)], away_col.alpha(0.68));
-            ui.p.poly(&[pt(0.84, 0.22, 0.0), pt(1.0, 0.22, 0.0), pt(1.0, 0.78, 0.0), pt(0.84, 0.78, 0.0)], home_col.alpha(0.68));
-            ui.p.line(pt(0.5, 0.0, 0.0), pt(0.5, 1.0, 0.0), 1.4, white.alpha(0.45));
+            // 3D tilted maple hardwood court with perspective plank lines.
+            ui.p.poly_gradient(&quad, &[(0.0, soul_core::color::rgb(0x4a2f18)), (0.52, soul_core::color::rgb(0x6e4724)), (1.0, soul_core::color::rgb(0x885b2e))], (r.cx(), top_y), (r.cx(), bot_y));
+            for i in 1..6 {
+                let v = i as f32 / 6.0;
+                ui.p.line(pt(0.0, v, 0.0), pt(1.0, v, 0.0), 0.7, black.alpha(0.14));
+            }
+            // Painted team lanes/keys with crisp white borders & free-throw semicircles.
+            ui.p.poly(&[pt(0.0, 0.25, 0.0), pt(0.18, 0.25, 0.0), pt(0.18, 0.75, 0.0), pt(0.0, 0.75, 0.0)], away_col.alpha(0.70));
+            ui.p.poly(&[pt(0.82, 0.25, 0.0), pt(1.0, 0.25, 0.0), pt(1.0, 0.75, 0.0), pt(0.82, 0.75, 0.0)], home_col.alpha(0.70));
+            for (u0, u1) in [(0.0, 0.18), (0.82, 1.0)] {
+                ui.p.line(pt(u0, 0.25, 0.0), pt(u1, 0.25, 0.0), 1.0, white.alpha(0.55));
+                ui.p.line(pt(u0, 0.75, 0.0), pt(u1, 0.75, 0.0), 1.0, white.alpha(0.55));
+            }
+            ui.p.line(pt(0.18, 0.25, 0.0), pt(0.18, 0.75, 0.0), 1.0, white.alpha(0.55));
+            ui.p.line(pt(0.82, 0.25, 0.0), pt(0.82, 0.75, 0.0), 1.0, white.alpha(0.55));
+            // Free-throw circles & sweeping 3-point arcs.
+            let ft_l = pt(0.18, 0.5, 0.0);
+            let ft_r = pt(0.82, 0.5, 0.0);
+            ui.p.stroke_ellipse(ft_l.0, ft_l.1, 8.5, 5.5, 0.9, white.alpha(0.45));
+            ui.p.stroke_ellipse(ft_r.0, ft_r.1, 8.5, 5.5, 0.9, white.alpha(0.45));
+            ui.p.quad_curve(pt(0.0, 0.10, 0.0), pt(0.32, 0.50, 0.0), pt(0.0, 0.90, 0.0), 1.1, white.alpha(0.48));
+            ui.p.quad_curve(pt(1.0, 0.10, 0.0), pt(0.68, 0.50, 0.0), pt(1.0, 0.90, 0.0), 1.1, white.alpha(0.48));
+            // Half-court line & two-tone jump circle.
+            ui.p.line(pt(0.5, 0.0, 0.0), pt(0.5, 1.0, 0.0), 1.4, white.alpha(0.55));
             let mid = pt(0.5, 0.5, 0.0);
-            ui.p.stroke_ellipse(mid.0, mid.1, 16.0, 7.5, 1.3, white.alpha(0.45));
-            let sh = pt(away_share.clamp(0.1, 0.9), 0.5, 0.0);
-            let b = pt(away_share.clamp(0.1, 0.9), 0.5, 6.0);
+            ui.p.ellipse(mid.0, mid.1, 15.0, 7.0, home_col.alpha(0.42));
+            ui.p.stroke_ellipse(mid.0, mid.1, 15.0, 7.0, 1.2, white.alpha(0.62));
+            ui.p.stroke_ellipse(mid.0, mid.1, 5.5, 2.6, 1.0, white.alpha(0.55));
+            // 3D lifted backboards & rims on both baselines.
+            for u in [0.035, 0.965] {
+                let base = pt(u, 0.5, 0.0);
+                let rim = pt(if u < 0.5 { u + 0.025 } else { u - 0.025 }, 0.5, 11.0);
+                let board_t = pt(u, 0.38, 15.0);
+                let board_b = pt(u, 0.62, 15.0);
+                ui.p.line(base, pt(u, 0.5, 15.0), 1.4, white.alpha(0.55));
+                ui.p.line(board_t, board_b, 2.2, white.alpha(0.88));
+                ui.p.stroke_ellipse(rim.0, rim.1, 3.8, 1.9, 1.2, soul_core::color::rgb(0xf97316));
+            }
+            // Live soaring basketball arc + textured orange beacon!
+            let ball_u = away_share.clamp(0.14, 0.86);
+            let target_u = if ball_u > 0.5 { 0.935 } else { 0.065 };
+            let sh = pt(ball_u, 0.5, 0.0);
+            let b = pt(ball_u, 0.5, 7.0);
+            let rim_p = pt(target_u, 0.5, 11.0);
+            let apex = ((b.0 + rim_p.0) * 0.5, (b.1 + rim_p.1) * 0.5 - 18.0);
+            ui.p.quad_curve(b, apex, rim_p, 1.4, soul_core::color::rgb(0xf97316).alpha(if g.live { 0.65 } else { 0.25 }));
             ui.p.ellipse(sh.0, sh.1 + 1.0, 5.5, 2.4, black.alpha(0.5));
-            ui.p.circle(b.0, b.1, 4.2, soul_core::color::rgb(0xf97316));
+            let halo = if g.live { soul_core::color::rgb(0xfb923c) } else { white };
+            ui.p.circle(b.0, b.1, 6.8, halo.alpha(0.24));
+            ui.p.circle(b.0, b.1, 4.4, soul_core::color::rgb(0xf97316));
+            ui.p.line((b.0 - 3.6, b.1), (b.0 + 3.6, b.1), 0.9, black.alpha(0.55));
+            ui.p.line((b.0, b.1 - 3.6), (b.0, b.1 + 3.6), 0.9, black.alpha(0.55));
         }
         "NHL" => {
-            // 3D tilted frosted ice rink with red center line, blue lines, and faceoff circles.
-            ui.p.poly_gradient(&quad, &[(0.0, soul_core::color::rgb(0x132838)), (0.55, soul_core::color::rgb(0x1d3c52)), (1.0, soul_core::color::rgb(0x274d68))], (r.cx(), top_y), (r.cx(), bot_y));
-            ui.p.line(pt(0.34, 0.0, 0.0), pt(0.34, 1.0, 0.0), 2.0, soul_core::color::rgb(0x3b82f6).alpha(0.75));
-            ui.p.line(pt(0.66, 0.0, 0.0), pt(0.66, 1.0, 0.0), 2.0, soul_core::color::rgb(0x3b82f6).alpha(0.75));
-            ui.p.line(pt(0.50, 0.0, 0.0), pt(0.50, 1.0, 0.0), 2.0, soul_core::color::rgb(0xef4444).alpha(0.75));
+            // 3D tilted frosted stadium ice with glossy glare sheen.
+            ui.p.poly_gradient(&quad, &[(0.0, soul_core::color::rgb(0x132b3d)), (0.52, soul_core::color::rgb(0x1f435d)), (1.0, soul_core::color::rgb(0x2a5775))], (r.cx(), top_y), (r.cx(), bot_y));
+            ui.p.poly(&[pt(0.18, 0.0, 0.0), pt(0.36, 0.0, 0.0), pt(0.26, 1.0, 0.0), pt(0.08, 1.0, 0.0)], white.alpha(0.055));
+            // Subtle team-colored end-zone wash.
+            ui.p.poly(&[pt(0.0, 0.0, 0.0), pt(0.08, 0.0, 0.0), pt(0.08, 1.0, 0.0), pt(0.0, 1.0, 0.0)], away_col.alpha(0.24));
+            ui.p.poly(&[pt(0.92, 0.0, 0.0), pt(1.0, 0.0, 0.0), pt(1.0, 1.0, 0.0), pt(0.92, 1.0, 0.0)], home_col.alpha(0.24));
+            // Goal lines & painted blue goal creases.
+            ui.p.line(pt(0.085, 0.0, 0.0), pt(0.085, 1.0, 0.0), 1.2, soul_core::color::rgb(0xef4444).alpha(0.68));
+            ui.p.line(pt(0.915, 0.0, 0.0), pt(0.915, 1.0, 0.0), 1.2, soul_core::color::rgb(0xef4444).alpha(0.68));
+            let cl = pt(0.105, 0.5, 0.0);
+            let cr = pt(0.895, 0.5, 0.0);
+            ui.p.ellipse(cl.0, cl.1, 7.0, 5.2, soul_core::color::rgb(0x38bdf8).alpha(0.38));
+            ui.p.stroke_ellipse(cl.0, cl.1, 7.0, 5.2, 1.0, soul_core::color::rgb(0xef4444).alpha(0.75));
+            ui.p.ellipse(cr.0, cr.1, 7.0, 5.2, soul_core::color::rgb(0x38bdf8).alpha(0.38));
+            ui.p.stroke_ellipse(cr.0, cr.1, 7.0, 5.2, 1.0, soul_core::color::rgb(0xef4444).alpha(0.75));
+            // Blue lines & bold center red line.
+            ui.p.line(pt(0.34, 0.0, 0.0), pt(0.34, 1.0, 0.0), 2.2, soul_core::color::rgb(0x3b82f6).alpha(0.80));
+            ui.p.line(pt(0.66, 0.0, 0.0), pt(0.66, 1.0, 0.0), 2.2, soul_core::color::rgb(0x3b82f6).alpha(0.80));
+            ui.p.line(pt(0.50, 0.0, 0.0), pt(0.50, 1.0, 0.0), 2.2, soul_core::color::rgb(0xef4444).alpha(0.82));
+            // Center faceoff circle + 4 end-zone faceoff circles with red dots.
             let mid = pt(0.5, 0.5, 0.0);
-            ui.p.stroke_ellipse(mid.0, mid.1, 14.0, 6.5, 1.3, soul_core::color::rgb(0xef4444).alpha(0.65));
-            let p = pt(away_share.clamp(0.1, 0.9), 0.5, 1.0);
-            ui.p.ellipse(p.0, p.1, 4.5, 2.2, black.alpha(0.9));
+            ui.p.stroke_ellipse(mid.0, mid.1, 14.0, 6.5, 1.3, soul_core::color::rgb(0x3b82f6).alpha(0.72));
+            ui.p.circle(mid.0, mid.1, 2.0, soul_core::color::rgb(0x3b82f6));
+            for &(fu, fv) in &[(0.20, 0.28), (0.20, 0.72), (0.80, 0.28), (0.80, 0.72)] {
+                let fp = pt(fu, fv, 0.0);
+                ui.p.stroke_ellipse(fp.0, fp.1, 9.0, 4.2, 1.0, soul_core::color::rgb(0xef4444).alpha(0.62));
+                ui.p.circle(fp.0, fp.1, 1.5, soul_core::color::rgb(0xef4444).alpha(0.85));
+            }
+            // 3D lifted goal nets behind each goal line.
+            for (front_u, back_u) in [(0.085, 0.052), (0.915, 0.948)] {
+                let nt = [pt(front_u, 0.40, 6.5), pt(back_u, 0.42, 5.5), pt(back_u, 0.58, 5.5), pt(front_u, 0.60, 6.5)];
+                ui.p.poly(&nt, white.alpha(0.20));
+                ui.p.line(pt(front_u, 0.40, 0.0), pt(front_u, 0.40, 6.5), 1.4, soul_core::color::rgb(0xef4444));
+                ui.p.line(pt(front_u, 0.60, 0.0), pt(front_u, 0.60, 6.5), 1.4, soul_core::color::rgb(0xef4444));
+                ui.p.line(pt(front_u, 0.40, 6.5), pt(front_u, 0.60, 6.5), 1.4, soul_core::color::rgb(0xef4444));
+            }
+            // Live puck trail + glossy black puck beacon!
+            let puck_u = away_share.clamp(0.14, 0.86);
+            let target_u = if puck_u > 0.5 { 0.91 } else { 0.09 };
+            let p = pt(puck_u, 0.5, 1.0);
+            let tgt = pt(target_u, 0.5, 1.0);
+            ui.p.line(p, tgt, 1.8, soul_core::color::rgb(0x38bdf8).alpha(if g.live { 0.55 } else { 0.20 }));
+            let halo = if g.live { soul_core::color::rgb(0x38bdf8) } else { white };
+            ui.p.circle(p.0, p.1, 6.5, halo.alpha(0.24));
+            ui.p.ellipse(p.0, p.1 + 0.5, 4.8, 2.5, black.alpha(0.95));
+            ui.p.stroke_ellipse(p.0, p.1 - 0.5, 4.2, 2.0, 0.8, white.alpha(0.45));
+        }
+        "MLB" => {
+            // 3D tilted lush baseball stadium outfield + alternating mowed stripes.
+            ui.p.poly_gradient(&quad, &[(0.0, soul_core::color::rgb(0x0c331b)), (0.55, soul_core::color::rgb(0x164d29)), (1.0, soul_core::color::rgb(0x1e6034))], (r.cx(), top_y), (r.cx(), bot_y));
+            for i in 0..8 {
+                if i % 2 == 1 {
+                    let u0 = i as f32 / 8.0;
+                    let u1 = (i + 1) as f32 / 8.0;
+                    ui.p.poly(&[pt(u0, 0.0, 0.0), pt(u1, 0.0, 0.0), pt(u1, 1.0, 0.0), pt(u0, 1.0, 0.0)], white.alpha(0.04));
+                }
+            }
+            // Outfield dirt warning track & team-colored fence rim.
+            ui.p.quad_curve(pt(0.05, 0.80, 0.0), pt(0.50, -0.02, 0.0), pt(0.95, 0.80, 0.0), 6.0, soul_core::color::rgb(0x7c4d2e).alpha(0.55));
+            ui.p.quad_curve(pt(0.05, 0.80, 0.0), pt(0.50, -0.02, 0.0), pt(0.95, 0.80, 0.0), 1.8, home_col.alpha(0.75));
+            // Perspective clay infield dirt diamond & green inner infield grass.
+            let dirt = [pt(0.50, 0.90, 0.0), pt(0.70, 0.56, 0.0), pt(0.50, 0.24, 0.0), pt(0.30, 0.56, 0.0)];
+            ui.p.poly_gradient(&dirt, &[(0.0, soul_core::color::rgb(0x8d5530)), (1.0, soul_core::color::rgb(0xb06f42))], pt(0.50, 0.24, 0.0), pt(0.50, 0.90, 0.0));
+            let inner = [pt(0.50, 0.80, 0.0), pt(0.63, 0.56, 0.0), pt(0.50, 0.34, 0.0), pt(0.37, 0.56, 0.0)];
+            ui.p.poly(&inner, soul_core::color::rgb(0x18552d));
+            // Crisp chalk foul lines from home plate to corners.
+            let home_p = pt(0.50, 0.86, 0.0);
+            ui.p.line(home_p, pt(0.06, 0.42, 0.0), 1.2, white.alpha(0.62));
+            ui.p.line(home_p, pt(0.94, 0.42, 0.0), 1.2, white.alpha(0.62));
+            // White bases (1B, 2B, 3B, Home) + raised pitcher's mound & rubber!
+            for &(bu, bv) in &[(0.66, 0.56), (0.50, 0.30), (0.34, 0.56), (0.50, 0.86)] {
+                let bp = pt(bu, bv, 0.2);
+                ui.p.poly(&[(bp.0, bp.1 - 2.8), (bp.0 + 3.4, bp.1), (bp.0, bp.1 + 2.8), (bp.0 - 3.4, bp.1)], white.alpha(0.95));
+            }
+            let mound = pt(0.50, 0.58, 0.8);
+            ui.p.ellipse(mound.0, mound.1, 7.5, 3.8, soul_core::color::rgb(0x9a603a));
+            ui.p.line((mound.0 - 2.5, mound.1), (mound.0 + 2.5, mound.1), 1.3, white.alpha(0.9));
+            // Live soaring pitch/hit arc + stitched white baseball beacon!
+            let hit_u = away_share.clamp(0.18, 0.82);
+            let ball_target = pt(hit_u, 0.18, 1.0);
+            let apex = ((home_p.0 + ball_target.0) * 0.5, (home_p.1 + ball_target.1) * 0.5 - 24.0);
+            ui.p.quad_curve(home_p, apex, ball_target, 1.6, soul_core::color::rgb(0xfacc15).alpha(if g.live { 0.72 } else { 0.28 }));
+            ui.p.circle(ball_target.0, ball_target.1, 6.0, white.alpha(0.24));
+            ui.p.circle(ball_target.0, ball_target.1, 3.8, white.alpha(0.95));
+            ui.p.line((ball_target.0 - 2.0, ball_target.1 - 1.5), (ball_target.0 + 1.5, ball_target.1 + 2.0), 0.9, soul_core::color::rgb(0xdc2626));
         }
         _ => {
-            // Tilted spatial momentum pitch for MLB / other leagues.
+            // Tilted spatial momentum pitch for other leagues.
             let split = away_share.clamp(0.10, 0.90);
             ui.p.poly(&[pt(0.0, 0.0, 0.0), pt(split, 0.0, 0.0), pt(split, 1.0, 0.0), pt(0.0, 1.0, 0.0)], away_col.alpha(0.60));
             ui.p.poly(&[pt(split, 0.0, 0.0), pt(1.0, 0.0, 0.0), pt(1.0, 1.0, 0.0), pt(split, 1.0, 0.0)], home_col.alpha(0.60));

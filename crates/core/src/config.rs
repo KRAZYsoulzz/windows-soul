@@ -374,6 +374,8 @@ pub struct Bar {
     pub hide: Hide,
     /// Only while the bar never hides.
     pub reserve_space: bool,
+    /// Full-width themed backdrop strip behind the floating islands.
+    pub backdrop: bool,
     pub magnify: bool,
     pub labels: bool,
     /// Open islands and pills on hover (folds back when the pointer leaves).
@@ -531,6 +533,7 @@ impl Default for Bar {
             all_screens: true,
             hide: Hide::Never,
             reserve_space: true,
+            backdrop: false,
             magnify: true,
             labels: true,
             hover_open: true,
