@@ -2,6 +2,13 @@
 
 What is under a version here becomes the text of its release, and what Windows Soul shows before it updates.
 
+## 0.6.5
+
+### Improved
+
+- **Window-Aware Glass Shelf** — Upgraded the bar backdrop from a flat strip into a rounded frosted liquid-glass shelf (`Glass`) that **only appears when a window actually reaches the bar** on that monitor — keeping pure floating pills over the bare desktop.
+- **Bespoke 3D Live Sports Displays (NBA, NHL, MLB)** — Built dedicated 3D perspective arenas matching NFL's craft: maple hardwood court with 3-point arcs, free-throw circles, lifted backboards/rims, and shot arc (`NBA`); frosted ice rink with goal creases, all 5 faceoff circles, 3D goal nets, and glowing puck trail (`NHL`); and lush mowed baseball diamond with warning track, clay infield, chalk foul lines, bases, pitcher's mound, and soaring stitched baseball arc (`MLB`).
+
 ## 0.6.4
 
 ### New

@@ -159,8 +159,8 @@ pub struct Overlay {
     thumbs: Thumbs,
     thumbs_at: Option<Instant>,
     strip: Option<Strip>,
-    /// Optional full-width themed backdrop strip and hairline behind the floating islands.
-    backdrop: Option<(soul_core::color::Color, f32, bool, [Frame; 2])>,
+    /// Optional frosted liquid-glass shelf behind the floating islands when a window reaches the bar.
+    backdrop: Option<(soul_core::color::Color, f32, bool, soul_compose::Glass)>,
     pub bar: Vec<(Island, Surface)>,
     /// What takes each of them over the edge and back.
     carriers: Vec<(Island, Carrier)>,
@@ -345,34 +345,36 @@ impl Overlay {
         let first = self.bar.is_empty();
         let unseen = std::mem::take(&mut self.unseen);
 
-        let show_backdrop = st.cfg.bar.backdrop && self.side == Side::Here && !self.kept_off && !self.alone;
+        let pad = (16.0 * self.scale).round() as i32;
+        let zone = match st.cfg.bar.edge {
+            Edge::Bottom => (self.m.x, self.m.y + self.m.h - (layout::STRIP * self.scale).round() as i32 - pad, self.m.x + self.m.w, self.m.y + self.m.h),
+            Edge::Top => (self.m.x, self.m.y, self.m.x + self.m.w, self.m.y + (layout::STRIP * self.scale).round() as i32 + pad),
+        };
+        let on_desktop = soul_platform::wins::is_desktop(soul_platform::wins::foreground());
+        let has_window = !on_desktop && st.wins.iter().any(|w| w.monitor == self.m.id && !w.minimized && soul_platform::wins::reaches(w.hwnd, self.m.id, zone));
+        let show_backdrop = st.cfg.bar.backdrop && has_window && self.side == Side::Here && !self.kept_off && !self.alone;
+        let margin_x = (8.0 * self.scale).round();
+        let margin_y = (4.0 * self.scale).round();
         let strip_h = (layout::STRIP * self.scale).round().max(1.0);
-        let strip_col = st.pal.solid;
+        let dock_h = (strip_h - margin_y * 2.0).max(24.0 * self.scale);
+        let dock_col = st.pal.solid;
         if show_backdrop {
-            let needs_new = self.backdrop.as_ref().is_none_or(|(c, h, b, _)| *c != strip_col || (*h - strip_h).abs() > 0.5 || *b != bottom);
+            let needs_new = self.backdrop.as_ref().is_none_or(|(c, h, b, _)| *c != dock_col || (*h - dock_h).abs() > 0.5 || *b != bottom);
             if needs_new {
                 if let Some((_, _, _, old)) = self.backdrop.take() {
-                    let kids = self.bars.Children()?;
-                    for f in old {
-                        let _ = kids.Remove(&f.visual);
-                    }
+                    let _ = self.bars.Children()?.Remove(&old.root);
                 }
-                let fill = Frame::new(&self.gfx, size, 0.0, strip_col)?;
-                let line = Frame::new(&self.gfx, size, 0.0, st.pal.line)?;
-                let y = if bottom { self.m.h as f32 - strip_h } else { 0.0 };
-                let line_y = if bottom { y } else { strip_h - 1.0 };
-                fill.go(rect(0.0, y, self.m.w as f32, strip_h), 0.0, None, motion.popover())?;
-                line.go(rect(0.0, line_y, self.m.w as f32, 1.0), 0.0, None, motion.popover())?;
-                let kids = self.bars.Children()?;
-                kids.InsertAtBottom(&line.visual)?;
-                kids.InsertAtBottom(&fill.visual)?;
-                self.backdrop = Some((strip_col, strip_h, bottom, [fill, line]));
+                let g = soul_compose::Glass::new(&self.gfx, size)?;
+                g.style(&self.style, &st.pal)?;
+                let y = if bottom { self.m.h as f32 - dock_h - margin_y } else { margin_y };
+                let r = (dock_h * 0.42).min(20.0 * self.scale);
+                g.move_to(soul_compose::Shape { rect: rect(margin_x, y, (self.m.w as f32 - margin_x * 2.0).max(1.0), dock_h), radius: r }, None)?;
+                g.show()?;
+                self.bars.Children()?.InsertAtBottom(&g.root)?;
+                self.backdrop = Some((dock_col, dock_h, bottom, g));
             }
         } else if let Some((_, _, _, old)) = self.backdrop.take() {
-            let kids = self.bars.Children()?;
-            for f in old {
-                let _ = kids.Remove(&f.visual);
-            }
+            let _ = self.bars.Children()?.Remove(&old.root);
         }
 
         let mut old = std::mem::take(&mut self.bar);
