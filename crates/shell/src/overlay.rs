@@ -159,6 +159,8 @@ pub struct Overlay {
     thumbs: Thumbs,
     thumbs_at: Option<Instant>,
     strip: Option<Strip>,
+    /// Optional frosted liquid-glass shelf behind the floating islands when a window reaches the bar.
+    backdrop: Option<(soul_core::color::Color, f32, Edge, soul_compose::Glass)>,
     pub bar: Vec<(Island, Surface)>,
     /// What takes each of them over the edge and back.
     carriers: Vec<(Island, Carrier)>,
@@ -225,6 +227,7 @@ impl Overlay {
             thumbs: Thumbs::new(show),
             thumbs_at: None,
             strip: None,
+            backdrop: None,
             bar: vec![],
             carriers: vec![],
             pop: None,
@@ -356,6 +359,47 @@ impl Overlay {
         let size = (self.m.w as f32, self.m.h as f32);
         let first = self.bar.is_empty();
         let unseen = std::mem::take(&mut self.unseen);
+
+        let bar_edge = st.cfg.bar.edge;
+        let pad = (16.0 * self.scale).round() as i32;
+        let strip_px = (layout::strip(bar_edge) * self.scale).round() as i32;
+        let zone = match bar_edge {
+            Edge::Bottom => (self.m.x, self.m.y + self.m.h - strip_px - pad, self.m.x + self.m.w, self.m.y + self.m.h),
+            Edge::Top => (self.m.x, self.m.y, self.m.x + self.m.w, self.m.y + strip_px + pad),
+            Edge::Left => (self.m.x, self.m.y, self.m.x + strip_px + pad, self.m.y + self.m.h),
+            Edge::Right => (self.m.x + self.m.w - strip_px - pad, self.m.y, self.m.x + self.m.w, self.m.y + self.m.h),
+        };
+        let on_desktop = soul_platform::wins::is_desktop(soul_platform::wins::foreground());
+        let has_window = !on_desktop && st.wins.iter().any(|w| w.monitor == self.m.id && !w.minimized && soul_platform::wins::reaches(w.hwnd, self.m.id, zone));
+        let show_backdrop = st.cfg.bar.backdrop && has_window && self.side == Side::Here && !self.kept_off && !self.alone;
+        let margin_along = (8.0 * self.scale).round();
+        let margin_edge = (4.0 * self.scale).round();
+        let strip_f = (layout::strip(bar_edge) * self.scale).round().max(1.0);
+        let dock_thick = (strip_f - margin_edge * 2.0).max(24.0 * self.scale);
+        let dock_col = st.pal.solid;
+        if show_backdrop {
+            let needs_new = self.backdrop.as_ref().is_none_or(|(c, t, e, _)| *c != dock_col || (*t - dock_thick).abs() > 0.5 || *e != bar_edge);
+            if needs_new {
+                if let Some((_, _, _, old)) = self.backdrop.take() {
+                    let _ = self.bars.Children()?.Remove(&old.root);
+                }
+                let g = soul_compose::Glass::new(&self.gfx, size)?;
+                g.style(&self.style, &st.pal)?;
+                let dock_rect = match bar_edge {
+                    Edge::Bottom => rect(margin_along, self.m.h as f32 - dock_thick - margin_edge, (self.m.w as f32 - margin_along * 2.0).max(1.0), dock_thick),
+                    Edge::Top => rect(margin_along, margin_edge, (self.m.w as f32 - margin_along * 2.0).max(1.0), dock_thick),
+                    Edge::Left => rect(margin_edge, margin_along, dock_thick, (self.m.h as f32 - margin_along * 2.0).max(1.0)),
+                    Edge::Right => rect(self.m.w as f32 - dock_thick - margin_edge, margin_along, dock_thick, (self.m.h as f32 - margin_along * 2.0).max(1.0)),
+                };
+                let r = (dock_thick * 0.42).min(20.0 * self.scale);
+                g.move_to(soul_compose::Shape { rect: dock_rect, radius: r }, None)?;
+                g.show()?;
+                self.bars.Children()?.InsertAtBottom(&g.root)?;
+                self.backdrop = Some((dock_col, dock_thick, bar_edge, g));
+            }
+        } else if let Some((_, _, _, old)) = self.backdrop.take() {
+            let _ = self.bars.Children()?.Remove(&old.root);
+        }
 
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {

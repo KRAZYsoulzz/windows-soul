@@ -987,6 +987,10 @@ impl State {
     pub fn unread(&self) -> usize {
         self.notes.len()
     }
+    /// Unread notifications belonging to a task/app ID.
+    pub fn unread_for(&self, id: &str) -> usize {
+        self.notes.iter().filter(|n| self.sender(n) == id).count()
+    }
     /// Effective Do Not Disturb state, factoring in transient OS Focus Assist changes
     /// without mutating the user's persisted `cfg.alerts.do_not_disturb`.
     pub fn dnd_active(&self) -> bool {

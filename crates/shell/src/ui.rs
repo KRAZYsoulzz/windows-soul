@@ -149,6 +149,8 @@ pub enum Drawn {
     /// Name to take a letter from while there is no icon.
     Letter(String),
     Dot(Color),
+    /// Unread count pill badge (text, background, foreground).
+    Badge(String, Color, Color),
     /// The mark of Start.
     Mark,
 }
@@ -158,6 +160,7 @@ impl PartialEq for Drawn {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
+            (Drawn::Badge(a, ab, af), Drawn::Badge(b, bb, bf)) => a == b && ab == bb && af == bf,
             (Drawn::Mark, Drawn::Mark) => true,
             _ => false,
         }
@@ -424,6 +427,10 @@ pub fn draw_sprite(p: &Painter, c: &Palette, mark: Option<&Bitmap>, d: &Drawn, r
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Badge(txt, bg, fg) => {
+            p.fill(r, r.h / 2.0, *bg);
+            p.text(txt, r, Ui::style(9.0, 700, *fg, Align::Center));
+        }
         Drawn::Mark => draw_mark(p, c, mark, r),
     }
 }
