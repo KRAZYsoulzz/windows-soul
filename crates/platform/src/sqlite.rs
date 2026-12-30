@@ -30,6 +30,13 @@ impl Db {
         let ok = unsafe { sqlite3_open_v2(path.as_ptr(), &mut db.0, READONLY, null()) } == 0;
         ok.then_some(db)
     }
+    #[cfg(test)]
+    pub(crate) fn open_rw_memory() -> Option<Db> {
+        let mut db = Db(null_mut());
+        // SQLITE_OPEN_READWRITE (2) | SQLITE_OPEN_CREATE (4)
+        let ok = unsafe { sqlite3_open_v2(c":memory:".as_ptr(), &mut db.0, 6, null()) } == 0;
+        ok.then_some(db)
+    }
     /// Every value as text, nothing as an empty one. `arg` stands for `?1`. `None` when the
     /// question makes no sense there, for example after an update of that program.
     pub fn rows(&self, sql: &CStr, arg: i64) -> Option<Vec<Vec<String>>> {
