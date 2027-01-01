@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Windows Soul Chat Heads",
-  "version": "1.0.0",
+  "version": "1.0.4",
   "description": "Bridges your open Facebook Messenger tab to Windows Soul floating bar chat heads with instant inline replies.",
   "permissions": ["tabs"],
   "host_permissions": [

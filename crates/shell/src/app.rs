@@ -2877,9 +2877,29 @@ impl App {
 
     fn chat_event(&mut self, ev: os::chat::ChatEvent) {
         match ev {
-            os::chat::ChatEvent::Sync(threads) => {
-                // Re-show a dismissed bubble if it now has unread messages.
-                for t in &threads {
+            os::chat::ChatEvent::Sync(mut threads) => {
+                // Re-show a dismissed bubble if it now has unread messages, and merge preview-only
+                // syncs into existing thread history instead of wiping back down to 1 message.
+                for t in &mut threads {
+                    if let Some(prev) = self.st.chat_threads.iter().find(|p| p.id == t.id) {
+                        if t.messages.is_empty() && !prev.messages.is_empty() {
+                            t.messages = prev.messages.clone();
+                        } else if t.messages.len() == 1 && !prev.messages.is_empty() {
+                            let incoming = t.messages[0].clone();
+                            let mut merged = prev.messages.clone();
+                            let same_last = merged
+                                .last()
+                                .is_some_and(|m| m.from_me == incoming.from_me && m.text == incoming.text);
+                            if !same_last {
+                                merged.push(incoming);
+                                if merged.len() > 30 {
+                                    let drop_n = merged.len() - 30;
+                                    merged.drain(..drop_n);
+                                }
+                            }
+                            t.messages = merged;
+                        }
+                    }
                     if t.unread > 0 {
                         self.st.chat_dismissed.remove(&t.id);
                     }

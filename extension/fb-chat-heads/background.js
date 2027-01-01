@@ -84,15 +84,19 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ threads: msg.threads }),
-    }).catch(() => {});
-    sendResponse({ ok: true });
+    })
+      .then((res) => sendResponse({ ok: res.ok }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
   } else if (msg?.type === "NEW_MESSAGE") {
     fetch(`${BRIDGE}/message`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(msg.payload),
-    }).catch(() => {});
-    sendResponse({ ok: true });
+    })
+      .then((res) => sendResponse({ ok: res.ok }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
   }
   return false;
 });
