@@ -221,6 +221,33 @@ pub fn espn_scoreboard_url(league: &str) -> Option<(&'static str, &'static str, 
     }
 }
 
+/// ESPN public team endpoint (includes `team.nextEvent` when a team doesn't play today).
+pub fn espn_team_url(league: &str, team_abbr: &str) -> Option<String> {
+    let abbr = team_abbr.trim().to_ascii_lowercase();
+    if abbr.is_empty() || !abbr.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let path = match league.trim().to_ascii_lowercase().as_str() {
+        "nfl" => "football/nfl",
+        "nba" => "basketball/nba",
+        "mlb" => "baseball/mlb",
+        "nhl" => "hockey/nhl",
+        _ => return None,
+    };
+    Some(format!("https://site.api.espn.com/apis/site/v2/sports/{path}/teams/{abbr}"))
+}
+
+/// Parse a team's upcoming game from ESPN's `/teams/{abbr}` response (`team.nextEvent[0]`).
+pub fn team_next_game_from_espn(json: &str, league: &str, team_abbr: &str, today_iso: &str, default_url: &str) -> Option<SportsGame> {
+    let team = team_abbr.trim().to_ascii_uppercase();
+    if team.is_empty() {
+        return None;
+    }
+    let v: Value = serde_json::from_str(json).ok()?;
+    let ev = v.pointer("/team/nextEvent/0")?;
+    parse_espn_event(ev, league, team, today_iso, default_url)
+}
+
 /// Parse a team spec list like `"DAL, nba:DAL, mlb:TEX"` into `(league, team)` pairs.
 pub fn parse_sports_teams(spec: &str) -> Vec<(String, String)> {
     spec.split([',', ';'])
@@ -277,7 +304,7 @@ fn parse_espn_event(ev: &Value, league: &str, team: String, today_iso: &str, def
     let event_id = ev.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
     let date = ev.get("date").and_then(Value::as_str).unwrap_or_default();
     let today = date.starts_with(today_iso);
-    let st = ev.pointer("/status/type")?;
+    let st = ev.pointer("/status/type").or_else(|| ev.pointer("/competitions/0/status/type"))?;
     let state = st.get("state").and_then(Value::as_str).unwrap_or_default();
     let live = state == "in";
     let final_game = state == "post";
@@ -504,6 +531,18 @@ mod tests {
         assert!(!g.live);
         assert!(nfl_game_from_espn(j, "KC", "2026-12-27").is_none());
         assert_eq!(parse_sports_teams("DAL, nba:DAL, mlb:TEX, bad:XX"), vec![("nfl".into(), "DAL".into()), ("nba".into(), "DAL".into()), ("mlb".into(), "TEX".into())]);
+    }
+    #[test]
+    fn reads_team_next_event() {
+        let j = r#"{"team":{"nextEvent":[{"id":"401","shortName":"DAL @ ATL","date":"2027-01-03T00:30Z","competitions":[{"status":{"type":{"state":"pre","shortDetail":"1/2 - 7:30 PM EST"}},"competitors":[{"homeAway":"home","team":{"abbreviation":"ATL"},"score":"0"},{"homeAway":"away","team":{"abbreviation":"DAL"},"score":"0"}]}]}]}}"#;
+        let g = team_next_game_from_espn(j, "NBA", "dal", "2027-01-01", "https://www.espn.com/nba/scoreboard").unwrap();
+        assert_eq!(g.league, "NBA");
+        assert_eq!(g.team, "DAL");
+        assert_eq!(g.matchup, "DAL @ ATL");
+        assert_eq!(g.status, "1/2 - 7:30 PM EST");
+        assert!(!g.live && !g.today && !g.final_game);
+        assert_eq!(espn_team_url("nhl", "DAL").as_deref(), Some("https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/teams/dal"));
+        assert!(espn_team_url("nhl", "../bad").is_none());
     }
     #[test]
     fn reads_contributions() {
