@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "soul-compose"
-version = "0.6.5"
+version = "0.6.7"
 dependencies = [
  "soul-motion",
  "soul-shapes",
@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "soul-core"
-version = "0.6.5"
+version = "0.6.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -137,11 +137,11 @@ dependencies = [
 
 [[package]]
 name = "soul-motion"
-version = "0.6.5"
+version = "0.6.7"
 
 [[package]]
 name = "soul-platform"
-version = "0.6.5"
+version = "0.6.7"
 dependencies = [
  "serde_json",
  "soul-core",
@@ -152,14 +152,14 @@ dependencies = [
 
 [[package]]
 name = "soul-shapes"
-version = "0.6.5"
+version = "0.6.7"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "soul-shell"
-version = "0.6.5"
+version = "0.6.7"
 dependencies = [
  "serde_json",
  "soul-compose",

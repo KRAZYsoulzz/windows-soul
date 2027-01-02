@@ -74,7 +74,6 @@ pub fn owns_panel(w: &What, i: &Island) -> bool {
                 | (What::Quick(Quick::Sound), "audio-mixer")
                 | (What::Quick(Quick::Display), "display")
                 | (What::Quick(Quick::Power), "battery")
-                | (What::Chat(_), "chat")
         ),
         _ => false,
     }
