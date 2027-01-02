@@ -86,7 +86,7 @@ pub fn topics(w: &What) -> u32 {
     use soul_core::config::Island as I;
     use topic::*;
     match w {
-        What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS,
+        What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS | PRIVACY,
         What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY | TRAY | ICONS,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network) => STATS,
@@ -157,6 +157,9 @@ pub fn key(st: &State, w: &What) -> Key {
                 Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
                 Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
                 Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("t{}{}", t.note.id, t.note.title)),
+                Pill::Call => format!("call:{:?}:{:?}", st.in_use.microphone.first(), st.in_use.camera.first()),
+                Pill::Download => format!("dl:{}", st.downloads.first().map_or("", |d| d.name.as_str())),
+                Pill::Transfer => format!("tx:{}", st.beam_url.is_some()),
                 p => format!("{p:?}"),
             },
             String::new(),

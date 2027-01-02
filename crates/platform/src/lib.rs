@@ -13,6 +13,7 @@ pub mod clipboard;
 pub mod desktops;
 pub mod dev;
 pub mod display;
+pub mod downloads;
 pub mod files;
 pub mod image;
 pub mod keys;

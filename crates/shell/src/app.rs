@@ -352,6 +352,7 @@ impl App {
         // Everything else arrives while the bar is already there.
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
+        os::downloads::watch(a.link.post(Msg::Downloads));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         util::watch_file(file("config.toml"), a.link.post(|()| Msg::ConfigReloaded));
         os::files::warm_index(a.st.cfg.search.roots.clone());
@@ -443,6 +444,7 @@ impl App {
     /// Repaint what changed and find out when something happens next.
     fn settle(&mut self) -> Option<Instant> {
         if self.dirty != 0 {
+            self.st.sync_pill_selection();
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);
             self.refresh(dirty);
@@ -1092,7 +1094,13 @@ impl App {
             }
             Msg::InUse(v) => {
                 st.in_use = v;
-                self.dirty |= topic::PRIVACY;
+                self.dirty |= topic::PRIVACY | topic::PILL;
+            }
+            Msg::Downloads(v) => {
+                if st.downloads != v {
+                    st.downloads = v;
+                    self.dirty |= topic::PILL;
+                }
             }
             Msg::Notes(e) => self.notes(e),
             Msg::Tray(e) => self.tray(e),

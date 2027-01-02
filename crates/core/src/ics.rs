@@ -5,6 +5,8 @@ use crate::date::{Date, DAY};
 pub struct Event {
     pub title: String,
     pub place: String,
+    /// Verified meeting join URL (`https://` or allowed meeting scheme), if present.
+    pub url: Option<String>,
     /// Local seconds.
     pub start: i64,
     pub end: i64,
@@ -15,6 +17,8 @@ pub struct Event {
 struct Raw {
     title: String,
     place: String,
+    url: String,
+    description: String,
     start: Option<(i64, bool)>,
     end: Option<i64>,
     rule: String,
@@ -22,6 +26,87 @@ struct Raw {
     recurrence_id: Option<i64>,
     uid: String,
     cancelled: bool,
+}
+
+const MEETING_SCHEMES: &[&str] = &["zoommtg://", "msteams://", "teams://", "webex://", "slack://", "discord://", "facetime://"];
+const MEETING_HOSTS: &[&str] = &[
+    "zoom.us",
+    "meet.google.com",
+    "teams.microsoft.com",
+    "teams.live.com",
+    "webex.com",
+    "whereby.com",
+    "meet.jit.si",
+    "discord.gg",
+    "discord.com",
+    "cal.com",
+    "around.co",
+    "gather.town",
+    "chime.aws",
+    "bluejeans.com",
+    "gotomeeting.com",
+    "riverside.fm",
+];
+
+/// Whether `url` is safe to open from a calendar Join button (`https://` or known meeting scheme).
+pub fn is_safe_meeting_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("https://") {
+        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+        return !host.is_empty() && host.contains('.') && !host.starts_with('.') && !host.ends_with('.');
+    }
+    MEETING_SCHEMES.iter().any(|scheme| lower.strip_prefix(scheme).is_some_and(|rest| !rest.is_empty()))
+}
+
+fn clean_url_token(token: &str) -> &str {
+    token.trim_matches(|c: char| matches!(c, '<' | '>' | '(' | ')' | '[' | ']' | '"' | '\'' | ',' | '.' | ';'))
+}
+
+fn find_urls(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in text.split_whitespace() {
+        let cleaned = clean_url_token(part);
+        // Handle wrapped text like "Join:https://..." or "(https://...)".
+        let candidate = if is_safe_meeting_url(cleaned) {
+            Some(cleaned)
+        } else {
+            let lower = cleaned.to_ascii_lowercase();
+            let pos = lower.find("https://").or_else(|| MEETING_SCHEMES.iter().filter_map(|s| lower.find(s)).min());
+            pos.map(|i| clean_url_token(&cleaned[i..])).filter(|u| is_safe_meeting_url(u))
+        };
+        if let Some(url) = candidate {
+            out.push(url.to_string());
+        }
+    }
+    out
+}
+
+fn is_known_meeting_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    if MEETING_SCHEMES.iter().any(|s| lower.starts_with(s)) {
+        return true;
+    }
+    if let Some(rest) = lower.strip_prefix("https://") {
+        let host = rest.split(['/', '?', '#', ':']).next().unwrap_or("");
+        return MEETING_HOSTS.iter().any(|h| host == *h || host.ends_with(&format!(".{h}")));
+    }
+    false
+}
+
+/// Extracts a safe meeting URL from `URL`, `LOCATION`, and `DESCRIPTION` fields in priority order.
+pub fn extract_meeting_url(url_field: &str, location: &str, description: &str) -> Option<String> {
+    for field in [url_field, location] {
+        let urls = find_urls(field);
+        if let Some(best) = urls.iter().find(|u| is_known_meeting_url(u)).or_else(|| urls.first()) {
+            return Some(best.clone());
+        }
+    }
+    let desc_urls = find_urls(description);
+    desc_urls.iter().find(|u| is_known_meeting_url(u)).or_else(|| desc_urls.first()).cloned()
 }
 
 fn unescape(s: &str) -> String {
@@ -62,6 +147,8 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
         match name.as_str() {
             "SUMMARY" => r.title = unescape(val),
             "LOCATION" => r.place = unescape(val),
+            "URL" => r.url = unescape(val),
+            "DESCRIPTION" => r.description = unescape(val),
             "DTSTART" => r.start = stamp(val, to_local),
             "DTEND" => r.end = stamp(val, to_local).map(|s| s.0),
             "RRULE" => r.rule = val.to_string(),
@@ -81,10 +168,11 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
             continue;
         }
         let len = (r.end.unwrap_or(start + if all_day { DAY } else { 0 }) - start).max(0);
+        let url = extract_meeting_url(&r.url, &r.place, &r.description);
         let mut push = |s: i64| {
             let gone = r.skip.contains(&s) || r.recurrence_id.is_none() && moved.iter().any(|m| m.0 == r.uid && m.1 == s);
             if !gone && s < hi && (s + len > lo || s >= lo) {
-                out.push(Event { title: r.title.clone(), place: r.place.clone(), start: s, end: s + len, all_day });
+                out.push(Event { title: r.title.clone(), place: r.place.clone(), url: url.clone(), start: s, end: s + len, all_day });
             }
         };
         if r.rule.is_empty() || r.recurrence_id.is_some() {
@@ -255,5 +343,28 @@ mod tests {
     fn garbage_is_harmless() {
         assert!(events("BEGIN:VEVENT\nDTSTART:2026\nDTSTART:ąąąąąąąąąąąą\nRRULE:FREQ=WEEKLY;BYDAY=X\nRRULE:FREQ=WEEKLY;BYDAY=€\nEND:VEVENT", Date::new(2026, 1, 1), Date::new(2026, 2, 1), &|x| x)
             .is_empty());
+    }
+    #[test]
+    fn extracts_safe_meeting_urls_and_rejects_unsafe_schemes() {
+        let parse_one = |body: &str| {
+            let t = format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Sync\r\nDTSTART:20261224T100000\r\n{}\r\nEND:VEVENT\r\nEND:VCALENDAR", body.replace('\n', "\r\n"));
+            events(&t, Date::new(2026, 12, 24), Date::new(2026, 12, 25), &|u| u).into_iter().next().and_then(|e| e.url)
+        };
+        assert_eq!(parse_one("URL:https://meet.google.com/abc-defg-hij"), Some("https://meet.google.com/abc-defg-hij".into()));
+        assert_eq!(parse_one("LOCATION:https://us02web.zoom.us/j/123456789"), Some("https://us02web.zoom.us/j/123456789".into()));
+        assert_eq!(
+            parse_one("DESCRIPTION:Agenda at https://example.com/notes\\nJoin via (https://teams.microsoft.com/l/meetup-join/xyz)."),
+            Some("https://teams.microsoft.com/l/meetup-join/xyz".into())
+        );
+        assert_eq!(parse_one("LOCATION:zoommtg://zoom.us/join?confno=12345"), Some("zoommtg://zoom.us/join?confno=12345".into()));
+        // Unsafe schemes must be rejected.
+        assert_eq!(parse_one("URL:file:///C:/Windows/System32/calc.exe"), None);
+        assert_eq!(parse_one("URL:http://insecure.example.com/meeting"), None);
+        assert_eq!(parse_one("LOCATION:javascript:alert(1)"), None);
+        assert_eq!(parse_one("DESCRIPTION:cmd.exe /c whoami"), None);
+        assert!(!is_safe_meeting_url("ms-msdt:/id"));
+        assert!(!is_safe_meeting_url("https://localhost"));
+        assert!(is_safe_meeting_url("https://meet.google.com/abc-def-ghi"));
+        assert!(is_safe_meeting_url("msteams://teams.microsoft.com/l/meetup-join/123"));
     }
 }

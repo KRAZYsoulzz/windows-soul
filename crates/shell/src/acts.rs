@@ -239,7 +239,7 @@ impl App {
                 self.st.sound.mic_muted ^= true;
                 let _ = self.to.audio.send(audio::Cmd::MicToggleMute);
                 self.say(tr("Microphone"), if self.st.sound.mic_muted { tr("Muted") } else { tr("Active") });
-                self.dirty |= topic::SOUND | topic::PRIVACY;
+                self.dirty |= topic::SOUND | topic::PRIVACY | topic::PILL;
             }
             Act::MicDevice(id) => {
                 self.st.sound.mic_device.clone_from(&id);
@@ -273,13 +273,37 @@ impl App {
                 self.cancel(Tick::Second);
                 self.dirty |= topic::TIMER;
             }
+            Act::TimerAdd(secs) => {
+                if let Some(t) = &mut self.st.timer {
+                    t.total = (t.total + secs).max(1);
+                    if let Some(left) = &mut t.paused {
+                        if secs >= 0 {
+                            *left += Duration::from_secs(secs as u64);
+                        } else {
+                            *left = left.saturating_sub(Duration::from_secs(secs.unsigned_abs()));
+                        }
+                    } else if secs >= 0 {
+                        t.ends += Duration::from_secs(secs as u64);
+                    } else {
+                        let sub = Duration::from_secs(secs.unsigned_abs());
+                        let now = Instant::now();
+                        t.ends = t.ends.checked_sub(sub).map_or(now, |e| e.max(now));
+                    }
+                    self.dirty |= topic::TIMER | topic::PILL;
+                }
+            }
             Act::TimerStop => {
                 let was_focus = self.st.timer.take().is_some_and(|t| t.focus);
                 if was_focus {
                     self.restore_focus_assist();
                 }
                 self.cancel(Tick::Second);
-                self.dirty |= topic::TIMER;
+                self.dirty |= topic::TIMER | topic::PILL;
+            }
+            Act::PillCycle(delta) => {
+                if self.st.cycle_pill(delta) {
+                    self.dirty |= topic::PILL;
+                }
             }
 
             Act::Tab(t) => {

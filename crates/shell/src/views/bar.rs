@@ -13,6 +13,8 @@ use soul_core::{rect, Rect};
 
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
+/// Maximum width of a collapsed persistent pill so adjacent bar islands do not clip on narrow displays.
+const PILL_MAX_W: f32 = 420.0;
 pub const SLOT: f32 = 42.0;
 const ICON: f32 = 26.0;
 /// The sprite of the mark, among those of the apps.
@@ -59,7 +61,8 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     let h = if i == Island::Pill { pill_height(st) } else { H };
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
     island(&mut f, st, ctx, i);
-    (f.x.ceil(), h)
+    let w = if i == Island::Pill && st.transient_pill().is_none() { f.x.ceil().min(PILL_MAX_W) } else { f.x.ceil() };
+    (w, h)
 }
 fn pill_height(st: &State) -> f32 {
     match st.pill() {
@@ -376,6 +379,19 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             }
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
+            Pill::Call => (tr("Active call").into(), Act::Toggle(What::Quick(Quick::Main))),
+            Pill::Download => {
+                let target = soul_platform::downloads::downloads_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                let act = if target.is_empty() { Act::Toggle(What::Home) } else { Act::Url(target) };
+                (tr("Downloads").into(), act)
+            }
+            Pill::Transfer => {
+                if st.beam_url.is_some() {
+                    (tr("Soul Beam").into(), Act::Toggle(What::Beam))
+                } else {
+                    (tr("Drop Shelf").into(), Act::Toggle(What::Shelf))
+                }
+            }
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
         }),
@@ -1182,6 +1198,48 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
+/// Compact `+N` badge shown on the right of persistent pills when 2+ activities are active.
+fn pill_badge(f: &mut Flow, st: &State) {
+    if st.transient_pill().is_some() {
+        return;
+    }
+    let extra = st.persistent_activities().len().saturating_sub(1);
+    if extra == 0 {
+        return;
+    }
+    let label = format!("+{extra}");
+    let w = (f.sh.measure(&label, 11.0, 700, None).0.ceil() + 12.0).max(26.0);
+    let c = f.c;
+    f.gap(6.0);
+    f.add(w, |ui, r| {
+        let b = r.center(w, 22.0);
+        ui.p.fill(b, 11.0, c.accent.alpha(0.20));
+        ui.p.stroke(b, 11.0, 1.0, c.accent.alpha(0.42));
+        ui.center(&label, b, 11.0, 700, c.accent);
+        let s = ui.spot(b, tr("Next activity"), 11.0, Act::PillCycle(1));
+        s.alt = Act::PillCycle(-1);
+        s.tip = Some(tr("Click or Shift+scroll to switch activity").into());
+    });
+}
+
+/// Consistent subtle bottom progress hairline along the collapsed pill.
+fn pill_progress_bar(f: &mut Flow, st: &State, progress: f32, col: Color) {
+    if !st.cfg.look.pill_progress {
+        return;
+    }
+    let progress = progress.clamp(0.0, 1.0);
+    let total_w = f.x.min(PILL_MAX_W);
+    let c = f.c;
+    if let Some(ui) = &mut f.ui {
+        let bar_w = (total_w - 32.0).max(0.0);
+        if bar_w > 12.0 {
+            let line = rect(16.0, PILL_H - 2.5, bar_w, 2.0);
+            ui.p.fill(line, 1.0, c.track.alpha(0.35));
+            ui.p.fill(rect(line.x, line.y, bar_w * progress, line.h), 1.0, col.alpha(0.85));
+        }
+    }
+}
+
 fn pill(f: &mut Flow, st: &State) {
     let c = f.c;
     match st.pill() {
@@ -1191,6 +1249,123 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(9.0);
             f.text(&greeting(st), 13.5, 600, c.text);
             f.gap(20.0);
+        }
+        Pill::Call => {
+            let has_mic = !st.in_use.microphone.is_empty();
+            let has_cam = !st.in_use.camera.is_empty();
+            let app_id = st.in_use.microphone.first().or_else(|| st.in_use.camera.first()).map(String::as_str).unwrap_or("");
+            let app_name = if app_id.is_empty() { tr("Call").to_string() } else { st.app_name(app_id) };
+            let muted = st.sound.mic_muted;
+            let sub = if muted {
+                tr("Muted")
+            } else if has_mic && has_cam {
+                tr("Mic & Camera")
+            } else if has_cam {
+                tr("Camera active")
+            } else {
+                tr("Microphone active")
+            };
+            f.gap(12.0);
+            f.add(24.0, |ui, r| {
+                let (gl, col) = if muted {
+                    (g::MIC_OFF, c.bad)
+                } else if has_mic {
+                    (g::MIC, c.warn)
+                } else {
+                    (g::CAMERA, c.good)
+                };
+                ui.p.fill(r.center(24.0, 24.0), 12.0, col.alpha(0.18));
+                ui.p.icon(gl, r, 13.0, col);
+            });
+            f.gap(9.0);
+            let w = f.sh.measure(&app_name, 13.0, 600, None).0.max(f.sh.measure(sub, 11.5, 400, None).0).ceil() + 2.0;
+            f.add(w.clamp(60.0, 145.0), |ui, r| {
+                ui.text(&app_name, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
+                ui.text(sub, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, if muted { c.bad } else { c.dim });
+            });
+            f.gap(8.0);
+            let btn_lbl = if muted { tr("Unmute") } else { tr("Mute") };
+            let btn_w = (f.sh.measure(btn_lbl, 12.0, 600, None).0.ceil() + 30.0).clamp(58.0, 82.0);
+            f.add(btn_w, |ui, r| {
+                let b = r.center(btn_w, 26.0);
+                let (bg, fg, gl) = if muted { (c.bad.alpha(0.22), c.bad, g::MIC_OFF) } else { (c.track, c.text, g::MIC) };
+                ui.p.fill(b, 13.0, bg);
+                let mut row = b.inset(8.0, 0.0);
+                ui.p.icon(gl, row.cut_left(14.0), 12.5, fg);
+                row.cut_left(4.0);
+                ui.text(btn_lbl, row, 12.0, 600, fg);
+                ui.spot(b, btn_lbl, 13.0, Act::MicMute);
+            });
+            pill_badge(f, st);
+            f.gap(12.0);
+        }
+        Pill::Download => {
+            let Some(d) = st.downloads.first() else { return };
+            let count = st.downloads.len();
+            let sub = match d.progress {
+                Some(p) if d.speed > 1024.0 => format!("{}% · {}", (p * 100.0).round() as u32, speed(d.speed)),
+                Some(p) => format!("{}% · {}", (p * 100.0).round() as u32, bytes(d.bytes)),
+                None if d.speed > 1024.0 => format!("{} · {}", bytes(d.bytes), speed(d.speed)),
+                None => bytes(d.bytes),
+            };
+            let sub = if count > 1 { format!("{sub} · +{}", count - 1) } else { sub };
+            f.gap(12.0);
+            f.add(24.0, |ui, r| {
+                ui.p.fill(r.center(24.0, 24.0), 12.0, c.accent.alpha(0.18));
+                ui.p.icon(g::DOWNLOAD, r, 13.5, c.accent);
+            });
+            f.gap(9.0);
+            let w = f.sh.measure(&d.name, 13.0, 600, None).0.max(f.sh.measure(&sub, 11.5, 400, None).0).ceil() + 2.0;
+            f.add(w.clamp(70.0, 180.0), |ui, r| {
+                ui.text(&d.name, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
+                ui.text(&sub, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, c.dim);
+            });
+            pill_badge(f, st);
+            f.gap(14.0);
+            let progress = d.progress.unwrap_or_else(|| {
+                // Smoothly advancing indicator when total download size is unknown.
+                (0.18 + ((d.bytes / 65_536) % 75) as f32 / 100.0).clamp(0.15, 0.95)
+            });
+            pill_progress_bar(f, st, progress, c.accent);
+        }
+        Pill::Transfer => {
+            let beam = st.beam_url.is_some();
+            let staged = st.shelf.items.len();
+            let received = st.beam_received.len();
+            let (glyph, title, sub) = if beam {
+                let status = if received > 0 && staged > 0 {
+                    format!("{received} {} · {staged} {}", tr("received"), tr("staged"))
+                } else if received > 0 {
+                    format!("{received} {}", tr("received"))
+                } else if staged > 0 {
+                    format!("{staged} {} · {}", tr("staged"), tr("Ready on LAN"))
+                } else if !st.beam_status.is_empty() {
+                    st.beam_status.clone()
+                } else {
+                    tr("Ready on LAN").into()
+                };
+                (g::SEND, tr("Soul Beam"), status)
+            } else {
+                let status = if !st.shelf_zip_status.is_empty() { st.shelf_zip_status.clone() } else { format!("{staged} {}", if staged == 1 { tr("staged item") } else { tr("staged items") }) };
+                (g::STASH, tr("Drop Shelf"), status)
+            };
+            f.gap(12.0);
+            f.add(24.0, |ui, r| {
+                ui.p.fill(r.center(24.0, 24.0), 12.0, c.accent.alpha(0.18));
+                ui.p.icon(glyph, r, 13.0, c.accent);
+            });
+            f.gap(9.0);
+            let w = f.sh.measure(title, 13.0, 600, None).0.max(f.sh.measure(&sub, 11.5, 400, None).0).ceil() + 2.0;
+            f.add(w.clamp(70.0, 175.0), |ui, r| {
+                ui.text(title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
+                ui.text(&sub, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, c.dim);
+            });
+            pill_badge(f, st);
+            f.gap(14.0);
+            if beam {
+                let progress = if received > 0 { 1.0 } else { 0.45 };
+                pill_progress_bar(f, st, progress, c.accent);
+            }
         }
         Pill::Agents => {
             let list = st.busy_agents();
@@ -1225,14 +1400,15 @@ fn pill(f: &mut Flow, st: &State) {
             });
             f.gap(10.0);
             let w = f.sh.measure(&title, 13.0, 600, None).0.ceil() + 2.0;
-            f.add(w.clamp(60.0, 230.0), |ui, r| {
+            f.add(w.clamp(60.0, 185.0), |ui, r| {
                 let Some(sub) = sub else {
                     return ui.text(&title, r, 13.0, 600, if waits { c.warn } else { c.text });
                 };
                 ui.text(&title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
                 ui.text(sub, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, if waits { c.warn } else { c.dim });
             });
-            f.gap(18.0);
+            pill_badge(f, st);
+            f.gap(14.0);
         }
         Pill::Media => {
             let Some(t) = &st.track else { return };
@@ -1245,9 +1421,9 @@ fn pill(f: &mut Flow, st: &State) {
                 }
                 ui.spot(r, &t.title, 9.0, Act::FocusMediaApp).glow = None;
             });
-            f.gap(10.0);
+            f.gap(9.0);
             let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
-            let shown = w.clamp(60.0, 210.0);
+            let shown = w.clamp(60.0, 145.0);
             f.add(shown, |ui, r| {
                 let full = ui.p.measure(&t.title, 13.0, 600);
                 let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
@@ -1261,26 +1437,29 @@ fn pill(f: &mut Flow, st: &State) {
                     ui.text(&t.artist, a, 11.5, 400, c.dim);
                 }
             });
-            f.gap(10.0);
+            f.gap(6.0);
+            if t.can_prev {
+                f.add(24.0, |ui, r| {
+                    ui.icon_button(r.center(24.0, 24.0), g::PREV, tr("Previous"), Act::Media(soul_platform::media::Cmd::Prev));
+                });
+            }
             f.add(24.0, |ui, r| {
                 let b = r.center(24.0, 24.0);
                 ui.icon_button(b, if t.playing { g::PAUSE } else { g::PLAY }, if t.playing { tr("Pause") } else { tr("Play") }, Act::Media(soul_platform::media::Cmd::Toggle));
             });
-            f.gap(6.0);
-            f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
-            f.gap(14.0);
+            if t.can_next {
+                f.add(24.0, |ui, r| {
+                    ui.icon_button(r.center(24.0, 24.0), g::NEXT, tr("Next"), Act::Media(soul_platform::media::Cmd::Next));
+                });
+            }
+            f.gap(4.0);
+            f.add(24.0, |ui, r| ui.out.wave = Some((r.center(24.0, 20.0), music_color(st))));
+            pill_badge(f, st);
+            f.gap(12.0);
             // Subtle bottom progress hairline when duration is known.
-            if st.cfg.look.pill_progress && t.duration > 0.0 {
+            if t.duration > 0.0 {
                 let progress = (t.now() / t.duration).clamp(0.0, 1.0) as f32;
-                let total_w = f.x;
-                if let Some(ui) = &mut f.ui {
-                    let bar_w = (total_w - 36.0).max(0.0);
-                    if bar_w > 12.0 {
-                        let line = rect(18.0, PILL_H - 2.5, bar_w, 2.0);
-                        ui.p.fill(line, 1.0, c.track.alpha(0.35));
-                        ui.p.fill(rect(line.x, line.y, bar_w * progress, line.h), 1.0, music_color(st).alpha(0.85));
-                    }
-                }
+                pill_progress_bar(f, st, progress, music_color(st));
             }
         }
         Pill::Timer => {
@@ -1291,9 +1470,9 @@ fn pill(f: &mut Flow, st: &State) {
                 ui.p.ring(r.cx(), r.cy(), 12.0, 3.0, left / t.total.max(1) as f32, c.accent, c.track);
                 ui.p.icon(if t.focus { g::FOCUS } else { g::TIMER }, r, 11.0, c.dim);
             });
-            f.gap(10.0);
-            f.sized(&countdown(left.ceil() as i64), &countdown(t.total), 15.0, 600, c.text);
             f.gap(8.0);
+            f.sized(&countdown(left.ceil() as i64), &countdown(t.total), 15.0, 600, c.text);
+            f.gap(6.0);
             f.text(
                 if t.paused.is_some() {
                     tr("Paused")
@@ -1302,28 +1481,31 @@ fn pill(f: &mut Flow, st: &State) {
                 } else {
                     tr("Timer")
                 },
-                12.5,
+                12.0,
                 400,
                 c.dim,
             );
-            f.gap(10.0);
-            f.add(30.0, |ui, r| {
-                let r = r.center(30.0, 30.0);
-                let (gl, l) = if t.paused.is_some() { (g::PLAY, tr("Resume")) } else { (g::PAUSE, tr("Pause")) };
-                ui.icon_button(r, gl, l, Act::TimerPause);
-            });
             f.gap(8.0);
-            if st.cfg.look.pill_progress && t.total > 0 {
+            f.add(26.0, |ui, r| {
+                let (gl, l) = if t.paused.is_some() { (g::PLAY, tr("Resume")) } else { (g::PAUSE, tr("Pause")) };
+                ui.icon_button(r.center(26.0, 26.0), gl, l, Act::TimerPause);
+            });
+            f.gap(3.0);
+            f.add(34.0, |ui, r| {
+                let b = r.center(34.0, 24.0);
+                ui.p.fill(b, 12.0, c.track);
+                ui.center("+1m", b, 11.5, 600, c.text);
+                ui.spot(b, tr("Add 1 minute"), 12.0, Act::TimerAdd(60));
+            });
+            f.gap(3.0);
+            f.add(26.0, |ui, r| {
+                ui.icon_button(r.center(26.0, 26.0), g::STOP, tr("Stop"), Act::TimerStop);
+            });
+            pill_badge(f, st);
+            f.gap(10.0);
+            if t.total > 0 {
                 let progress = (1.0 - left / t.total as f32).clamp(0.0, 1.0);
-                let total_w = f.x;
-                if let Some(ui) = &mut f.ui {
-                    let bar_w = (total_w - 32.0).max(0.0);
-                    if bar_w > 12.0 {
-                        let line = rect(16.0, PILL_H - 2.5, bar_w, 2.0);
-                        ui.p.fill(line, 1.0, c.track.alpha(0.35));
-                        ui.p.fill(rect(line.x, line.y, bar_w * progress, line.h), 1.0, c.accent.alpha(0.85));
-                    }
-                }
+                pill_progress_bar(f, st, progress, c.accent);
             }
         }
         Pill::Toast => {
@@ -1398,14 +1580,26 @@ fn pill(f: &mut Flow, st: &State) {
         Pill::Next(i) => {
             let e = &st.events[i];
             let min = (e.start - st.now + 59) / 60;
-            f.gap(16.0);
+            let join_url = e.url.as_deref().filter(|u| soul_core::ics::is_safe_meeting_url(u));
+            f.gap(14.0);
             f.icon(g::CALENDAR, 15.0, c.accent);
-            f.gap(10.0);
-            let w = f.sh.measure(&e.title, 13.0, 600, None).0.min(210.0).ceil() + 1.0;
+            f.gap(8.0);
+            let title_cap = if join_url.is_some() { 150.0 } else { 190.0 };
+            let w = f.sh.measure(&e.title, 13.0, 600, None).0.min(title_cap).ceil() + 1.0;
             f.add(w, |ui, r| ui.text(&e.title, r, 13.0, 600, c.text));
             f.gap(8.0);
-            f.text(&if min > 0 { format!("{} {min} min", tr("in")) } else { tr("now").to_string() }, 12.5, 400, c.dim);
-            f.gap(18.0);
+            f.text(&if min > 0 { format!("{} {min} min", tr("in")) } else { tr("now").to_string() }, 12.0, 400, c.dim);
+            if let Some(url) = join_url {
+                let join_lbl = tr("Join");
+                let bw = (f.sh.measure(join_lbl, 12.0, 600, None).0.ceil() + 20.0).clamp(44.0, 66.0);
+                let url = url.to_string();
+                f.gap(8.0);
+                f.add(bw, |ui, r| {
+                    ui.button(r.center(bw, 26.0), None, join_lbl, Kind::Primary, Act::Url(url));
+                });
+            }
+            pill_badge(f, st);
+            f.gap(14.0);
         }
     }
 }
