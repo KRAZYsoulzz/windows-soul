@@ -235,8 +235,6 @@ pub struct App {
     last_config_save: Instant,
     /// Running Soul Beam LAN server handle (None when off).
     beam: Option<os::beam::BeamHandle>,
-    /// Running loopback bridge for Messenger Chat Heads (127.0.0.1:47891).
-    pub(crate) chat_bridge: Option<os::chat::ChatBridge>,
     /// Prior Windows Focus Assist level saved when a Focus timer starts, restored on stop/finish.
     pub(crate) focus_prior: Option<notify::FocusLevel>,
     quit: bool,
@@ -340,7 +338,6 @@ impl App {
             pins_were: vec![],
             last_config_save: Instant::now(),
             beam: None,
-            chat_bridge: None,
             focus_prior: None,
             quit: false,
         };
@@ -368,8 +365,6 @@ impl App {
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
         }
-        // Start the local loopback bridge for Facebook Messenger Chat Heads (zero config, 127.0.0.1 only).
-        a.chat_bridge = os::chat::start(a.link.post(Msg::Chat));
         Ok(a)
     }
 
@@ -751,17 +746,39 @@ impl App {
             }
             Tick::Game => {
                 let spec = self.st.cfg.feeds.sports_teams.trim().to_string();
-                let active = !spec.is_empty() && self.widget_active("sports");
-                if active {
-                    jobs::sports_games(&self.link, spec);
-                    let ms = if self.st.games.iter().any(|g| g.live) {
-                        45_000
-                    } else if self.st.games.iter().any(|g| g.today) {
-                        15 * 60_000
+                let league = self.st.sports_league.trim().to_string();
+                let widget_on = self.widget_active("sports");
+                let has_source = !spec.is_empty() || !league.is_empty();
+                if widget_on && has_source {
+                    if !spec.is_empty() {
+                        jobs::sports_games(&self.link, spec);
+                    }
+                    if !league.is_empty() {
+                        jobs::sports_league(&self.link, league);
+                    }
+                    // Refresh live NFL drive plays if the user has a live game expanded.
+                    if let Some(exp) = self.st.sports_expanded.as_deref() {
+                        if let Some(eid) = self
+                            .st
+                            .league_games
+                            .iter()
+                            .chain(self.st.games.iter())
+                            .find(|g| (g.event_id == exp || g.matchup == exp) && g.league == "NFL" && g.live && !g.event_id.is_empty())
+                            .map(|g| g.event_id.clone())
+                        {
+                            jobs::sports_drive(&self.link, eid);
+                        }
+                    }
+                    let any_live = self.st.games.iter().chain(self.st.league_games.iter()).any(|g| g.live);
+                    let any_today = self.st.games.iter().chain(self.st.league_games.iter()).any(|g| g.today);
+                    let ms = if any_live {
+                        15_000
+                    } else if any_today {
+                        60_000
                     } else {
-                        6 * 60 * 60_000
+                        30 * 60_000
                     };
-                    self.after(Tick::Game, ms);
+                    self.later(Tick::Game, ms);
                 } else if spec.is_empty() {
                     self.st.game = None;
                     self.st.games.clear();
@@ -1255,7 +1272,7 @@ impl App {
                     self.dirty |= topic::WEATHER | topic::VIEW;
                 }
                 for (key, url) in to_fetch {
-                    if self.st.chat_avatars_loading.insert(url.clone()) {
+                    if self.st.urls_loading.insert(url.clone()) {
                         let link = self.link.clone();
                         std::thread::Builder::new()
                             .name("sport-logo".into())
@@ -1276,6 +1293,10 @@ impl App {
             }
             Msg::LeagueGames(league, list) => {
                 if self.st.sports_league == league {
+                    // Preserve already-loaded scores if a background refresh hits a transient network error.
+                    if list.is_empty() && !self.st.league_games.is_empty() {
+                        return;
+                    }
                     let to_fetch: Vec<(String, String)> = list
                         .iter()
                         .flat_map(|g| [(format!("sport:{}:{}", g.league, g.away), g.away_logo.clone()), (format!("sport:{}:{}", g.league, g.home), g.home_logo.clone())])
@@ -1284,7 +1305,7 @@ impl App {
                     self.st.league_games = list;
                     self.dirty |= topic::WEATHER | topic::VIEW;
                     for (key, url) in to_fetch {
-                        if self.st.chat_avatars_loading.insert(url.clone()) {
+                        if self.st.urls_loading.insert(url.clone()) {
                             let link = self.link.clone();
                             std::thread::Builder::new()
                                 .name("sport-logo".into())
@@ -1477,14 +1498,6 @@ impl App {
                     self.say(tr("Update Drift Guard"), &format!("{drift_n} {}", tr("guarded tweaks were changed by Windows")));
                 }
                 self.dirty |= topic::VIEW;
-            }
-            Msg::Chat(ev) => self.chat_event(ev),
-            Msg::ChatAvatar(thread_id, bytes) => {
-                if let Ok(bmp) = os::image::decode(&bytes, 64) {
-                    let key = crate::views::chat::avatar_key(&thread_id);
-                    self.st.icons.borrow_mut().insert(key, Some(Bitmap::new(bmp.w, bmp.h, bmp.bgra)));
-                    self.dirty |= topic::ICONS | topic::VIEW;
-                }
             }
             Msg::Beam(ev) => match ev {
                 os::beam::BeamEvent::Started { url, token, .. } => {
@@ -2120,7 +2133,7 @@ impl App {
                 self.after(Tick::Hearth, 0);
             }
             What::Widget(Island::Sports) => {
-                self.after(Tick::Game, 0);
+                self.later(Tick::Game, 0);
             }
             What::Agents => {
                 self.after(Tick::Agents, 0);
@@ -2874,99 +2887,6 @@ impl App {
                 *g = self.beam_shared_data();
             }
         }
-    }
-
-    fn chat_event(&mut self, ev: os::chat::ChatEvent) {
-        match ev {
-            os::chat::ChatEvent::Sync(threads) => {
-                // Re-show a dismissed bubble if it now has unread messages.
-                for t in &threads {
-                    if t.unread > 0 {
-                        self.st.chat_dismissed.remove(&t.id);
-                    }
-                    if !t.avatar_url.is_empty() {
-                        self.fetch_chat_avatar(t.id.clone(), t.avatar_url.clone());
-                    }
-                }
-                self.st.chat_threads = threads;
-                self.dirty |= topic::VIEW | topic::ICONS | topic::APPS;
-            }
-            os::chat::ChatEvent::Message { thread_id, name, avatar_url, from_me, text, ts } => {
-                if !from_me {
-                    self.st.chat_dismissed.remove(&thread_id);
-                }
-                if let Some(t) = self.st.chat_threads.iter_mut().find(|x| x.id == thread_id) {
-                    if !name.is_empty() {
-                        t.name = name.clone();
-                    }
-                    if !avatar_url.is_empty() {
-                        t.avatar_url = avatar_url.clone();
-                    }
-                    if !from_me {
-                        t.unread = (t.unread + 1).min(99);
-                    }
-                    t.updated_at = ts;
-                    // Skip duplicate echo of our own optimistic send.
-                    let dup = from_me && t.messages.last().is_some_and(|m| m.from_me && m.text == text);
-                    if !dup {
-                        t.messages.push(os::chat::ChatMessage { from_me, text, ts });
-                        if t.messages.len() > 30 {
-                            let drop_n = t.messages.len() - 30;
-                            t.messages.drain(..drop_n);
-                        }
-                    }
-                } else {
-                    self.st.chat_threads.insert(
-                        0,
-                        os::chat::ChatThread {
-                            id: thread_id.clone(),
-                            name: if name.is_empty() { "Messenger".into() } else { name },
-                            avatar_url: avatar_url.clone(),
-                            unread: if from_me { 0 } else { 1 },
-                            messages: vec![os::chat::ChatMessage { from_me, text, ts }],
-                            updated_at: ts,
-                        },
-                    );
-                }
-                if !avatar_url.is_empty() {
-                    self.fetch_chat_avatar(thread_id, avatar_url);
-                }
-                self.dirty |= topic::VIEW | topic::ICONS | topic::APPS;
-            }
-            os::chat::ChatEvent::Ack { reply_id: _, ok, error } => {
-                if ok {
-                    self.st.chat_error = None;
-                } else if let Some(What::Chat(id)) = self.panel().cloned() {
-                    let msg = if error.is_empty() { "Could not send reply".into() } else { error };
-                    self.st.chat_error = Some((id, msg));
-                }
-                self.dirty |= topic::VIEW;
-            }
-            os::chat::ChatEvent::FocusTab => {
-                if let Some(w) = self.st.wins.iter().find(|w| w.title.to_ascii_lowercase().contains("facebook") || w.title.to_ascii_lowercase().contains("messenger")) {
-                    wins::activate(w.hwnd);
-                }
-            }
-        }
-    }
-
-    fn fetch_chat_avatar(&mut self, thread_id: String, url: String) {
-        if !url.starts_with("https://") && !url.starts_with("http://") {
-            return;
-        }
-        let key = crate::views::chat::avatar_key(&thread_id);
-        if self.st.icons.borrow().contains_key(&key) || !self.st.chat_avatars_loading.insert(url.clone()) {
-            return;
-        }
-        let link = self.link.clone();
-        std::thread::Builder::new()
-            .name("chat-avatar".into())
-            .spawn(move || {
-                if let Ok(bytes) = os::web::fetch(&url, 256 * 1024, |_| {}) {
-                    link.send(Msg::ChatAvatar(thread_id, bytes));
-                }
-            })
-            .ok();
     }
 }
 

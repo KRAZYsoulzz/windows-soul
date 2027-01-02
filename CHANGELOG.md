@@ -2,6 +2,17 @@
 
 What is under a version here becomes the text of its release, and what Windows Soul shows before it updates.
 
+## 0.6.6
+
+### Fixed
+
+- **Faster Live Sports Updates** — Active league tabs (`NFL`, `NBA`, `MLB`, `NHL`) now auto-refresh right alongside your favorite teams (including live NFL drive plays when expanded), live games poll every `15s` (down from `45s`), and scheduled games today poll every `60s` (down from `15m`). Hovering over the Sports tab also immediately cancels the old timer and avoids clearing scores on transient network hiccups.
+- **Next Game for All Favorite Teams** — Teams not on today's ESPN scoreboard now automatically fall back to ESPN's `nextEvent` team endpoint (cached 10 min) so every selected favorite team shows its upcoming game in the Favs tab.
+
+### Removed
+
+- **Messenger Chat Heads** — Removed the Messenger chat-heads extension bridge and floating bubble popover cleanly.
+
 ## 0.6.5
 
 ### Improved
