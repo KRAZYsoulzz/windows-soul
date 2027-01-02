@@ -751,17 +751,39 @@ impl App {
             }
             Tick::Game => {
                 let spec = self.st.cfg.feeds.sports_teams.trim().to_string();
-                let active = !spec.is_empty() && self.widget_active("sports");
-                if active {
-                    jobs::sports_games(&self.link, spec);
-                    let ms = if self.st.games.iter().any(|g| g.live) {
-                        45_000
-                    } else if self.st.games.iter().any(|g| g.today) {
-                        15 * 60_000
+                let league = self.st.sports_league.trim().to_string();
+                let widget_on = self.widget_active("sports");
+                let has_source = !spec.is_empty() || !league.is_empty();
+                if widget_on && has_source {
+                    if !spec.is_empty() {
+                        jobs::sports_games(&self.link, spec);
+                    }
+                    if !league.is_empty() {
+                        jobs::sports_league(&self.link, league);
+                    }
+                    // Refresh live NFL drive plays if the user has a live game expanded.
+                    if let Some(exp) = self.st.sports_expanded.as_deref() {
+                        if let Some(eid) = self
+                            .st
+                            .league_games
+                            .iter()
+                            .chain(self.st.games.iter())
+                            .find(|g| (g.event_id == exp || g.matchup == exp) && g.league == "NFL" && g.live && !g.event_id.is_empty())
+                            .map(|g| g.event_id.clone())
+                        {
+                            jobs::sports_drive(&self.link, eid);
+                        }
+                    }
+                    let any_live = self.st.games.iter().chain(self.st.league_games.iter()).any(|g| g.live);
+                    let any_today = self.st.games.iter().chain(self.st.league_games.iter()).any(|g| g.today);
+                    let ms = if any_live {
+                        15_000
+                    } else if any_today {
+                        60_000
                     } else {
-                        6 * 60 * 60_000
+                        30 * 60_000
                     };
-                    self.after(Tick::Game, ms);
+                    self.later(Tick::Game, ms);
                 } else if spec.is_empty() {
                     self.st.game = None;
                     self.st.games.clear();
@@ -1281,6 +1303,10 @@ impl App {
             }
             Msg::LeagueGames(league, list) => {
                 if self.st.sports_league == league {
+                    // Preserve already-loaded scores if a background refresh hits a transient network error.
+                    if list.is_empty() && !self.st.league_games.is_empty() {
+                        return;
+                    }
                     let to_fetch: Vec<(String, String)> = list
                         .iter()
                         .flat_map(|g| {
@@ -2126,7 +2152,7 @@ impl App {
                 self.after(Tick::Hearth, 0);
             }
             What::Widget(Island::Sports) => {
-                self.after(Tick::Game, 0);
+                self.later(Tick::Game, 0);
             }
             What::Agents => {
                 self.after(Tick::Agents, 0);

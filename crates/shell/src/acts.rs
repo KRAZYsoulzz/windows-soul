@@ -381,6 +381,7 @@ impl App {
                     if !league.is_empty() {
                         self.st.league_games.clear();
                         jobs::sports_league(&self.link, league);
+                        self.later(Tick::Game, 15_000);
                     }
                     self.dirty |= topic::WEATHER | topic::VIEW;
                 }
