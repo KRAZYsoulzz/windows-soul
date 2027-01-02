@@ -97,8 +97,6 @@ pub enum Msg {
     ShelfZipped(Result<(String, usize), String>),
     Tweaks(Vec<os::tweaks::TweakState>, Vec<(String, String, bool)>),
     Beam(os::beam::BeamEvent),
-    Chat(os::chat::ChatEvent),
-    ChatAvatar(String, Vec<u8>),
     SportLogo(String, Vec<u8>),
     LeagueGames(String, Vec<feeds::SportsGame>),
     GameDrive(String, String),
