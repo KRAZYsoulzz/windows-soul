@@ -2,6 +2,12 @@
 
 What is under a version here becomes the text of its release, and what Windows Soul shows before it updates.
 
+## 0.6.7
+
+### Fixed
+
+- **Accurate Team Colors & Logos on Upcoming Games** — `nextEvent` lookups now pull `/team/color` from the root ESPN team payload and fall back to `/team/logos/0/href` when `/team/logo` is absent. Fallback colors are now keyed by `(league, abbr)` so Dallas Stars (`NHL:DAL`) display Victory Green (`#20864c`) instead of Cowboys blue.
+
 ## 0.6.6
 
 ### Fixed
