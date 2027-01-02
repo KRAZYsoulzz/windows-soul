@@ -303,9 +303,7 @@ fn is_classic_audio_cod(cod: u32) -> bool {
 }
 
 fn classic_devices_cod() -> HashMap<u64, u32> {
-    use windows::Win32::System::LibraryLoader::{
-        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
-    };
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
     type FindFirst = unsafe extern "system" fn(*const BtSearch, *mut BtDevInfo) -> HANDLE;
     type FindNext = unsafe extern "system" fn(HANDLE, *mut BtDevInfo) -> BOOL;
     type FindClose = unsafe extern "system" fn(HANDLE) -> BOOL;
@@ -352,9 +350,7 @@ fn classic_devices_cod() -> HashMap<u64, u32> {
 /// matching by Bluetooth MAC address. Returns `true` only when a real service state change succeeded;
 /// otherwise opens Windows Bluetooth Settings and returns `false`.
 fn toggle_bluetooth_device(address: &str, name: &str, connect: bool) -> bool {
-    use windows::Win32::System::LibraryLoader::{
-        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
-    };
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
     type FindFirst = unsafe extern "system" fn(*const BtSearch, *mut BtDevInfo) -> HANDLE;
     type FindNext = unsafe extern "system" fn(HANDLE, *mut BtDevInfo) -> BOOL;
     type FindClose = unsafe extern "system" fn(HANDLE) -> BOOL;

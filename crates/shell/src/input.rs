@@ -39,6 +39,8 @@ pub enum Grab {
     /// An app being moved along the bar.
     App(String, isize),
     Island(Island),
+    /// A pinned tile or folder item being dragged inside Start.
+    StartPin(String),
     /// A window hanging on the pointer by its picture.
     Window,
 }
@@ -88,8 +90,8 @@ impl App {
         if self.screens[n].side == Side::Here || self.waiting(Tick::Reveal) || self.covered.contains(&self.screens[n].m.id) {
             return;
         }
-        let x = self.screens[n].point(self.last.0 - self.screens[n].m.x, 0).0;
-        self.screens[n].touched(&self.st, self.motion, x);
+        let pos = if self.st.cfg.bar.edge.vertical() { self.screens[n].point(0, self.last.1 - self.screens[n].m.y).1 } else { self.screens[n].point(self.last.0 - self.screens[n].m.x, 0).0 };
+        self.screens[n].touched(&self.st, self.motion, pos);
         self.after(Tick::Reveal, 30);
     }
     fn moved(&mut self, h: isize, x: i32, y: i32) {
@@ -120,13 +122,21 @@ impl App {
                 if *button != Button::Left {
                     return;
                 }
+                let axis_pos = if self.st.cfg.bar.edge.vertical() { y } else { x };
                 match (slot, drag.clone()) {
                     (Slot::Bar(Island::Apps), Some(key)) if far > APP_DRAG => {
                         let place = *place;
                         self.hide_tip();
                         self.feel(n, Slot::Bar(Island::Apps), place, None);
                         self.grab = Grab::App(key, h);
-                        self.drag_app(n, x);
+                        self.drag_app(n, axis_pos);
+                    }
+                    (Slot::Bar(Island::Pill), Some(key)) if far > APP_DRAG && self.panel() == Some(&What::Start) => {
+                        let place = *place;
+                        self.hide_tip();
+                        self.feel(n, Slot::Bar(Island::Pill), place, None);
+                        self.grab = Grab::StartPin(key.clone());
+                        self.drag_start_pin(n, &key, x, y);
                     }
                     (Slot::Bar(i), None) if far > ISLAND_DRAG && *i != Island::Pill && self.shown.panel.is_none() => {
                         let i = *i;
@@ -135,7 +145,7 @@ impl App {
                         self.squeeze(n, Slot::Bar(i), false);
                         self.feel(n, Slot::Bar(i), place, None);
                         self.grab = Grab::Island(i);
-                        self.drag_island(n, i, x);
+                        self.drag_island(n, i, axis_pos);
                     }
                     (Slot::Pop, None) if far > WINDOW_DRAG && matches!(self.panel(), Some(What::Windows(_))) => {
                         let (place, px, py) = (*place, *px, *py);
@@ -163,10 +173,18 @@ impl App {
                 let (f, slot) = (*f, *slot);
                 self.place_caret(n, slot, f, x, true);
             }
-            Grab::App(..) => self.drag_app(n, x),
+            Grab::App(..) => {
+                let pos = if self.st.cfg.bar.edge.vertical() { y } else { x };
+                self.drag_app(n, pos);
+            }
             Grab::Island(i) => {
                 let i = *i;
-                self.drag_island(n, i, x);
+                let pos = if self.st.cfg.bar.edge.vertical() { y } else { x };
+                self.drag_island(n, i, pos);
+            }
+            Grab::StartPin(key) => {
+                let key = key.clone();
+                self.drag_start_pin(n, &key, x, y);
             }
             Grab::Window => {}
         }
@@ -219,9 +237,10 @@ impl App {
         let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).map(|(s, p)| (win, s, p));
         self.pointer = at.map(|(x, y)| (win, x, y));
         let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _)));
+        let axis_of = |(x, y): (f32, f32)| if self.st.cfg.bar.edge.vertical() { y } else { x };
         if hit == self.hover {
-            if let (true, Some((x, _))) = (over_apps, at) {
-                self.screens[n].lens_to(x);
+            if let (true, Some(pt)) = (over_apps, at) {
+                self.screens[n].lens_to(&self.st, axis_of(pt));
             }
             return;
         }
@@ -234,7 +253,7 @@ impl App {
                     self.screens[k].lift(&self.st, i, false, self.motion);
                 }
                 if slot == Slot::Bar(Island::Apps) {
-                    self.screens[k].magnify(None, self.motion);
+                    self.screens[k].magnify(&self.st, None, self.motion);
                 }
             }
         }
@@ -244,7 +263,7 @@ impl App {
                 self.screens[n].lift(&self.st, i, true, self.motion);
             }
             if over_apps && !matches!(was, Some((w, Slot::Bar(Island::Apps), _)) if w == win) {
-                self.screens[n].magnify(at.map(|a| a.0), self.motion);
+                self.screens[n].magnify(&self.st, at.map(axis_of), self.motion);
             }
         }
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, r)| (s.clone(), r));
@@ -286,12 +305,12 @@ impl App {
     }
 
     /// What panel opens when resting on this bar spot.
-    fn hover_panel(&self, slot: Option<Slot>, act: Option<&Act>) -> Option<What> {
+    fn hover_panel(&self, monitor: isize, slot: Option<Slot>, act: Option<&Act>) -> Option<What> {
         if !matches!(slot, Some(Slot::Bar(_))) {
             return None;
         }
         match act? {
-            Act::App(id) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| What::Windows(t.id.clone())),
+            Act::App(id) => self.st.tasks_for(monitor).into_iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| What::Windows(t.id)),
             Act::Open(What::Shot) => Some(What::Shot),
             Act::Toggle(w)
                 if self.st.cfg.bar.hover_open
@@ -309,7 +328,8 @@ impl App {
         // Whoever has just called the bar is still looking for something, not pointing at it.
         let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
         let rest = if calling { 300 } else { 160 };
-        let target = self.hover_panel(hit.map(|h| h.1), spot.as_ref().map(|s| &s.0));
+        let mon = hit.and_then(|h| self.index(h.0)).map(|k| self.screens[k].m.id).unwrap_or(self.st.primary_monitor);
+        let target = self.hover_panel(mon, hit.map(|h| h.1), spot.as_ref().map(|s| &s.0));
         if self.soft {
             let over_it = matches!(hit, Some((_, s, _)) if s == Slot::Pop || matches!(s, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| crate::overlay::owns_panel(&p.what, i))));
             // Diagonal hover safe-corridor: while gliding from an island into its open popover,
@@ -363,7 +383,7 @@ impl App {
         }
         let Some((s, r)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
         let mon = self.screens[n].m.id;
-        if let Some(what) = self.hover_panel(Some(slot), Some(&s.act)) {
+        if let Some(what) = self.hover_panel(mon, Some(slot), Some(&s.act)) {
             if self.soft || self.shown.panel.is_none() {
                 self.open_soft(what, mon, r);
             }
@@ -510,6 +530,7 @@ impl App {
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
             Grab::App(id, _) => self.drop_app(n, &id),
+            Grab::StartPin(key) => self.drop_start_pin(&key),
             Grab::Island(..) => {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
@@ -537,6 +558,10 @@ impl App {
                 if let Some(n) = self.index(win) {
                     self.drop_app(n, &id);
                 }
+            }
+            Grab::StartPin(..) => {
+                self.st.start_drag = None;
+                self.dirty |= topic::VIEW;
             }
             Grab::Island(..) => {
                 self.shown.held = None;
@@ -610,19 +635,21 @@ impl App {
         }
     }
 
-    fn drag_app(&mut self, n: usize, x: f32) {
+    fn drag_app(&mut self, n: usize, pos: f32) {
         let Grab::App(id, _) = &self.grab else { return };
         let id = id.clone();
         let scale = self.screens[n].scale;
+        let vertical = self.st.cfg.bar.edge.vertical();
         let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Apps), |_, s| {
             s.page.held = Some(id.clone());
-            s.page.carry(&id, x - s.rect.x, scale)
+            let local = if vertical { pos - s.rect.y } else { pos - s.rect.x };
+            s.page.carry(&id, local, scale, vertical)
         });
         // The others make room.
         let Some(s) = self.screens[n].surface(Slot::Bar(Island::Apps)) else { return };
-        let centres: Vec<(String, f32)> = s.page.out.spots.iter().filter_map(|p| Some((p.drag.clone()?, p.r.cx() + s.rect.x))).collect();
+        let centres: Vec<(String, f32)> = s.page.out.spots.iter().filter_map(|p| Some((p.drag.clone()?, if vertical { p.r.cy() + s.rect.y } else { p.r.cx() + s.rect.x }))).collect();
         let Some(from) = centres.iter().position(|c| c.0 == id) else { return };
-        let to = drop_index(&centres.iter().map(|c| c.1).collect::<Vec<_>>(), from, x);
+        let to = drop_index(&centres.iter().map(|c| c.1).collect::<Vec<_>>(), from, pos);
         if to != from {
             let place = |st: &State, k: &str| st.order.iter().position(|o| o == k);
             if let (Some(a), Some(b)) = (place(&self.st, &id), place(&self.st, &centres[to].0)) {
@@ -639,17 +666,136 @@ impl App {
             self.set(|c| c.bar.pins = Some(pins));
         }
     }
-    fn drag_island(&mut self, n: usize, i: Island, x: f32) {
-        self.shown.held = Some((i, x));
+    fn drag_island(&mut self, n: usize, i: Island, pos: f32) {
+        self.shown.held = Some((i, pos));
         self.dirty |= topic::VIEW;
-        // The first island to the right of the pointer comes after it.
-        let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
+        let vertical = self.st.cfg.bar.edge.vertical();
+        // The first island after the pointer along the bar axis comes after it.
+        let next = self.screens[n]
+            .bar
+            .iter()
+            .filter(|b| b.0 != i && (if vertical { b.1.rect.cy() } else { b.1.rect.cx() }) > pos)
+            .min_by(|a, b| if vertical { a.1.rect.y.total_cmp(&b.1.rect.y) } else { a.1.rect.x.total_cmp(&b.1.rect.x) })
+            .map(|b| b.0);
         let mut order = self.st.cfg.bar.order.clone();
         order.retain(|o| *o != i);
         let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
         order.insert(at, i);
         if order != self.st.cfg.bar.order {
             self.set(|c| c.bar.order = order);
+        }
+    }
+
+    fn drag_start_pin(&mut self, n: usize, key: &str, x: f32, y: f32) {
+        let Some(s) = self.screens[n].surface(Slot::Bar(Island::Pill)) else { return };
+        let spots = s.page.body_drag_spots();
+        let (lx, ly) = (x - s.rect.x, y - s.rect.y);
+        let top_spots: Vec<(&str, Rect)> = spots.iter().filter_map(|(k, r)| Some((k.strip_prefix("pin:")?, *r))).collect();
+        let folder_spots: Vec<(&str, Rect)> = spots.iter().filter_map(|(k, r)| Some((k.strip_prefix("in:")?, *r))).collect();
+
+        let target = if let Some(drag_entry) = key.strip_prefix("pin:") {
+            let drag_is_folder = soul_core::start_pins::folder_id(drag_entry).is_some();
+            let mut found = None;
+            for (idx, (entry, r)) in top_spots.iter().enumerate() {
+                if r.contains(lx, ly) {
+                    let mid_band = lx >= r.x + r.w * 0.22 && lx <= r.right() - r.w * 0.22;
+                    if !drag_is_folder && *entry != drag_entry && mid_band {
+                        found = Some(StartDrop::Group((*entry).to_string()));
+                    } else {
+                        let to = if lx > r.cx() { (idx + 1).min(top_spots.len().saturating_sub(1)) } else { idx };
+                        found = Some(StartDrop::Reorder(to));
+                    }
+                    break;
+                }
+            }
+            found
+        } else if let Some(rest) = key.strip_prefix("in:") {
+            let (fid, _) = rest.split_once(':').unwrap_or(("", ""));
+            let own_folder_entry = soul_core::start_pins::folder_entry(fid);
+            let mut found = None;
+            for (idx, (entry, r)) in top_spots.iter().enumerate() {
+                if r.contains(lx, ly) {
+                    let mid_band = lx >= r.x + r.w * 0.22 && lx <= r.right() - r.w * 0.22;
+                    if *entry != own_folder_entry && mid_band {
+                        found = Some(StartDrop::Group((*entry).to_string()));
+                    } else {
+                        found = Some(StartDrop::Extract(Some(idx)));
+                    }
+                    break;
+                }
+            }
+            if found.is_none() {
+                // If dragged outside all tiles of the open folder, offer extraction back to the main grid.
+                let over_own_folder = folder_spots.iter().any(|(_, r)| r.contains(lx, ly));
+                if !over_own_folder {
+                    found = Some(StartDrop::Extract(None));
+                }
+            }
+            found
+        } else {
+            None
+        };
+
+        let next = Some(StartDrag { key: key.to_string(), target });
+        if self.st.start_drag != next {
+            self.st.start_drag = next;
+            self.dirty |= topic::VIEW;
+        }
+    }
+
+    fn drop_start_pin(&mut self, key: &str) {
+        let drag = self.st.start_drag.take();
+        self.dirty |= topic::VIEW;
+        let Some(target) = drag.and_then(|d| d.target) else { return };
+        let mut pins = crate::views::start::pinned(&self.st);
+        let mut folders = self.st.cfg.bar.start_folders.clone();
+        let mut opened_folder: Option<String> = None;
+        let mut changed = false;
+
+        if let Some(drag_entry) = key.strip_prefix("pin:") {
+            match target {
+                StartDrop::Reorder(to) => {
+                    changed = soul_core::start_pins::reorder(&mut pins, drag_entry, to);
+                }
+                StartDrop::Group(target_entry) => {
+                    if let Some(fid) = soul_core::start_pins::group_into_folder(&mut pins, &mut folders, drag_entry, &target_entry, tr("Folder")) {
+                        opened_folder = Some(fid);
+                        changed = true;
+                    }
+                }
+                StartDrop::Extract(_) => {}
+            }
+        } else if let Some(rest) = key.strip_prefix("in:") {
+            if let Some((fid, app_id)) = rest.split_once(':') {
+                match target {
+                    StartDrop::Group(target_entry) => {
+                        if let Some(new_fid) = soul_core::start_pins::group_into_folder(&mut pins, &mut folders, app_id, &target_entry, tr("Folder")) {
+                            opened_folder = Some(new_fid);
+                            changed = true;
+                        }
+                    }
+                    StartDrop::Extract(at) => {
+                        changed = soul_core::start_pins::extract_from_folder(&mut pins, &mut folders, fid, app_id, at);
+                        if changed && self.st.start_folder.as_deref() == Some(fid) && !folders.iter().any(|f| f.id == fid) {
+                            self.st.start_folder = None;
+                        }
+                    }
+                    StartDrop::Reorder(_) => {}
+                }
+            }
+        }
+
+        if changed {
+            if let Some(fid) = opened_folder {
+                if let Some(name) = folders.iter().find(|f| f.id == fid).map(|f| f.name.clone()) {
+                    self.st.start_folder = Some(fid);
+                    self.st.drafts.insert(Field::FolderName, TextBox::new(&name));
+                }
+            }
+            self.set(|c| {
+                c.bar.start_pins = Some(pins);
+                c.bar.start_folders = folders;
+            });
         }
     }
 

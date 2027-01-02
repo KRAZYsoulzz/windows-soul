@@ -418,9 +418,7 @@ mod tests {
         exec(c"CREATE TABLE NotificationHandler (RecordId INTEGER PRIMARY KEY, PrimaryId TEXT)");
         exec(c"CREATE TABLE Notification (Id INTEGER, HandlerId INTEGER, Type TEXT, Payload BLOB, ArrivalTime INT64)");
         exec(c"INSERT INTO NotificationHandler VALUES (1, 'com.squirrel.Discord.Discord')");
-        exec(
-            c"INSERT INTO Notification VALUES (10, 1, 'badge', '<badge value=\"3\"/>', 133000000000000000)",
-        );
+        exec(c"INSERT INTO Notification VALUES (10, 1, 'badge', '<badge value=\"3\"/>', 133000000000000000)");
         exec(
             c"INSERT INTO Notification VALUES (11, 1, 'toast', '<toast><visual><binding template=\"ToastGeneric\"><text>Dak</text><text>Putt night at 7?</text></binding></visual></toast>', 133000000010000000)",
         );

@@ -81,11 +81,17 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             v.extend(run.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             v.push(None);
             v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
+            if let Some(fid) = st.cfg.bar.start_folders.iter().find(|f| f.apps.iter().any(|a| a == id)).map(|f| f.id.clone()) {
+                v.push(i(g::FOLDER, tr("Remove from folder"), Act::StartFolderExtract(fid, id.clone())));
+            }
             if !gone.is_empty() {
                 v.push(None);
                 v.extend(gone.into_iter().map(|(glyph, label, act)| bad(glyph, label, act)));
             }
             v
+        }
+        Menu::StartFolder(fid) => {
+            vec![i(g::EDIT, tr("Rename folder"), Act::StartFolderRename(fid.clone())), i(g::FOLDER, tr("Ungroup folder"), Act::StartFolderUngroup(fid.clone()))]
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.

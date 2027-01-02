@@ -13,6 +13,8 @@ use soul_core::{rect, Rect};
 
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
+/// Width of the bar when docked vertically on the Left or Right edge.
+pub const V_W: f32 = 48.0;
 pub const SLOT: f32 = 42.0;
 const ICON: f32 = 26.0;
 /// The sprite of the mark, among those of the apps.
@@ -55,7 +57,38 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
     }
 }
 
+/// Lays things out top to bottom inside a vertical island. Without a painter it only measures.
+struct VFlow<'u, 'a, 'p> {
+    ui: Option<&'u mut Ui<'a, 'p>>,
+    c: Palette,
+    y: f32,
+    w: f32,
+}
+impl<'a, 'p> VFlow<'_, 'a, 'p> {
+    fn add(&mut self, h: f32, f: impl FnOnce(&mut Ui<'a, 'p>, Rect)) {
+        let r = rect(0.0, self.y, self.w, h);
+        if let Some(ui) = &mut self.ui {
+            f(ui, r);
+        }
+        self.y += h;
+    }
+    fn gap(&mut self, h: f32) {
+        self.y += h;
+    }
+    fn text(&mut self, s: &str, h: f32, size: f32, weight: u16, col: Color) {
+        self.add(h, |ui, r| ui.center(s, r.inset(2.0, 0.0), size, weight, col));
+    }
+    fn icon(&mut self, glyph: char, h: f32, size: f32, col: Color) {
+        self.add(h, |ui, r| ui.p.icon(glyph, r, size, col));
+    }
+}
+
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
+    if st.cfg.bar.edge.vertical() {
+        let mut f = VFlow { ui: None, c: st.pal, y: 0.0, w: V_W };
+        island_vertical(&mut f, st, ctx, i);
+        return (V_W, f.y.ceil().max(V_W));
+    }
     let h = if i == Island::Pill { pill_height(st) } else { H };
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
     island(&mut f, st, ctx, i);
@@ -68,18 +101,34 @@ fn pill_height(st: &State) -> f32 {
     }
 }
 pub fn draw(ui: &mut Ui, i: Island) {
-    let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
+    let (st, ctx, c, area) = (ui.st, ui.ctx, ui.c, ui.p.area());
     let sh = ui.p.shared();
     if let Some(whole) = whole(st, i) {
         let a = ui.p.area();
-        let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
+        let s = ui.spot(a, &whole.0, (a.w.min(a.h) / 2.0).min(24.0), whole.1);
         s.alt = if i.fixed() { Act::Open(What::Menu(Menu::Bar)) } else { Act::Open(What::Menu(Menu::BarIsland(i))) };
         s.detail = detail(st, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
-        s.tip = if matches!(i, Island::Card(_)) || (i == Island::Ai && st.cfg.ai.detail == Detail::Rings) { (!s.detail.is_empty()).then(|| s.detail.clone()) } else { None };
+        s.tip = if matches!(i, Island::Card(_)) || (i == Island::Ai && st.cfg.ai.detail == Detail::Rings) {
+            if !s.detail.is_empty() {
+                Some(s.detail.clone())
+            } else if st.cfg.bar.edge.vertical() {
+                Some(whole.0.clone())
+            } else {
+                None
+            }
+        } else if st.cfg.bar.edge.vertical() {
+            Some(if s.detail.is_empty() { whole.0.clone() } else { format!("{}: {}", whole.0, s.detail) })
+        } else {
+            None
+        };
     }
-    island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h }, st, ctx, i);
+    if st.cfg.bar.edge.vertical() {
+        island_vertical(&mut VFlow { ui: Some(ui), c, y: 0.0, w: area.w }, st, ctx, i);
+    } else {
+        island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h: area.h }, st, ctx, i);
+    }
 }
 
 /// What an island says, in words.
@@ -387,7 +436,6 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::Board => Some((tr("Widgets").to_string(), Act::Toggle(What::Board))),
-        Island::Card("chat") => None,
         Island::Card(id) => {
             let name = soul_core::widgets::find(id).map_or(id, |s| tr(s.name)).to_string();
             Some((name, Act::Toggle(super::catalog::open_target(id))))
@@ -1043,6 +1091,7 @@ pub fn level_color(c: &Palette, level: u8) -> Color {
 
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let c = f.c;
+    let tasks = st.tasks_for(ctx.monitor);
     f.gap(5.0);
     f.add(SLOT, |ui, r| {
         let a = r.center(36.0, 32.0);
@@ -1051,8 +1100,8 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         s.alt = Act::Open(What::Menu(Menu::Power));
         s.pic = Some(START.into());
     });
-    let n = st.tasks.len().min(ctx.apps);
-    for t in &st.tasks[..n] {
+    let n = tasks.len().min(ctx.apps);
+    for t in &tasks[..n] {
         f.add(SLOT, |ui, r| {
             let name = st.app_name(&t.id);
             let on = t.windows.contains(&st.active);
@@ -1100,11 +1149,318 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             }
         });
     }
-    if n < st.tasks.len() {
+    if n < tasks.len() {
         f.add(SLOT, |ui, r| {
-            let alert = st.tasks[n..].iter().any(|t| st.alert(t));
+            let alert = tasks[n..].iter().any(|t| st.alert(t));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
             ui.spot(r.center(36.0, 32.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
+        });
+    }
+    f.gap(5.0);
+}
+
+/// Compact vertical island rendering for Left and Right dock edges.
+fn island_vertical(f: &mut VFlow, st: &State, ctx: Ctx, i: Island) {
+    let c = f.c;
+    let day = Date::of(st.now);
+    match i {
+        Island::Apps => apps_vertical(f, st, ctx),
+        Island::Status => {
+            f.gap(6.0);
+            let chunk = |f: &mut VFlow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut VFlow)| {
+                let from = f.y;
+                f.gap(5.0);
+                draw(f);
+                f.gap(5.0);
+                let r = rect(4.0, from, f.w - 8.0, f.y - from);
+                if let Some(ui) = &mut f.ui {
+                    let s = ui.spot(r, label, 14.0, act);
+                    s.alt = Act::Open(What::Menu(Menu::Bar));
+                    s.detail = detail;
+                }
+            };
+            if let Some(w) = &st.weather {
+                chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
+                    f.text(sky_glyph(w.sky, w.day), 18.0, 13.0, 400, c.text);
+                    f.text(&degrees(st, w.temp), 15.0, 11.0, 600, c.text);
+                });
+            }
+            let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
+            chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
+                f.icon(net_glyph(st), 20.0, 14.0, if st.net.online { c.text } else { c.dim });
+                f.icon(volume_glyph(st), 20.0, 14.0, if st.sound.muted { c.dim } else { c.text });
+                if let Some(b) = &st.battery {
+                    f.icon(battery_glyph(b), 18.0, 15.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
+                    f.text(&format!("{}%", b.percent), 14.0, 10.5, 500, c.dim);
+                }
+            });
+            let time = st.clock(minutes(st.now));
+            let now = soul_core::i18n::long_date(day) + ", " + &time;
+            chunk(f, tr("Home"), now, Act::Toggle(What::Home), &mut |f| {
+                f.text(&time, 16.0, 11.5, 600, c.text);
+                f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 14.0, 10.0, 400, c.dim);
+            });
+            f.gap(6.0);
+        }
+        Island::Pill => {
+            f.gap(8.0);
+            match st.pill() {
+                Pill::Media => {
+                    let accent = music_color(st);
+                    f.add(32.0, |ui, r| {
+                        let art = r.center(30.0, 30.0);
+                        match &st.cover {
+                            Some((_, b, _)) => ui.p.image(b, art, 9.0, 1.0),
+                            None => ui.p.fill(art, 9.0, accent.alpha(0.28)),
+                        }
+                        if st.track.as_ref().is_some_and(|t| t.playing) {
+                            ui.p.circle(art.right() - 4.0, art.bottom() - 4.0, 3.2, accent);
+                        }
+                    });
+                }
+                Pill::Timer => {
+                    let left = st.timer.as_ref().map_or(0, |t| t.left().as_secs() as i64);
+                    f.icon(g::TIMER, 20.0, 14.0, c.accent);
+                    f.text(&countdown(left), 14.0, 10.0, 600, c.text);
+                }
+                Pill::Volume => {
+                    f.icon(volume_glyph(st), 20.0, 15.0, if st.sound.muted { c.dim } else { c.accent });
+                    f.text(&percent(st.sound.volume), 14.0, 10.5, 600, c.text);
+                }
+                Pill::Toast => {
+                    f.icon(g::BELL, 24.0, 15.0, c.accent);
+                }
+                Pill::Code => {
+                    f.icon(g::KEY, 20.0, 14.0, c.accent);
+                    f.text("2FA", 14.0, 10.0, 600, c.text);
+                }
+                Pill::Shot => {
+                    f.icon(g::CAMERA, 24.0, 15.0, c.accent);
+                }
+                Pill::Agents => {
+                    let waits = st.busy_agents().iter().any(|a| a.phase.waits());
+                    f.icon(g::BOLT, 24.0, 15.0, if waits { c.warn } else { c.accent });
+                }
+                Pill::Next(_) => {
+                    f.icon(g::CALENDAR, 24.0, 15.0, c.accent);
+                }
+                Pill::Idle => {
+                    f.add(32.0, |ui, r| {
+                        ui.p.circle(r.cx(), r.cy(), 5.0, c.accent);
+                    });
+                }
+            }
+            f.gap(8.0);
+        }
+        Island::Memory => {
+            let s = &st.stats;
+            let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
+            v_gauge(f, v, g::MEMORY, &percent(v));
+        }
+        Island::Cpu => {
+            let v = st.stats.cpu;
+            v_gauge(f, v, g::CPU, &percent(v));
+        }
+        Island::Gpu => {
+            let s = &st.stats;
+            let v = if s.vram_total > 0 { s.vram_used as f32 / s.vram_total as f32 } else { s.gpu };
+            v_gauge(f, v, g::GPU, &percent(s.gpu));
+        }
+        Island::Disk => {
+            let d = st.stats.disks.first().cloned().unwrap_or_default();
+            let v = if d.total > 0 { 1.0 - d.free as f32 / d.total as f32 } else { 0.0 };
+            v_gauge(f, v, g::DISK, &percent(v));
+        }
+        Island::Network => {
+            f.gap(7.0);
+            f.icon(g::NETWORK, 20.0, 14.0, c.accent);
+            f.text(&format!("↓{}", short_speed(st.stats.down)), 14.0, 9.5, 600, c.text);
+            f.gap(7.0);
+        }
+        Island::Ai => {
+            f.gap(8.0);
+            let cfg = &st.cfg.ai;
+            if on_bar(st).next().is_some() {
+                f.add(28.0, |ui, r| {
+                    for (idx, (_, w)) in on_bar(st).take(3).enumerate() {
+                        let v = w.used / 100.0;
+                        ui.p.ring(r.cx(), r.cy(), 10.6 - 3.7 * idx as f32, 2.3, cfg.shown(v), if v > 0.8 { load_color(&c, v) } else { c.dim }, load_track(&c, v));
+                    }
+                });
+            } else {
+                f.icon(g::BOLT, 24.0, 15.0, c.dim);
+            }
+            f.gap(8.0);
+        }
+        Island::Hearth => {
+            f.gap(8.0);
+            f.icon(g::HOME, 22.0, 15.0, c.accent);
+            if let Some(h) = &st.hearth {
+                let todo = h.chores.iter().filter(|x| !x.done).count();
+                if todo > 0 {
+                    f.text(&todo.to_string(), 14.0, 10.5, 600, c.text);
+                }
+            }
+            f.gap(8.0);
+        }
+        Island::Sports => {
+            f.gap(8.0);
+            let live = st.game.as_ref().is_some_and(|g| g.live);
+            f.icon(g::TROPHY, 24.0, 15.0, if live { c.good } else { c.dim });
+            f.gap(8.0);
+        }
+        Island::Github => {
+            let today = st.github.iter().find(|d| d.0 == day).map_or(0, |d| d.2);
+            f.gap(7.0);
+            f.icon(g::CODE, 20.0, 14.0, c.dim);
+            f.text(&today.to_string(), 14.0, 10.5, 600, c.text);
+            f.gap(7.0);
+        }
+        Island::ScreenTime => {
+            f.gap(7.0);
+            f.icon(g::CLOCK, 20.0, 14.0, c.dim);
+            f.text(&span(st.screen.total(day)), 14.0, 9.5, 600, c.text);
+            f.gap(7.0);
+        }
+        Island::Wallpaper => {
+            f.gap(6.0);
+            f.add(36.0, |ui, r| {
+                let pic = r.center(34.0, 34.0);
+                match &st.wallpaper {
+                    Some(b) => ui.p.image(b, pic, 12.0, 1.0),
+                    None => ui.p.fill(pic, 12.0, c.track),
+                }
+            });
+            f.gap(6.0);
+        }
+        Island::Board => {
+            f.gap(8.0);
+            f.icon(g::BOARD, 28.0, 16.0, c.text);
+            f.gap(8.0);
+        }
+        Island::Card(id) => {
+            f.gap(8.0);
+            let (gl, col) = match id {
+                "audio-mixer" => (volume_glyph(st), if st.sound.muted { c.dim } else { c.accent }),
+                "beam" => (g::CAST, if st.beam_url.is_some() { c.good } else { c.dim }),
+                "drop-shelf" => (g::STASH, if !st.shelf.items.is_empty() { c.accent } else { c.dim }),
+                "totp" => (g::KEY, c.accent),
+                "updates" => (g::DOWNLOAD, if !st.app_updates.is_empty() { c.accent } else { c.dim }),
+                "tweaks" => (g::SHIELD, if !st.tweaks_drifted.is_empty() { c.warn } else { c.accent }),
+                "soundscape" => (g::HEADPHONES, if st.ambient != soul_platform::ambient::Soundscape::Off { c.accent } else { c.dim }),
+                "display" => (g::MONITOR, c.dim),
+                "color-studio" => (g::PICKER, c.accent),
+                "pomodoro" => (g::FOCUS, if st.timer.is_some() { c.accent } else { c.dim }),
+                "weather" => (g::SUN, c.accent),
+                "clipboard" => (g::STASH, c.dim),
+                "desktops" => (g::APPS, c.dim),
+                "dev-ports" => (g::CODE, if !st.dev_ports.is_empty() { c.accent } else { c.dim }),
+                "ai-agents" => (g::BOLT, if st.busy_agents().iter().any(|a| a.phase.waits()) { c.warn } else { c.accent }),
+                "battery" => (st.battery.as_ref().map_or(g::BOLT, battery_glyph), c.text),
+                "media" => (if st.track.as_ref().is_some_and(|t| t.playing) { g::PAUSE } else { g::PLAY }, c.accent),
+                "todo" => (g::TODO, c.accent),
+                "quick-toggles" => (g::SETTINGS, c.accent),
+                "window-rescue" => (g::WINDOW, c.accent),
+                "clock" => (g::CLOCK, c.accent),
+                "scratchpad" => (g::NOTE, c.accent),
+                "calendar" => (g::CALENDAR, c.accent),
+                "snippets" => (g::TEXT, c.accent),
+                _ => (g::BOARD, c.accent),
+            };
+            f.icon(gl, 28.0, 15.0, col);
+            f.gap(8.0);
+        }
+    }
+}
+
+fn v_gauge(f: &mut VFlow, v: f32, glyph: char, label: &str) {
+    let c = f.c;
+    f.gap(7.0);
+    f.add(24.0, |ui, r| {
+        ui.p.ring(r.cx(), r.cy(), 10.5, 2.3, v, load_color(&c, v), c.track);
+        ui.p.icon(glyph, r, 9.5, c.dim);
+    });
+    f.text(label, 14.0, 10.0, 600, c.text);
+    f.gap(6.0);
+}
+
+fn short_speed(v: f64) -> String {
+    if v >= 1_048_576.0 {
+        format!("{:.0}M", v / 1_048_576.0)
+    } else if v >= 1024.0 {
+        format!("{:.0}K", v / 1024.0)
+    } else {
+        format!("{:.0}B", v)
+    }
+}
+
+fn apps_vertical(f: &mut VFlow, st: &State, ctx: Ctx) {
+    let c = f.c;
+    let left = st.cfg.bar.edge == soul_core::config::Edge::Left;
+    let tasks = st.tasks_for(ctx.monitor);
+    f.gap(5.0);
+    f.add(SLOT, |ui, r| {
+        let a = r.center(36.0, 36.0);
+        ui.out.sprites.push(Sprite { key: START.into(), r: a.center(ICON, ICON), draw: Drawn::Mark, magnify: true });
+        let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
+        s.alt = Act::Open(What::Menu(Menu::Power));
+        s.pic = Some(START.into());
+    });
+    let n = tasks.len().min(ctx.apps);
+    for t in &tasks[..n] {
+        f.add(SLOT, |ui, r| {
+            let name = st.app_name(&t.id);
+            let on = t.windows.contains(&st.active);
+            let alert = st.alert(t);
+            let unread = st.unread_for(&t.id);
+            let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows", ["okno", "okna", "okien"])) };
+            let tip = if unread > 0 { format!("{name}{open} ({unread} unread)") } else { format!("{name}{open}") };
+            let s = ui.spot(r.center(36.0, 38.0), &tip, 11.0, Act::App(t.id.clone()));
+            s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
+            s.tip = Some(if unread > 0 { format!("{name} ({unread})") } else { name.clone() });
+            s.drag = Some(t.id.clone());
+            s.pic = s.drag.clone();
+            let icon = rect(r.cx() - ICON / 2.0, r.cy() - ICON / 2.0, ICON, ICON);
+            let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
+            let draw = match ui.st.icon(key) {
+                Some(b) => Drawn::Icon(b, 1.0),
+                None => Drawn::Letter(name),
+            };
+            ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
+            if unread > 0 {
+                let txt = if unread > 9 { "9+".into() } else { unread.to_string() };
+                let bw = if unread > 9 { 18.0 } else { 14.0 };
+                let badge = rect(r.right() - bw + 1.0, r.y + 1.0, bw, 14.0);
+                ui.out.sprites.push(Sprite { key: format!("badge:{}", t.id), r: badge, draw: Drawn::Badge(txt, c.bad, c.on_accent), magnify: false });
+            }
+            if !t.windows.is_empty() {
+                let h = if on {
+                    16.0
+                } else if t.windows.len() > 1 {
+                    9.0
+                } else {
+                    4.0
+                };
+                let col = if alert {
+                    c.warn
+                } else if on {
+                    c.accent
+                } else {
+                    c.faint
+                };
+                let dx = if left { 2.5 } else { r.right() - 5.9 };
+                ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(dx, r.cy() - h / 2.0, 3.4, h), draw: Drawn::Dot(col), magnify: false });
+                if unread == 0 && st.has_topmost(t) {
+                    ui.out.sprites.push(Sprite { key: format!("pin:{}", t.id), r: rect(r.right() - 9.0, r.y + 4.0, 5.0, 5.0), draw: Drawn::Dot(c.accent2), magnify: false });
+                }
+            }
+        });
+    }
+    if n < tasks.len() {
+        f.add(SLOT, |ui, r| {
+            let alert = tasks[n..].iter().any(|t| st.alert(t));
+            ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
+            ui.spot(r.center(36.0, 36.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
         });
     }
     f.gap(5.0);

@@ -479,13 +479,14 @@ impl Page {
                     }
                     if fresh {
                         // It stands on the edge of the screen; the mark turns around its middle.
-                        let ground = if s.draw == Drawn::Mark { r.h / 2.0 } else { self.ground(cx, r.h) };
-                        l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 })?;
+                        let (gx, gy) = if s.draw == Drawn::Mark { (r.w / 2.0, r.h / 2.0) } else { self.ground_point(cx, r.w, r.h) };
+                        l.visual.SetCenterPoint(Vector3 { X: gx, Y: gy, Z: 0.0 })?;
                     }
                     if fresh && s.magnify {
-                        holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: self.ground(cx, r.h), Z: 0.0 })?;
+                        let (gx, gy) = self.ground_point(cx, r.w, r.h);
+                        holder.SetCenterPoint(Vector3 { X: gx, Y: gy, Z: 0.0 })?;
                         if cx.st.cfg.bar.magnify && !cx.motion.reduced {
-                            cx.lens.attach(&holder.cast()?, 92.0 * k, GROWTH)?;
+                            cx.lens.attach_axis(&holder.cast()?, 92.0 * k, GROWTH, cx.st.cfg.bar.edge.vertical())?;
                         }
                     }
                     if self.held.as_deref() != Some(&s.key) {
@@ -516,26 +517,35 @@ impl Page {
         self.out.sprites = list;
         Ok(())
     }
-    /// Put a held sprite under the pointer.
-    pub fn carry(&self, key: &str, x: f32, k: f32) -> Result<()> {
+    /// Put a held sprite under the pointer along the bar's main axis.
+    pub fn carry(&self, key: &str, pos: f32, k: f32, vertical: bool) -> Result<()> {
         if let Some((l, s)) = self.sprites.get(key).and_then(|l| Some((l.pic.as_ref()?, &l.sprite))) {
-            glide(&l.0, ((x - s.r.w / 2.0) * k).round(), (s.r.y * k).round(), None)?;
+            if vertical {
+                glide(&l.0, (s.r.x * k).round(), ((pos - s.r.h / 2.0) * k).round(), None)?;
+            } else {
+                glide(&l.0, ((pos - s.r.w / 2.0) * k).round(), (s.r.y * k).round(), None)?;
+            }
         }
         Ok(())
     }
 
     /// The side of a picture that is towards the edge of the screen.
-    fn ground(&self, cx: &Cx, h: f32) -> f32 {
-        if cx.st.cfg.bar.edge == Edge::Bottom {
-            h
-        } else {
-            0.0
+    fn ground_point(&self, cx: &Cx, w: f32, h: f32) -> (f32, f32) {
+        match cx.st.cfg.bar.edge {
+            Edge::Bottom => (w / 2.0, h),
+            Edge::Top => (w / 2.0, 0.0),
+            Edge::Left => (0.0, h / 2.0),
+            Edge::Right => (w, h / 2.0),
         }
     }
     /// Let a picture feel what happened to it.
     pub fn poke(&self, cx: &Cx, key: &str, p: Poke) -> Result<()> {
         let Some((_, l)) = self.sprites.get(key).and_then(|l| l.pic.as_ref()) else { return Ok(()) };
-        let up = if cx.st.cfg.bar.edge == Edge::Bottom { cx.scale } else { -cx.scale };
+        let up = match cx.st.cfg.bar.edge {
+            Edge::Bottom => cx.scale,
+            Edge::Top => -cx.scale,
+            Edge::Left | Edge::Right => cx.scale * 0.6,
+        };
         let v: Visual = l.visual.cast()?;
         match p {
             _ if cx.motion.reduced => Ok(()),
@@ -547,15 +557,20 @@ impl Page {
             Poke::Dip => play::dip(&v, 7.0 * up, cx.motion.bounce()),
         }
     }
-    /// The pictures come out one after another, starting at the pointer. `x` is where that is on the page.
-    pub fn emerge(&self, cx: &Cx, x: f32, after: Duration) -> Result<()> {
-        let down = if cx.st.cfg.bar.edge == Edge::Bottom { 30.0 } else { -30.0 } * cx.scale;
+    /// The pictures come out one after another, starting at the pointer. `pos` is along the bar axis on the page.
+    pub fn emerge(&self, cx: &Cx, pos: f32, after: Duration) -> Result<()> {
+        let vertical = cx.st.cfg.bar.edge.vertical();
+        let away = match cx.st.cfg.bar.edge {
+            Edge::Bottom | Edge::Right => 30.0,
+            Edge::Top | Edge::Left => -30.0,
+        } * cx.scale;
+        let prop = if vertical { h!("Offset.X") } else { h!("Offset.Y") };
         for l in self.sprites.values().filter(|l| l.sprite.magnify) {
             let Some((_, p)) = &l.pic else { continue };
-            let far = (l.sprite.r.cx() - x).abs();
+            let far = if vertical { (l.sprite.r.cy() - pos).abs() } else { (l.sprite.r.cx() - pos).abs() };
             let after = after + cx.motion.wave(far * 2.2);
             let on = cx.motion.emerge((1.0 - far / 400.0).max(0.0));
-            go(&p.visual, h!("Offset.Y"), on.map(|_| down), 0.0, on, after)?;
+            go(&p.visual, prop, on.map(|_| away), 0.0, on, after)?;
             scale(&p.visual, on.map(|_| 0.3), 1.0, on, after)?;
         }
         Ok(())
@@ -627,6 +642,11 @@ impl Page {
             (Place::Body(_), Some(b)) => r.offset(b.area.x, b.area.y - b.scroll),
             _ => r,
         })
+    }
+    /// Draggable spots in the scrolled body with their page-local rectangles (scrolling included).
+    pub fn body_drag_spots(&self) -> Vec<(String, Rect)> {
+        let Some(b) = &self.body else { return vec![] };
+        b.out.spots.iter().filter_map(|s| Some((s.drag.clone()?, s.r.offset(b.area.x, b.area.y - b.scroll)))).collect()
     }
     /// Whether something in the scrolled part can be seen.
     pub fn in_view(&self, r: Rect) -> bool {

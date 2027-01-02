@@ -194,11 +194,23 @@ impl Strip {
         });
         Strip { hwnd }
     }
-    pub fn set(&self, m: &crate::util::Monitor, top: bool, height: i32) {
-        let (from, to) = if top { (m.y, m.y + height) } else { (m.y + m.h - height, m.y + m.h) };
-        let edge = if top { ABE_TOP } else { ABE_BOTTOM };
-        let strip = [self.hwnd as i64, edge as i64, m.x as i64, from as i64, (m.x + m.w) as i64, to as i64];
+    pub fn set(&self, m: &crate::util::Monitor, edge: soul_core::config::Edge, thickness: i32) {
+        let (abe, [left, top, right, bottom]) = strip_rect(m, edge, thickness);
+        let strip = [self.hwnd as i64, abe as i64, left, top, right, bottom];
         ask(move || send_out(strip));
+    }
+}
+
+/// Computes the AppBar edge constant (`ABE_*`) and monitor-space rectangle `[left, top, right, bottom]`
+/// for reserving a strip along any of the four screen edges.
+pub fn strip_rect(m: &crate::util::Monitor, edge: soul_core::config::Edge, thickness: i32) -> (u32, [i64; 4]) {
+    use soul_core::config::Edge;
+    let t = thickness.max(0);
+    match edge {
+        Edge::Top => (ABE_TOP, [m.x as i64, m.y as i64, (m.x + m.w) as i64, (m.y + t) as i64]),
+        Edge::Bottom => (ABE_BOTTOM, [m.x as i64, (m.y + m.h - t) as i64, (m.x + m.w) as i64, (m.y + m.h) as i64]),
+        Edge::Left => (ABE_LEFT, [m.x as i64, m.y as i64, (m.x + t) as i64, (m.y + m.h) as i64]),
+        Edge::Right => (ABE_RIGHT, [(m.x + m.w - t) as i64, m.y as i64, (m.x + m.w) as i64, (m.y + m.h) as i64]),
     }
 }
 impl Drop for Strip {
@@ -258,5 +270,14 @@ mod tests {
         drop(tx);
         assert!(finish(Duration::from_secs(5)));
         assert_eq!(order.iter().collect::<Vec<_>>(), [1, 2]);
+    }
+    #[test]
+    fn strip_rect_maps_all_four_edges() {
+        use soul_core::config::Edge;
+        let m = crate::util::Monitor { id: 1, name: "M1".into(), x: 100, y: 200, w: 1920, h: 1080, scale: 1.0, primary: true };
+        assert_eq!(strip_rect(&m, Edge::Top, 58), (ABE_TOP, [100, 200, 2020, 258]));
+        assert_eq!(strip_rect(&m, Edge::Bottom, 58), (ABE_BOTTOM, [100, 1222, 2020, 1280]));
+        assert_eq!(strip_rect(&m, Edge::Left, 60), (ABE_LEFT, [100, 200, 160, 1280]));
+        assert_eq!(strip_rect(&m, Edge::Right, 60), (ABE_RIGHT, [1960, 200, 2020, 1280]));
     }
 }

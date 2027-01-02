@@ -50,10 +50,7 @@ pub fn request(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&
         let flags = if is_https { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
         let r = Handle::new(WinHttpOpenRequest(c.0, &verb, &path, None, None, std::ptr::null(), flags))?;
         for (k, v) in headers {
-            if k.is_empty()
-                || k.bytes().any(|b| b == b'\r' || b == b'\n' || b == b'\0' || b == b':')
-                || v.bytes().any(|b| b == b'\r' || b == b'\n' || b == b'\0')
-            {
+            if k.is_empty() || k.bytes().any(|b| b == b'\r' || b == b'\n' || b == b'\0' || b == b':') || v.bytes().any(|b| b == b'\r' || b == b'\n' || b == b'\0') {
                 return Err(E_INVALIDARG.into());
             }
         }

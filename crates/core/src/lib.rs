@@ -17,6 +17,7 @@ pub mod rescue;
 pub mod search;
 pub mod shelf;
 pub mod snippets;
+pub mod start_pins;
 pub mod stash;
 pub mod store;
 pub mod tasks;
