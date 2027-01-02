@@ -1,7 +1,16 @@
 //! How much of an AI plan is used up, read from what the tools leave on this PC.
+use crate::agents::ProviderPoll;
 use crate::config::{Ai, Number, Seat};
 use crate::date::{Date, DAY};
 use serde_json::Value;
+
+/// Pluggable read-only local usage/quota provider.
+pub trait UsageProvider: Send + Sync {
+    fn id(&self) -> &'static str;
+    fn name(&self) -> &'static str;
+    fn description(&self) -> &'static str;
+    fn poll(&self) -> ProviderPoll<Vec<Plan>>;
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
@@ -249,6 +258,180 @@ pub fn own(json: &str, from: &str, seen: i64) -> Vec<Plan> {
     list.iter().filter_map(plan).collect()
 }
 
+/// Fallback parser for Claude Code rate limits embedded inside local `~/.claude/projects/*/*.jsonl` transcripts.
+pub fn claude_jsonl(jsonl: &str, seen: i64) -> Option<Plan> {
+    jsonl.lines().rev().filter(|l| l.contains("rate_limits")).find_map(|l| {
+        if let Some(p) = claude(l, seen) {
+            return Some(p);
+        }
+        let v: Value = serde_json::from_str(l).ok()?;
+        let limits = v.pointer("/payload/rate_limits").or_else(|| v.pointer("/message/rate_limits"))?;
+        let win = |k: &str, length: i64| {
+            let w = limits.get(k)?;
+            Some(Window { label: String::new(), used: num(w, &["used_percentage", "used_percent"])? as f32, resets_at: secs(num(w, &["resets_at", "resetsAt"]).unwrap_or(0.0)), length })
+        };
+        let windows: Vec<_> = [win("five_hour", 5 * 3600), win("seven_day", 7 * DAY)].into_iter().flatten().collect();
+        (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
+    })
+}
+
+/// Native Gemini CLI local state parser (telemetry/quota JSON or `gemini-limits.json` schema).
+pub fn gemini_cli(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let mut windows = vec![];
+    // Format A: {"quota": {"used": 45, "limit": 100, "resets_at": ...}} or {"requests": {...}}
+    for key in ["quota", "requests", "daily"] {
+        if let Some(q) = v.get(key).filter(|x| x.is_object()) {
+            let used = if let Some(pct) = num(q, &["used_percentage", "usedPercent", "used_percent"]) {
+                pct.clamp(0.0, 100.0) as f32
+            } else if let (Some(u), Some(l)) = (num(q, &["used", "count", "requests"]), num(q, &["limit", "max", "of"]).filter(|x| *x > 0.0)) {
+                (u / l * 100.0).clamp(0.0, 100.0) as f32
+            } else {
+                continue;
+            };
+            let resets_at = q.get("resets_at").or_else(|| q.get("resetsAt")).and_then(moment).unwrap_or(0);
+            let len = length(num(q, &["minutes", "window_minutes"]).or(Some(1440.0)));
+            windows.push(Window { label: String::new(), used, resets_at, length: len });
+        }
+    }
+    // Format B: {"models": {"gemini-2.5-pro": {"used": 10, "limit": 100, ...}}}
+    if let Some(models) = v.get("models").and_then(Value::as_object) {
+        for (model, m) in models {
+            let used = if let Some(pct) = num(m, &["used_percentage", "usedPercent"]) {
+                pct.clamp(0.0, 100.0) as f32
+            } else if let (Some(u), Some(l)) = (num(m, &["used", "requests"]), num(m, &["limit", "max", "quota"]).filter(|x| *x > 0.0)) {
+                (u / l * 100.0).clamp(0.0, 100.0) as f32
+            } else {
+                continue;
+            };
+            let resets_at = m.get("resets_at").or_else(|| m.get("resetsAt")).and_then(moment).unwrap_or(0);
+            windows.push(Window { label: model.clone(), used, resets_at, length: DAY });
+        }
+    }
+    if !windows.is_empty() {
+        return Some(Plan { id: "gemini".into(), name: "Gemini".into(), maker: "Gemini".into(), windows, seen, spare: 0 });
+    }
+    // Format C: fallback to `own()` / `t3()` schema (such as `gemini-limits.json`).
+    own(json, "gemini", seen).into_iter().next().map(|mut p| {
+        p.id = "gemini".into();
+        p.maker = "Gemini".into();
+        if p.name.is_empty() {
+            p.name = "Gemini".into();
+        }
+        p
+    })
+}
+
+/// Native Cursor local usage parser (reads Cursor usage stats or `state.vscdb` usage JSON).
+pub fn cursor_usage(json: &str, seen: i64) -> Option<Plan> {
+    if let Some(mut p) = t3(json) {
+        p.id = "cursor".into();
+        p.maker = "Cursor".into();
+        return Some(p);
+    }
+    let v: Value = serde_json::from_str(json).ok()?;
+    let mut windows = vec![];
+    let resets_at = v.get("resetsAt").or_else(|| v.get("resets_at")).or_else(|| v.get("endOfMonth")).and_then(moment).unwrap_or(0);
+    // Top-level {"numRequests": 120, "maxRequestUsage": 500}
+    if let (Some(u), Some(m)) = (num(&v, &["numRequests", "usedRequests", "used"]), num(&v, &["maxRequestUsage", "maxRequests", "limit"]).filter(|x| *x > 0.0)) {
+        windows.push(Window { label: String::new(), used: (u / m * 100.0).clamp(0.0, 100.0) as f32, resets_at, length: 30 * DAY });
+    }
+    // Per-model buckets: {"gpt-4": {"numRequests": 120, "maxRequestUsage": 500}, ...}
+    if let Some(obj) = v.as_object() {
+        for (k, val) in obj {
+            let Some(m_obj) = val.as_object() else { continue };
+            let mv = Value::Object(m_obj.clone());
+            let Some(u) = num(&mv, &["numRequests", "numRequestsTotal"]) else { continue };
+            let Some(max) = num(&mv, &["maxRequestUsage"]).filter(|x| *x > 0.0) else { continue };
+            let label = if k == "gpt-4" || k == "premium" || k == "overall" { String::new() } else { k.clone() };
+            windows.push(Window { label, used: (u / max * 100.0).clamp(0.0, 100.0) as f32, resets_at, length: 30 * DAY });
+        }
+    }
+    (!windows.is_empty()).then(|| Plan { id: "cursor".into(), name: "Cursor".into(), maker: "Cursor".into(), windows, seen, spare: 0 })
+}
+
+/// Native GitHub Copilot local quota parser (entitlement/quota snapshots from VS Code / Copilot state).
+pub fn copilot_usage(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let resets_at = v.get("quota_reset_date").or_else(|| v.get("quota_reset_date_utc")).or_else(|| v.get("resets_at")).and_then(moment).unwrap_or(0);
+    let mut windows = vec![];
+    if let Some(snaps) = v.get("quota_snapshots").and_then(Value::as_object) {
+        for (key, snap) in snaps {
+            if snap.get("unlimited").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let used = if let Some(rem) = num(snap, &["percent_remaining"]) {
+                (100.0 - rem).clamp(0.0, 100.0) as f32
+            } else if let (Some(ent), Some(rem)) = (num(snap, &["entitlement"]).filter(|x| *x > 0.0), num(snap, &["remaining"])) {
+                ((ent - rem) / ent * 100.0).clamp(0.0, 100.0) as f32
+            } else {
+                continue;
+            };
+            let label = if key == "premium_interactions" { String::new() } else { key.replace('_', " ") };
+            windows.push(Window { label, used, resets_at, length: 30 * DAY });
+        }
+    } else if let Some(pr) = v.get("premium_requests").filter(|x| x.is_object()) {
+        if let (Some(u), Some(l)) = (num(pr, &["used"]), num(pr, &["limit", "entitlement"]).filter(|x| *x > 0.0)) {
+            let r = pr.get("resets_at").and_then(moment).unwrap_or(resets_at);
+            windows.push(Window { label: String::new(), used: (u / l * 100.0).clamp(0.0, 100.0) as f32, resets_at: r, length: 30 * DAY });
+        }
+    }
+    (!windows.is_empty()).then(|| Plan { id: "copilot".into(), name: "Copilot".into(), maker: "Copilot".into(), windows, seen, spare: 0 })
+}
+
+/// Native Windsurf / Codeium local credit telemetry parser.
+pub fn windsurf_usage(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let resets_at = v.get("planEnd").or_else(|| v.get("resets_at")).or_else(|| v.get("resetsAt")).and_then(moment).unwrap_or(0);
+    let mut windows = vec![];
+    // Flat format: usedPromptCredits / availablePromptCredits
+    if let (Some(u), Some(avail)) = (num(&v, &["usedPromptCredits"]), num(&v, &["availablePromptCredits"]).filter(|x| *x > 0.0)) {
+        windows.push(Window { label: String::new(), used: (u / avail * 100.0).clamp(0.0, 100.0) as f32, resets_at, length: 30 * DAY });
+    }
+    if let (Some(u), Some(avail)) = (num(&v, &["usedFlowActionCredits"]), num(&v, &["availableFlowActionCredits"]).filter(|x| *x > 0.0)) {
+        windows.push(Window { label: "Flow Credits".into(), used: (u / avail * 100.0).clamp(0.0, 100.0) as f32, resets_at, length: 30 * DAY });
+    }
+    // Nested format: {"promptCredits": {"used": 50, "available": 500}, "flowActionCredits": {...}}
+    for (k, lbl) in [("promptCredits", ""), ("flowActionCredits", "Flow Credits")] {
+        if let Some(obj) = v.get(k).filter(|x| x.is_object()) {
+            if let (Some(u), Some(avail)) = (num(obj, &["used"]), num(obj, &["available", "limit", "total"]).filter(|x| *x > 0.0)) {
+                windows.push(Window { label: lbl.into(), used: (u / avail * 100.0).clamp(0.0, 100.0) as f32, resets_at, length: 30 * DAY });
+            }
+        }
+    }
+    (!windows.is_empty()).then(|| Plan { id: "windsurf".into(), name: "Windsurf".into(), maker: "Windsurf".into(), windows, seen, spare: 0 })
+}
+
+/// Native Ollama localhost `/api/ps` parser showing active loaded models and VRAM utilization.
+pub fn ollama_ps(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let models = v.get("models")?.as_array()?;
+    let mut windows = vec![];
+    let mut total_size = 0.0f64;
+    let mut total_vram = 0.0f64;
+    let mut earliest_expiry = 0i64;
+    for m in models {
+        let Some(name) = m.get("name").or_else(|| m.get("model")).and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue };
+        let size = num(m, &["size"]).unwrap_or(0.0);
+        let vram = num(m, &["size_vram"]).unwrap_or(size);
+        let expires = m.get("expires_at").and_then(moment).unwrap_or(0);
+        if expires > 0 && (earliest_expiry == 0 || expires < earliest_expiry) {
+            earliest_expiry = expires;
+        }
+        total_size += size;
+        total_vram += vram;
+        let pct = if size > 0.0 { (vram / size * 100.0).clamp(0.0, 100.0) as f32 } else { 100.0 };
+        windows.push(Window { label: name.to_string(), used: pct, resets_at: expires, length: 300 });
+    }
+    if windows.is_empty() {
+        windows.push(Window { label: String::new(), used: 0.0, resets_at: 0, length: 0 });
+    } else {
+        let overall = if total_size > 0.0 { (total_vram / total_size * 100.0).clamp(0.0, 100.0) as f32 } else { 100.0 };
+        windows.insert(0, Window { label: String::new(), used: overall, resets_at: earliest_expiry, length: 300 });
+    }
+    Some(Plan { id: "ollama".into(), name: "Ollama".into(), maker: "Ollama".into(), windows, seen, spare: 0 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,5 +506,44 @@ mod tests {
     #[test]
     fn says_it_once() {
         assert_eq!([turn(89.0, 91.0), turn(91.0, 95.0), turn(95.0, 89.0), turn(95.0, 0.0), turn(0.0, 10.0)], [Some(Turn::NearlyOut), None, None, Some(Turn::Fresh), None]);
+    }
+    #[test]
+    fn reads_claude_jsonl_and_resists_malformed() {
+        let log = "{\"x\":1}\n{\"payload\":{\"rate_limits\":{\"five_hour\":{\"used_percentage\":42.0,\"resets_at\":500}}}}\nbroken rate_limits";
+        let p = claude_jsonl(log, 10).unwrap();
+        assert_eq!((p.id.as_str(), p.windows.len(), p.windows[0].used), ("claude", 1, 42.0));
+        assert_eq!(claude_jsonl("not json", 0), None);
+    }
+    #[test]
+    fn reads_gemini_cli_and_fallback_formats() {
+        let native = gemini_cli(r#"{"quota":{"used":45,"limit":100,"resets_at":"1970-01-02T00:00:00Z"}}"#, 5).unwrap();
+        assert_eq!((native.id.as_str(), native.maker.as_str(), native.windows[0].used, native.windows[0].resets_at), ("gemini", "Gemini", 45.0, DAY));
+        let models = gemini_cli(r#"{"models":{"gemini-2.5-pro":{"used":25,"limit":50}}}"#, 5).unwrap();
+        assert_eq!((models.windows[0].label.as_str(), models.windows[0].used), ("gemini-2.5-pro", 50.0));
+        let manual = gemini_cli(r#"{"name":"Gemini","windows":[{"used":60,"of":100}]}"#, 5).unwrap();
+        assert_eq!((manual.id.as_str(), manual.windows[0].used), ("gemini", 60.0));
+        assert_eq!(gemini_cli("{bad", 0), None);
+        assert_eq!(gemini_cli("{}", 0), None);
+    }
+    #[test]
+    fn reads_cursor_copilot_windsurf_and_ollama_usage() {
+        let cur = cursor_usage(r#"{"gpt-4":{"numRequests":125,"maxRequestUsage":500},"endOfMonth":"1970-01-02T00:00:00Z"}"#, 10).unwrap();
+        assert_eq!((cur.id.as_str(), cur.windows[0].label.as_str(), cur.windows[0].used, cur.windows[0].resets_at), ("cursor", "", 25.0, DAY));
+        assert_eq!(cursor_usage("{", 0), None);
+
+        let cop =
+            copilot_usage(r#"{"quota_reset_date":"1970-01-02","quota_snapshots":{"premium_interactions":{"percent_remaining":70.0,"unlimited":false},"completions":{"unlimited":true}}}"#, 10).unwrap();
+        assert_eq!((cop.id.as_str(), cop.windows.len(), cop.windows[0].used, cop.windows[0].resets_at), ("copilot", 1, 30.0, DAY));
+        assert_eq!(copilot_usage("{}", 0), None);
+
+        let ws = windsurf_usage(r#"{"usedPromptCredits":50,"availablePromptCredits":200,"usedFlowActionCredits":10,"availableFlowActionCredits":100,"planEnd":"1970-01-02T00:00:00Z"}"#, 10).unwrap();
+        assert_eq!((ws.id.as_str(), ws.windows.len(), ws.windows[0].used, ws.windows[1].used), ("windsurf", 2, 25.0, 10.0));
+        assert_eq!(windsurf_usage("not json", 0), None);
+
+        let ol = ollama_ps(r#"{"models":[{"name":"llama3.2:latest","size":2000,"size_vram":1500,"expires_at":"1970-01-02T00:00:00Z"}]}"#, 10).unwrap();
+        assert_eq!((ol.id.as_str(), ol.windows.len(), ol.windows[0].used, ol.windows[1].label.as_str()), ("ollama", 2, 75.0, "llama3.2:latest"));
+        let ol_idle = ollama_ps(r#"{"models":[]}"#, 10).unwrap();
+        assert_eq!((ol_idle.windows.len(), ol_idle.windows[0].used), (1, 0.0));
+        assert_eq!(ollama_ps("{}", 0), None);
     }
 }

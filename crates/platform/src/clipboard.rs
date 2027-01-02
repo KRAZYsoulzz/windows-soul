@@ -236,10 +236,7 @@ pub fn write_sensitive_text(owner: isize, t: &str) -> bool {
     unsafe {
         let Some(_open) = Open::new(owner) else { return false };
         let _ = EmptyClipboard();
-        let ok = put(
-            CF_UNICODETEXT.0 as u32,
-            &t.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<_>>(),
-        );
+        let ok = put(CF_UNICODETEXT.0 as u32, &t.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<_>>());
         if ok {
             let zero = 0u32.to_le_bytes();
             let _ = put(RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")), &zero);

@@ -1064,3 +1064,4 @@ Show all = Pokaż wszystkie
 No location set = Nie ustawiono lokalizacji
 Idle = Bezczynny
 Night = Noc
+Optional: connect live status-line updates in addition to local logs = Opcjonalnie: połącz aktualizacje paska stanu na żywo oprócz lokalnych logów

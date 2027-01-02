@@ -390,7 +390,7 @@ fn new_version(newer: bool) -> Update {
 }
 
 fn agent(title: &str, phase: Phase) -> Agent {
-    Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase }
+    Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase, provider_id: "t3".into(), ..Default::default() }
 }
 
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
@@ -866,8 +866,16 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     }];
     st.game = st.games.first().cloned();
     st.agents = Some(vec![
-        Agent { id: "agy:demo-1".into(), title: "Windows Soul v0.5.0".into(), project: "Antigravity".into(), run: "4".into(), phase: Phase::Working },
-        Agent { id: "t3:demo-2".into(), title: "Refactor audio mixer".into(), project: "Hearth".into(), run: "2".into(), phase: Phase::Question },
+        Agent {
+            id: "agy:demo-1".into(),
+            title: "Windows Soul v0.5.0".into(),
+            project: "Antigravity".into(),
+            run: "4".into(),
+            phase: Phase::Working,
+            provider_id: "antigravity".into(),
+            ..Default::default()
+        },
+        Agent { id: "t3:demo-2".into(), title: "Refactor audio mixer".into(), project: "Hearth".into(), run: "2".into(), phase: Phase::Question, provider_id: "t3".into(), ..Default::default() },
     ]);
     st.traffic = (0..60).map(|i| (6e5 + 5e5 * (i as f32 * 0.3).sin(), 1e5 + 8e4 * (i as f32 * 0.5).cos())).collect();
     st.top = [("explorer", 0.12, 900), ("notepad", 0.06, 420), ("regedit", 0.02, 300), ("write", 0.01, 210), ("hh", 0.01, 120), ("splwow64", 0.0, 80)]
@@ -920,7 +928,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         plan("claude", "Claude", "Claude", vec![win("", 58.0, 7200, 18000), win("", 34.0, 4 * 86400, 7 * 86400)], 0),
         plan("codex", "Codex", "Codex", vec![win("", 81.0, 9000, 18000), win("", 61.0, 2 * 86400, 7 * 86400)], 4000),
     ];
-    st.found = crate::jobs::Found { t3: Some(2), own: vec![] };
+    st.found = crate::jobs::Found { t3: Some(2), own: vec![], providers: vec![] };
     st.github = (0..200).map(|i| (day.add(i - 199), [0, 2, 1, 3, 4, 0, 1][(i * i) as usize % 7], (i * i) as u32 % 7 * 2)).map(|(d, l, n)| (d, l, if l == 0 { 0 } else { n.max(1) })).collect();
     for d in 0..7 {
         for (i, a) in ids.iter().enumerate().take(5) {

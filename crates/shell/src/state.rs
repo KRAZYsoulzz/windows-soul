@@ -554,8 +554,10 @@ pub struct State {
     /// Transient runtime DND override from OS-initiated Focus Assist changes (never persisted to config.toml).
     pub focus_override: Option<bool>,
     pub toast: Option<Toast>,
-    /// The threads of T3 Code, once they are known.
+    /// Normalized agent sessions from all enabled local AgentProviders.
     pub agents: Option<Vec<Agent>>,
+    /// Live health status of every registered AgentProvider.
+    pub agent_providers: Vec<soul_core::agents::ProviderStatus>,
     /// Agent notifications dismissed by the user (id -> phase when dismissed).
     pub dismissed_agents: HashMap<String, Phase>,
     /// Image URLs currently being fetched on a worker thread (e.g., team logos).
@@ -671,6 +673,7 @@ impl State {
             active: 0,
             attention: Default::default(),
             agents: None,
+            agent_providers: vec![],
             dismissed_agents: Default::default(),
             urls_loading: Default::default(),
             sports_league: String::new(),
@@ -986,8 +989,16 @@ mod tests {
         cfg.alerts.antigravity = true;
         let mut st = State::new(cfg, os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
         st.agents = Some(vec![
-            Agent { id: "agy:conv-1".into(), title: "Windows Soul".into(), project: "Antigravity".into(), run: "1".into(), phase: Phase::Working },
-            Agent { id: "t3:conv-2".into(), title: "Other".into(), project: "T3".into(), run: "1".into(), phase: Phase::Working },
+            Agent {
+                id: "agy:conv-1".into(),
+                title: "Windows Soul".into(),
+                project: "Antigravity".into(),
+                run: "1".into(),
+                phase: Phase::Working,
+                provider_id: "antigravity".into(),
+                ..Default::default()
+            },
+            Agent { id: "t3:conv-2".into(), title: "Other".into(), project: "T3".into(), run: "1".into(), phase: Phase::Working, provider_id: "t3".into(), ..Default::default() },
         ]);
         let busy = st.busy_agents();
         assert_eq!(busy.len(), 1);
