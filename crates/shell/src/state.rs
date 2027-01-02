@@ -51,8 +51,8 @@ pub enum What {
     Switcher,
     Quick(Quick),
     Widget(Island),
-    /// Interactive floating glass popover for any pinned catalog widget on the bar.
-    Card(&'static str),
+    /// Interactive floating glass popover for any pinned catalog or custom widget on the bar.
+    Card(String),
     Weather,
     /// The windows of one app.
     Windows(String),
@@ -164,6 +164,13 @@ pub enum Field {
     TotpAdd,
     /// Add a quick text snippet (`trigger | body`).
     SnippetAdd,
+    /// Per-instance widget settings popover input fields.
+    WidgetSetting0,
+    WidgetSetting1,
+    WidgetSetting2,
+    WidgetSetting3,
+    WidgetSetting4,
+    WidgetSetting5,
     /// Inline reply text input for a notification (`note_id`).
     NoteReply(u32),
 }
@@ -356,6 +363,12 @@ pub enum Act {
     BoardUnpin(String),
     BoardResize(String),
     BoardMove(String, i32),
+    BoardSettings(String),
+    BoardSettingsClose,
+    BoardSettingsSave,
+    BoardSettingsPinBar(String),
+    OpenWidgetsDir,
+    CreateSampleWidget,
     CopyImage(String),
     OcrImage(String),
     StashTransform(u64, soul_core::stash::Transform),
@@ -619,6 +632,18 @@ pub struct State {
     pub board_gallery: bool,
     pub board_edit: bool,
     pub board_cat: soul_core::widgets::WidgetCat,
+    /// Active pointer drag on the board in Customize mode: `(instance_id, target_index)`.
+    pub board_drag: Option<(String, usize)>,
+    /// Instance ID currently open in the per-instance widget settings popover.
+    pub board_settings_instance: Option<String>,
+    /// Declarative custom widgets loaded from `widgets/*.toml`.
+    pub custom_widgets: Vec<soul_core::custom_widgets::CustomWidgetDef>,
+    /// Diagnostic errors for malformed or invalid custom widget TOML files.
+    pub custom_widget_errors: Vec<soul_core::custom_widgets::CustomWidgetError>,
+    /// Live fetched data for custom widget instances (keyed by `instance_id` or `widget_id`).
+    pub custom_data: HashMap<String, soul_core::custom_widgets::CustomWidgetData>,
+    /// Per-instance weather cache for multi-city `weather` widgets (keyed by `instance_id`).
+    pub instance_weather: HashMap<String, Weather>,
     /// Floating Drop Shelf parked files.
     pub shelf: soul_core::shelf::Shelf,
     pub shelf_zip_status: String,
@@ -764,6 +789,12 @@ impl State {
             board_gallery: false,
             board_edit: false,
             board_cat: soul_core::widgets::WidgetCat::All,
+            board_drag: None,
+            board_settings_instance: None,
+            custom_widgets: vec![],
+            custom_widget_errors: vec![],
+            custom_data: Default::default(),
+            instance_weather: Default::default(),
             shelf: Default::default(),
             shelf_zip_status: String::new(),
             peek: None,

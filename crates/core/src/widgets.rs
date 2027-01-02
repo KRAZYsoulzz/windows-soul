@@ -11,10 +11,11 @@ pub enum WidgetCat {
     Media,
     Home,
     DevAi,
+    Custom,
 }
 
 impl WidgetCat {
-    pub const ALL: &'static [WidgetCat] = &[WidgetCat::All, WidgetCat::System, WidgetCat::Windows, WidgetCat::Productivity, WidgetCat::Media, WidgetCat::Home, WidgetCat::DevAi];
+    pub const ALL: &'static [WidgetCat] = &[WidgetCat::All, WidgetCat::System, WidgetCat::Windows, WidgetCat::Productivity, WidgetCat::Media, WidgetCat::Home, WidgetCat::DevAi, WidgetCat::Custom];
     pub fn label(self) -> &'static str {
         match self {
             WidgetCat::All => "All",
@@ -24,11 +25,12 @@ impl WidgetCat {
             WidgetCat::Media => "Media",
             WidgetCat::Home => "Home",
             WidgetCat::DevAi => "Dev & AI",
+            WidgetCat::Custom => "Custom",
         }
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct WidgetSpec {
     pub id: &'static str,
     pub name: &'static str,
@@ -41,11 +43,46 @@ pub struct WidgetSpec {
 
 impl WidgetSpec {
     /// Every widget in the catalog can be pinned straight onto the floating bar.
-    pub const fn bar_island(&self) -> Island {
-        match self.island {
-            Some(i) => i,
-            None => Island::Card(self.id),
+    pub fn bar_island(&self) -> Island {
+        match &self.island {
+            Some(i) => i.clone(),
+            None => Island::Card(self.id.to_string()),
         }
+    }
+}
+
+/// Unified runtime catalog entry combining built-in widgets and user-defined custom TOML widgets.
+#[derive(Clone, Debug)]
+pub struct RuntimeWidget {
+    pub id: String,
+    pub name: String,
+    pub summary: String,
+    pub cat: WidgetCat,
+    pub default_size: WidgetSize,
+    pub island: Option<Island>,
+    pub custom: bool,
+}
+
+impl RuntimeWidget {
+    pub fn from_builtin(spec: &WidgetSpec) -> Self {
+        Self { id: spec.id.to_string(), name: spec.name.to_string(), summary: spec.summary.to_string(), cat: spec.cat, default_size: spec.default_size, island: spec.island.clone(), custom: false }
+    }
+    pub fn from_custom(def: &crate::custom_widgets::CustomWidgetDef) -> Self {
+        Self { id: def.id.clone(), name: def.name.clone(), summary: def.summary.clone(), cat: def.cat, default_size: def.default_size, island: None, custom: true }
+    }
+    pub fn bar_island(&self) -> Island {
+        match &self.island {
+            Some(i) => i.clone(),
+            None => Island::Card(self.id.clone()),
+        }
+    }
+}
+
+/// Split a bar card identifier like `"clock#clock-2"` or `"custom:ci#ci-1"` into `(widget_id, Option<instance_id>)`.
+pub fn parse_card_id(card_id: &str) -> (&str, Option<&str>) {
+    match card_id.split_once('#') {
+        Some((w, inst)) if !w.is_empty() && !inst.is_empty() => (w, Some(inst)),
+        _ => (card_id, None),
     }
 }
 
@@ -179,6 +216,27 @@ pub fn filter(cat: WidgetCat, query: &str) -> Vec<&'static WidgetSpec> {
         .collect()
 }
 
+/// Merge built-in `CATALOG` and runtime custom widgets, then filter by category and query.
+pub fn filter_runtime(custom: &[crate::custom_widgets::CustomWidgetDef], cat: WidgetCat, query: &str) -> Vec<RuntimeWidget> {
+    let q = query.trim().to_lowercase();
+    CATALOG
+        .iter()
+        .map(RuntimeWidget::from_builtin)
+        .chain(custom.iter().map(RuntimeWidget::from_custom))
+        .filter(|w| cat == WidgetCat::All || w.cat == cat || (cat == WidgetCat::Custom && w.custom))
+        .filter(|w| q.is_empty() || w.name.to_lowercase().contains(&q) || w.summary.to_lowercase().contains(&q) || w.id.to_lowercase().contains(&q))
+        .collect()
+}
+
+/// Find a widget by ID across built-in `CATALOG` and loaded custom widgets.
+pub fn find_runtime(custom: &[crate::custom_widgets::CustomWidgetDef], id: &str) -> Option<RuntimeWidget> {
+    let (base_id, _) = parse_card_id(id);
+    if let Some(spec) = find(base_id) {
+        return Some(RuntimeWidget::from_builtin(spec));
+    }
+    custom.iter().find(|c| c.id == base_id).map(RuntimeWidget::from_custom)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,7 +262,7 @@ mod tests {
             let mut cfg = crate::config::Config::default();
             let isl = spec.bar_island();
             if !cfg.bar.order.contains(&isl) {
-                cfg.bar.order.push(isl);
+                cfg.bar.order.push(isl.clone());
             }
             let back = crate::config::Config::parse(&toml::to_string_pretty(&cfg).unwrap());
             assert!(back.bar.order.contains(&isl), "island {isl:?} failed TOML round-trip");

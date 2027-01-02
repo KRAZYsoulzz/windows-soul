@@ -3,6 +3,7 @@ pub mod agents;
 pub mod calc;
 pub mod codes;
 pub mod config;
+pub mod custom_widgets;
 pub mod date;
 pub mod edit;
 pub mod feeds;

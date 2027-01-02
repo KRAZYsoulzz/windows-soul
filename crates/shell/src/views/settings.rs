@@ -169,24 +169,32 @@ macro_rules! picks {
     };
 }
 
-pub fn island_name(i: Island) -> &'static str {
+pub fn island_name(st: &State, i: &Island) -> String {
     match i {
-        Island::Status => tr("Clock and status"),
-        Island::Pill => tr("Pill"),
-        Island::Apps => tr("Apps"),
-        Island::Memory => tr("Memory"),
-        Island::Cpu => tr("Processor"),
-        Island::Gpu => tr("Graphics"),
-        Island::Disk => tr("Disks"),
-        Island::Network => tr("Network"),
-        Island::Ai => tr("AI limits"),
-        Island::Hearth => "Hearth",
-        Island::Sports => tr("Game day"),
-        Island::Github => "GitHub",
-        Island::ScreenTime => tr("Screen time"),
-        Island::Wallpaper => tr("Wallpaper"),
-        Island::Board => tr("Widgets"),
-        Island::Card(id) => soul_core::widgets::find(id).map_or(id, |w| tr(w.name)),
+        Island::Status => tr("Clock and status").into(),
+        Island::Pill => tr("Pill").into(),
+        Island::Apps => tr("Apps").into(),
+        Island::Memory => tr("Memory").into(),
+        Island::Cpu => tr("Processor").into(),
+        Island::Gpu => tr("Graphics").into(),
+        Island::Disk => tr("Disks").into(),
+        Island::Network => tr("Network").into(),
+        Island::Ai => tr("AI limits").into(),
+        Island::Hearth => "Hearth".into(),
+        Island::Sports => tr("Game day").into(),
+        Island::Github => "GitHub".into(),
+        Island::ScreenTime => tr("Screen time").into(),
+        Island::Wallpaper => tr("Wallpaper").into(),
+        Island::Board => tr("Widgets").into(),
+        Island::Card(id) => {
+            let (base, inst) = soul_core::widgets::parse_card_id(id);
+            if let Some(inst_id) = inst {
+                if let Some(lbl) = st.cfg.board.widgets.iter().find(|w| w.instance_id == inst_id).and_then(|w| w.settings.get("label")).filter(|s| !s.trim().is_empty()) {
+                    return lbl.clone();
+                }
+            }
+            soul_core::widgets::find_runtime(&st.custom_widgets, base).map_or_else(|| id.clone(), |w| soul_core::i18n::tr_str(&w.name).into())
+        }
     }
 }
 
@@ -204,6 +212,11 @@ fn rows(l: &mut List, p: Page) {
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
             l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
             l.toggle(tr("Step aside for games"), tr("Hides everything and lets go of the keyboard while a game is full screen"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
+            l.section(tr("Custom widgets"));
+            l.toggle(tr("Allow command widgets"), tr("Disabled by default. Enable only if you trust every TOML widget file in your widgets folder."), cfg.board.allow_command_widgets, |c| {
+                c.board.allow_command_widgets ^= true
+            });
+            l.button(tr("Widgets folder"), tr("Drop declarative .toml widget definitions here (reloads automatically)"), tr("Open folder"), Act::OpenWidgetsDir);
         }
         Page::Look => {
             l.section(tr("Glass"));
@@ -274,22 +287,25 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Glass shelf behind windows"), tr("Shows a frosted glass shelf behind the pills only when a window reaches the bar"), cfg.bar.backdrop, |c| c.bar.backdrop ^= true);
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
-            for i in Island::ALL.iter().copied().filter(|i| !i.fixed()) {
-                let on = cfg.bar.order.contains(&i);
-                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
+            for i in Island::ALL.iter().filter(|i| !i.fixed()) {
+                let on = cfg.bar.order.contains(i);
+                let isl = i.clone();
+                let name = island_name(st, i);
+                l.switch(&name, "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != isl) } else { c.bar.order.push(isl.clone()) })));
             }
-            let custom_cards: Vec<&'static str> = cfg
+            let custom_cards: Vec<String> = cfg
                 .bar
                 .order
                 .iter()
                 .filter_map(|i| match i {
-                    Island::Card(id) => Some(*id),
+                    Island::Card(id) => Some(id.clone()),
                     _ => None,
                 })
                 .collect();
             for id in custom_cards {
                 let isl = Island::Card(id);
-                l.switch(island_name(isl), tr("Pinned from Widgets gallery"), true, Act::Set(Rc::new(move |c| c.bar.order.retain(|x| *x != isl))));
+                let name = island_name(st, &isl);
+                l.switch(&name, tr("Pinned from Widgets gallery"), true, Act::Set(Rc::new(move |c| c.bar.order.retain(|x| *x != isl))));
             }
             l.section(tr("Quick settings tiles"));
             l.note(tr("Choose up to 8 tiles shown inside Quick Settings."));
@@ -653,6 +669,14 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("Editing config.toml directly hot-reloads appearance, bar layout and hotkeys automatically."));
             l.button(tr("Export settings backup"), tr("Save a timestamped copy of config.toml"), tr("Export"), Act::ExportBackup);
             l.button(tr("Data folder"), tr("Config, logs, vault and clipboard cache"), tr("Open folder"), Act::Url(soul_platform::util::data_dir().to_string_lossy().into_owned()));
+            if !st.custom_widgets.is_empty() || !st.custom_widget_errors.is_empty() {
+                l.section(tr("Custom widgets"));
+                l.note(&format!("{} loaded, {} errors", st.custom_widgets.len(), st.custom_widget_errors.len()));
+                for err in &st.custom_widget_errors {
+                    let fname = err.file.file_name().and_then(|s| s.to_str()).unwrap_or("widget.toml");
+                    l.row(fname, &err.message, 0.0);
+                }
+            }
         }
         Page::About => {
             l.section(soul_core::APP);

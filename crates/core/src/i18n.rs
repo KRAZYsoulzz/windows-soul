@@ -24,6 +24,14 @@ pub fn tr(en: &'static str) -> &'static str {
         en
     }
 }
+/// Translate a runtime/dynamic string slice when a Polish entry exists, otherwise return it as-is.
+pub fn tr_str(en: &str) -> &str {
+    if polish() {
+        table().get(en).copied().unwrap_or(en)
+    } else {
+        en
+    }
+}
 pub fn known(en: &str) -> bool {
     table().contains_key(en)
 }

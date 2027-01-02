@@ -384,6 +384,95 @@ pub fn watch_file(path: PathBuf, post: crate::Post<()>) {
     });
 }
 
+/// Watch a directory for file additions, removals, renames, or writes (zero idle CPU).
+pub fn watch_dir(dir: PathBuf, post: crate::Post<()>) {
+    use windows::Win32::Storage::FileSystem::{FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE};
+    let _ = std::fs::create_dir_all(&dir);
+    thread("widgets-watch", move || {
+        let wide = HSTRING::from(dir.as_os_str());
+        let flags = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE;
+        let Ok(h) = (unsafe { FindFirstChangeNotificationW(&wide, false, flags) }) else {
+            return;
+        };
+        if h.is_invalid() {
+            return;
+        }
+        loop {
+            if unsafe { WaitForSingleObject(h, INFINITE) } != WAIT_OBJECT_0 {
+                break;
+            }
+            // Brief debounce for multi-step editor saves.
+            std::thread::sleep(std::time::Duration::from_millis(160));
+            post(());
+            if unsafe { FindNextChangeNotification(h) }.is_err() {
+                break;
+            }
+        }
+    });
+}
+
+/// Execute a local command with a strict timeout and stdout byte cap.
+/// Timed-out processes are terminated cleanly so they never hang worker threads or the UI.
+pub fn run_command_timeout(program: &str, args: &[String], timeout_ms: u32, max_bytes: usize) -> std::result::Result<String, String> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Failed to start '{program}': {e}"))?;
+
+    let mut stdout = child.stdout.take().ok_or_else(|| "Failed to capture stdout".to_string())?;
+    let cap = max_bytes.clamp(1024, 1_048_576);
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while buf.len() < cap {
+            match stdout.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let take = n.min(cap - buf.len());
+                    buf.extend_from_slice(&chunk[..take]);
+                }
+            }
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.clamp(500, 15_000) as u64);
+    let timed_out = loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break false,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break true;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Command wait failed: {e}"));
+            }
+        }
+    };
+
+    if timed_out {
+        return Err(format!("Command timed out after {} ms", timeout_ms));
+    }
+    let bytes = reader.join().unwrap_or_default();
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

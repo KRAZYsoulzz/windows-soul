@@ -339,10 +339,7 @@ fn parse_espn_event(ev: &Value, league: &str, team: String, today_iso: &str, def
     let mut away_lines = Vec::new();
     let mut home_lines = Vec::new();
     let mut matchup = short.to_string();
-    let home_win_prob = comp
-        .and_then(|c| c.pointer("/situation/lastPlay/probability/homeWinPercentage"))
-        .and_then(Value::as_f64)
-        .map(|p| (p as f32).clamp(0.0, 1.0));
+    let home_win_prob = comp.and_then(|c| c.pointer("/situation/lastPlay/probability/homeWinPercentage")).and_then(Value::as_f64).map(|p| (p as f32).clamp(0.0, 1.0));
     if let Some(comps) = comp.and_then(|c| c.get("competitors")).and_then(Value::as_array) {
         for c in comps {
             let side = c.get("homeAway").and_then(Value::as_str).unwrap_or_default();
@@ -350,21 +347,11 @@ fn parse_espn_event(ev: &Value, league: &str, team: String, today_iso: &str, def
             let score = c.get("score").and_then(Value::as_str).unwrap_or("0").to_string();
             let rec = c.pointer("/records/0/summary").and_then(Value::as_str).unwrap_or_default().to_string();
             let col = c.pointer("/team/color").and_then(Value::as_str).unwrap_or_default().trim().trim_start_matches('#').to_string();
-            let logo = c
-                .pointer("/team/logo")
-                .or_else(|| c.pointer("/team/logos/0/href"))
-                .and_then(Value::as_str)
-                .filter(|u| u.starts_with("https://"))
-                .unwrap_or_default()
-                .to_string();
+            let logo = c.pointer("/team/logo").or_else(|| c.pointer("/team/logos/0/href")).and_then(Value::as_str).filter(|u| u.starts_with("https://")).unwrap_or_default().to_string();
             let lines: Vec<String> = c
                 .get("linescores")
                 .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|x| x.get("value").and_then(Value::as_f64).map(|n| (n.round() as i32).to_string()))
-                        .collect()
-                })
+                .map(|arr| arr.iter().filter_map(|x| x.get("value").and_then(Value::as_f64).map(|n| (n.round() as i32).to_string())).collect())
                 .unwrap_or_default();
             if side == "home" {
                 (home, home_score, home_record, home_color, home_logo, home_lines) = (abbr, score, rec, col, logo, lines);
@@ -423,10 +410,7 @@ pub fn attach_nfl_drive(g: &mut SportsGame, summary_json: &str) {
     let drive = if g.live {
         current.or_else(|| previous.and_then(|a| a.last()))
     } else {
-        previous
-            .and_then(|a| a.iter().rev().find(|d| d.get("isScore").and_then(Value::as_bool).unwrap_or(false)))
-            .or_else(|| previous.and_then(|a| a.last()))
-            .or(current)
+        previous.and_then(|a| a.iter().rev().find(|d| d.get("isScore").and_then(Value::as_bool).unwrap_or(false))).or_else(|| previous.and_then(|a| a.last())).or(current)
     };
     let Some(drive) = drive else { return };
     let team = drive.pointer("/team/abbreviation").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -446,7 +430,11 @@ pub fn attach_nfl_drive(g: &mut SportsGame, summary_json: &str) {
     let away_offense = team.eq_ignore_ascii_case(&g.away);
     let to_field = |yte: f64| -> f32 {
         let y = yte.clamp(0.0, 100.0) as f32;
-        if away_offense { 100.0 - y } else { y }
+        if away_offense {
+            100.0 - y
+        } else {
+            y
+        }
     };
 
     let Some(plays) = drive.get("plays").and_then(Value::as_array) else { return };
@@ -469,7 +457,11 @@ pub fn attach_nfl_drive(g: &mut SportsGame, summary_json: &str) {
         let incomplete = pass && (kind.contains("incompletion") || tl.contains("incomplete"));
         let scoring = p.get("scoringPlay").and_then(Value::as_bool).unwrap_or(false);
         let end_yard = if kick && scoring {
-            if away_offense { 100.0 } else { 0.0 }
+            if away_offense {
+                100.0
+            } else {
+                0.0
+            }
         } else {
             end_yard
         };

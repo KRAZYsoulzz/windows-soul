@@ -92,6 +92,8 @@ pub enum Tick {
     AppUpdates,
     /// Multi-Monitor Window Rescue check after monitors settle post-wake/change.
     Rescue,
+    /// Periodic refresh for active custom TOML widgets.
+    CustomWidgets,
 }
 
 /// After this many failures the taskbar comes back while we keep trying.
@@ -235,6 +237,8 @@ pub struct App {
     last_config_save: Instant,
     /// Running Soul Beam LAN server handle (None when off).
     beam: Option<os::beam::BeamHandle>,
+    /// Last fetch timestamp per custom widget instance key.
+    last_custom_fetch: HashMap<String, Instant>,
     /// Prior Windows Focus Assist level saved when a Focus timer starts, restored on stop/finish.
     pub(crate) focus_prior: Option<notify::FocusLevel>,
     quit: bool,
@@ -338,6 +342,7 @@ impl App {
             pins_were: vec![],
             last_config_save: Instant::now(),
             beam: None,
+            last_custom_fetch: HashMap::new(),
             focus_prior: None,
             quit: false,
         };
@@ -351,6 +356,9 @@ impl App {
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         util::watch_file(file("config.toml"), a.link.post(|()| Msg::ConfigReloaded));
+        let _ = std::fs::create_dir_all(jobs::widgets_dir());
+        util::watch_dir(jobs::widgets_dir(), a.link.post(|()| Msg::WidgetsDirChanged));
+        jobs::load_custom_widgets(&a.link);
         os::files::warm_index(a.st.cfg.search.roots.clone());
         jobs::refresh_tweaks(&a.link, a.st.cfg.tweaks.guarded.clone());
         jobs::refresh_startup(&a.link);
@@ -468,7 +476,7 @@ impl App {
         self.take_off();
         if std::mem::take(&mut self.reveal) {
             if let Some((n, slot)) = self.front() {
-                let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
+                let _ = self.screens[n].with(&self.st, self.motion, &slot, |cx, s| {
                     let what = s.what.clone();
                     s.page.reveal(cx, &what)
                 });
@@ -518,11 +526,11 @@ impl App {
         order.sort_by_key(|&i| self.screens[i].m.id == active_mon);
         for i in order {
             let s = &self.screens[i];
-            if let Some(r) = s.island(Island::Status) {
+            if let Some(r) = s.island(&Island::Status) {
                 fallback = Some(Self::screen_rect(s, r));
             }
             for slot in [Slot::Bar(Island::Status), Slot::Pop] {
-                let Some(surf) = s.surface(slot) else { continue };
+                let Some(surf) = s.surface(&slot) else { continue };
                 if slot == Slot::Pop && surf.what != What::Quick(Quick::Main) {
                     continue;
                 }
@@ -545,12 +553,12 @@ impl App {
     fn demand(&mut self) {
         let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
         let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
-            Some(What::Widget(i)) => Some(*i),
+            Some(What::Widget(i)) => Some(i.clone()),
             _ => None,
         };
         let board = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Board);
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network);
-        let stats = board || widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
+        let stats = board || widget.as_ref().is_some_and(measured) || bar && self.st.cfg.bar.order.iter().any(measured);
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
             self.after(
@@ -570,8 +578,9 @@ impl App {
         let home = self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Home | What::Board));
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
-        let totp_bar = bar && self.st.cfg.bar.order.contains(&Island::Card("totp")) && !self.st.totp_accounts.is_empty();
-        let totp_live = matches!(self.panel(), Some(What::Totp | What::Card("totp" | "pomodoro" | "clock")))
+        let totp_bar = bar && self.st.cfg.bar.order.iter().any(|i| matches!(i, Island::Card(id) if soul_core::widgets::parse_card_id(id).0 == "totp")) && !self.st.totp_accounts.is_empty();
+        let totp_live = matches!(self.panel(), Some(What::Totp))
+            || matches!(self.panel(), Some(What::Card(id)) if matches!(soul_core::widgets::parse_card_id(id).0, "totp" | "pomodoro" | "clock"))
             || (matches!(self.panel(), Some(What::Board)) && !self.st.totp_accounts.is_empty())
             || totp_bar
             || self.st.totp_copied_id.is_some();
@@ -638,8 +647,9 @@ impl App {
                     self.st.totp_copied_id = None;
                     extra |= topic::VIEW | topic::CLOCK;
                 }
-                let need_clock = matches!(self.panel(), Some(What::Totp | What::Board | What::Card("totp" | "pomodoro" | "clock")))
-                    || (self.st.cfg.bar.order.contains(&Island::Card("totp")) && !self.st.totp_accounts.is_empty());
+                let need_clock = matches!(self.panel(), Some(What::Totp | What::Board))
+                    || matches!(self.panel(), Some(What::Card(id)) if matches!(soul_core::widgets::parse_card_id(id).0, "totp" | "pomodoro" | "clock"))
+                    || (self.st.cfg.bar.order.iter().any(|i| matches!(i, Island::Card(id) if soul_core::widgets::parse_card_id(id).0 == "totp")) && !self.st.totp_accounts.is_empty());
                 self.dirty |= extra | topic::TIMER | if need_clock { topic::CLOCK } else { 0 } | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
             }
             Tick::Stats => {
@@ -725,8 +735,15 @@ impl App {
                 }
             }
             Tick::Weather => {
+                let mut any = false;
                 if let Some(t) = &self.st.cfg.weather.town {
                     jobs::weather(&self.link, t);
+                    any = true;
+                }
+                if self.refresh_instance_weather() {
+                    any = true;
+                }
+                if any {
                     self.after(Tick::Weather, 30 * 60_000);
                 }
             }
@@ -857,6 +874,9 @@ impl App {
                         self.say(tr("Window Rescue"), &format!("{n} {}", tr("windows restored")));
                     }
                 }
+            }
+            Tick::CustomWidgets => {
+                self.refresh_custom_widgets(false);
             }
         }
     }
@@ -991,7 +1011,7 @@ impl App {
     /// Let the icon of an app feel something, wherever it can be seen.
     pub fn poke(&mut self, id: &str, p: Poke) {
         for s in self.screens.iter_mut().filter(|s| s.side == Side::Here) {
-            let _ = s.with(&self.st, self.motion, Slot::Bar(Island::Apps), |cx, s| s.page.poke(cx, id, p));
+            let _ = s.with(&self.st, self.motion, &Slot::Bar(Island::Apps), |cx, s| s.page.poke(cx, id, p));
         }
     }
     /// The icon hops until the app has a new window, or it takes too long.
@@ -1262,12 +1282,7 @@ impl App {
             Msg::Games(list) => {
                 let to_fetch: Vec<(String, String)> = list
                     .iter()
-                    .flat_map(|g| {
-                        [
-                            (format!("sport:{}:{}", g.league, g.away), g.away_logo.clone()),
-                            (format!("sport:{}:{}", g.league, g.home), g.home_logo.clone()),
-                        ]
-                    })
+                    .flat_map(|g| [(format!("sport:{}:{}", g.league, g.away), g.away_logo.clone()), (format!("sport:{}:{}", g.league, g.home), g.home_logo.clone())])
                     .filter(|(k, u)| !u.is_empty() && !st.icons.borrow().contains_key(k))
                     .collect();
                 let first = list.first().cloned();
@@ -1304,12 +1319,7 @@ impl App {
                     }
                     let to_fetch: Vec<(String, String)> = list
                         .iter()
-                        .flat_map(|g| {
-                            [
-                                (format!("sport:{}:{}", g.league, g.away), g.away_logo.clone()),
-                                (format!("sport:{}:{}", g.league, g.home), g.home_logo.clone()),
-                            ]
-                        })
+                        .flat_map(|g| [(format!("sport:{}:{}", g.league, g.away), g.away_logo.clone()), (format!("sport:{}:{}", g.league, g.home), g.home_logo.clone())])
                         .filter(|(k, u)| !u.is_empty() && !self.st.icons.borrow().contains_key(k))
                         .collect();
                     self.st.league_games = list;
@@ -1572,6 +1582,25 @@ impl App {
             Msg::StartupItems(list) => {
                 self.st.startup_items = list;
                 self.dirty |= topic::VIEW;
+            }
+            Msg::WidgetsDirChanged => {
+                jobs::load_custom_widgets(&self.link);
+            }
+            Msg::CustomWidgetsReloaded(report) => {
+                self.st.custom_widgets = report.widgets;
+                self.st.custom_widget_errors = report.errors;
+                self.refresh_custom_widgets(true);
+                self.dirty |= topic::VIEW | topic::CLOCK;
+            }
+            Msg::CustomWidgetData(key, data) => {
+                self.st.custom_data.insert(key, data);
+                self.dirty |= topic::VIEW | topic::CLOCK;
+            }
+            Msg::InstanceWeather(inst_id, w) => {
+                if let Some(w) = w {
+                    self.st.instance_weather.insert(inst_id, w);
+                    self.dirty |= topic::WEATHER | topic::VIEW;
+                }
             }
         }
     }
@@ -1900,7 +1929,7 @@ impl App {
             // The card of a screenshot is the pill still, and the rest of the bar stays away.
             let shot = panel.is_some() && self.panel() == Some(&What::Shot);
             // Nor does the pill, while it is pointed at.
-            let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(Island::Pill), _)) if w == s.input);
+            let pointed = s.side == Side::Pill && matches!(&self.hover, Some((w, Slot::Bar(Island::Pill), _)) if *w == s.input);
             let side = Side::of(Scene {
                 away,
                 revealed: self.revealed == Some(id),
@@ -2006,25 +2035,26 @@ impl App {
             Some(p) => p.monitor,
             None => self.here(),
         });
+        let has_card = |id: &str| self.st.cfg.bar.order.contains(&Island::Card(id.into()));
         let island = match &what {
-            What::Widget(i) => *i,
-            What::Card(id) => Island::Card(id),
-            What::Shelf if self.st.cfg.bar.order.contains(&Island::Card("drop-shelf")) => Island::Card("drop-shelf"),
-            What::Beam if self.st.cfg.bar.order.contains(&Island::Card("beam")) => Island::Card("beam"),
-            What::Totp if self.st.cfg.bar.order.contains(&Island::Card("totp")) => Island::Card("totp"),
-            What::Agents if self.st.cfg.bar.order.contains(&Island::Card("ai-agents")) => Island::Card("ai-agents"),
-            What::Clips if self.st.cfg.bar.order.contains(&Island::Card("clipboard")) => Island::Card("clipboard"),
-            What::Quick(Quick::Sound) if self.st.cfg.bar.order.contains(&Island::Card("audio-mixer")) => Island::Card("audio-mixer"),
-            What::Quick(Quick::Display) if self.st.cfg.bar.order.contains(&Island::Card("display")) => Island::Card("display"),
-            What::Quick(Quick::Power) if self.st.cfg.bar.order.contains(&Island::Card("battery")) => Island::Card("battery"),
-            What::Weather if self.st.cfg.bar.order.contains(&Island::Card("weather")) => Island::Card("weather"),
+            What::Widget(i) => i.clone(),
+            What::Card(id) => Island::Card(id.clone()),
+            What::Shelf if has_card("drop-shelf") => Island::Card("drop-shelf".into()),
+            What::Beam if has_card("beam") => Island::Card("beam".into()),
+            What::Totp if has_card("totp") => Island::Card("totp".into()),
+            What::Agents if has_card("ai-agents") => Island::Card("ai-agents".into()),
+            What::Clips if has_card("clipboard") => Island::Card("clipboard".into()),
+            What::Quick(Quick::Sound) if has_card("audio-mixer") => Island::Card("audio-mixer".into()),
+            What::Quick(Quick::Display) if has_card("display") => Island::Card("display".into()),
+            What::Quick(Quick::Power) if has_card("battery") => Island::Card("battery".into()),
+            What::Weather if has_card("weather") => Island::Card("weather".into()),
             What::Weather | What::Quick(_) => Island::Status,
             What::Windows(_) => Island::Apps,
             _ => Island::Pill,
         };
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;
-            s.island(island).or_else(|| s.island(Island::Pill))
+            s.island(&island).or_else(|| s.island(&Island::Pill))
         });
         let fresh = self.panel() != Some(&what);
         let was = std::mem::take(&mut self.soft);
@@ -2060,7 +2090,7 @@ impl App {
     }
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
-        let watch = matches!(w, What::Quick(Quick::Sound) | What::Board | What::Card("audio-mixer"));
+        let watch = matches!(w, What::Quick(Quick::Sound) | What::Board) || matches!(w, What::Card(id) if soul_core::widgets::parse_card_id(id).0 == "audio-mixer");
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
@@ -2119,6 +2149,8 @@ impl App {
                 }
                 self.later(Tick::Stats, 0);
                 self.after(Tick::Ping, 100);
+                self.refresh_custom_widgets(false);
+                let _ = self.refresh_instance_weather();
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
@@ -2181,7 +2213,8 @@ impl App {
             }
             What::Card(id) => {
                 self.st.now = util::local_now();
-                match *id {
+                let (base, _) = soul_core::widgets::parse_card_id(id);
+                match base {
                     "display" | "window-rescue" => jobs::displays(&self.link),
                     "desktops" => jobs::desktops(&self.link),
                     "dev-ports" => jobs::dev_ports(&self.link),
@@ -2189,6 +2222,9 @@ impl App {
                     "battery" => {
                         self.st.mode = power::mode();
                         self.st.plans = power::plans();
+                    }
+                    b if b.starts_with("custom:") => {
+                        self.refresh_custom_widgets(false);
                     }
                     _ => {}
                 }
@@ -2431,11 +2467,11 @@ impl App {
     }
     /// Whether a catalog widget is pinned to the bar, placed on the board, or open in the active panel.
     fn widget_active(&self, id: &'static str) -> bool {
-        let island = soul_core::widgets::find(id).map_or(Island::Card(id), |w| w.bar_island());
+        let island = soul_core::widgets::find(id).map_or_else(|| Island::Card(id.into()), |w| w.bar_island());
         let target = crate::views::catalog::open_target(id);
-        let on_bar = self.st.cfg.bar.order.contains(&island);
+        let on_bar = self.st.cfg.bar.order.iter().any(|i| *i == island || matches!(i, Island::Card(cid) if soul_core::widgets::parse_card_id(cid).0 == id));
         let on_board = self.st.cfg.board.widgets.iter().any(|w| w.id == id);
-        let in_panel = self.panel().is_some_and(|p| *p == target || *p == What::Card(id));
+        let in_panel = self.panel().is_some_and(|p| *p == target || matches!(p, What::Card(cid) if soul_core::widgets::parse_card_id(cid).0 == id));
         on_bar || on_board || in_panel
     }
     /// Whether background agent polling should run (Antigravity watching, alerts, or active AI Agents widget).
@@ -2597,7 +2633,7 @@ impl App {
         let saved_scroll = open
             .as_ref()
             .and_then(|p| self.screens.iter().find(|s| s.m.id == p.monitor))
-            .and_then(|s| s.surface(Slot::Sheet).or_else(|| s.surface(Slot::Pop)))
+            .and_then(|s| s.surface(&Slot::Sheet).or_else(|| s.surface(&Slot::Pop)))
             .map_or(0.0, |surf| surf.page.scroll_pos());
         self.start_over();
         // Stay in the settings at the same scroll position while trying things out.
@@ -2607,8 +2643,8 @@ impl App {
                 self.aside();
                 self.refresh(topic::ALL);
                 if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == p.monitor) {
-                    let slot = if s.surface(Slot::Sheet).is_some() { Slot::Sheet } else { Slot::Pop };
-                    let _ = s.with(&self.st, self.motion, slot, |cx, surf| surf.page.set_scroll(cx, &p.what, saved_scroll));
+                    let slot = if s.surface(&Slot::Sheet).is_some() { Slot::Sheet } else { Slot::Pop };
+                    let _ = s.with(&self.st, self.motion, &slot, |cx, surf| surf.page.set_scroll(cx, &p.what, saved_scroll));
                 }
             }
         }
@@ -2716,10 +2752,14 @@ impl App {
             } else {
                 self.cancel(Tick::AppUpdates);
             }
-            let had_tweaks = was.bar.order.contains(&Island::Card("tweaks")) || was.board.widgets.iter().any(|w| w.id == "tweaks");
+            let had_tweaks = was.bar.order.iter().any(|i| matches!(i, Island::Card(cid) if soul_core::widgets::parse_card_id(cid).0 == "tweaks")) || was.board.widgets.iter().any(|w| w.id == "tweaks");
             if !had_tweaks && self.widget_active("tweaks") {
                 jobs::refresh_tweaks(&self.link, self.st.cfg.tweaks.guarded.clone());
             }
+        }
+        if was.board.allow_command_widgets != now.board.allow_command_widgets || was.board.widgets != now.board.widgets || was.bar.order != now.bar.order {
+            self.refresh_custom_widgets(was.board.allow_command_widgets != now.board.allow_command_widgets);
+            let _ = self.refresh_instance_weather();
         }
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
@@ -2887,14 +2927,107 @@ impl App {
             }
         }
     }
+    /// Refresh all active custom TOML widgets (pinned on the board, pinned on the bar, or currently open).
+    /// Schedules the next `Tick::CustomWidgets` strictly for the earliest due refresh (zero idle CPU when none are active).
+    pub fn refresh_custom_widgets(&mut self, force: bool) {
+        if self.st.custom_widgets.is_empty() {
+            self.cancel(Tick::CustomWidgets);
+            return;
+        }
+        let now = Instant::now();
+        let allow_cmd = self.st.cfg.board.allow_command_widgets;
+        // Collect unique (cache_key, widget_id, settings) targets.
+        let mut targets: Vec<(String, String, std::collections::BTreeMap<String, String>)> = Vec::new();
+        for w in &self.st.cfg.board.widgets {
+            if w.id.starts_with("custom:") {
+                let key = if w.instance_id.is_empty() { w.id.clone() } else { w.instance_id.clone() };
+                if !targets.iter().any(|t| t.0 == key) {
+                    targets.push((key, w.id.clone(), w.settings.clone()));
+                }
+            }
+        }
+        for island in &self.st.cfg.bar.order {
+            if let Island::Card(cid) = island {
+                let (base, inst) = soul_core::widgets::parse_card_id(cid);
+                if base.starts_with("custom:") {
+                    let key = inst.unwrap_or(base).to_string();
+                    if !targets.iter().any(|t| t.0 == key) {
+                        let settings = inst.and_then(|ii| self.st.cfg.board.widgets.iter().find(|w| w.instance_id == ii)).map(|w| w.settings.clone()).unwrap_or_default();
+                        targets.push((key, base.to_string(), settings));
+                    }
+                }
+            }
+        }
+        if let Some(What::Card(cid)) = self.panel() {
+            let (base, inst) = soul_core::widgets::parse_card_id(cid);
+            if base.starts_with("custom:") {
+                let key = inst.unwrap_or(base).to_string();
+                if !targets.iter().any(|t| t.0 == key) {
+                    let settings = inst.and_then(|ii| self.st.cfg.board.widgets.iter().find(|w| w.instance_id == ii)).map(|w| w.settings.clone()).unwrap_or_default();
+                    targets.push((key, base.to_string(), settings));
+                }
+            }
+        }
+        let mut next_ms: Option<u64> = None;
+        for (key, wid, settings) in targets {
+            let Some(def) = self.st.custom_widgets.iter().find(|d| d.id == wid).cloned() else {
+                continue;
+            };
+            let interval = Duration::from_secs(def.source.effective_refresh_secs());
+            let due = force || self.last_custom_fetch.get(&key).is_none_or(|t| now.saturating_duration_since(*t) >= interval);
+            if due {
+                self.last_custom_fetch.insert(key.clone(), now);
+                jobs::fetch_custom_widget(&self.link, key, def, settings, allow_cmd);
+                let ms = interval.as_millis() as u64;
+                next_ms = Some(next_ms.map_or(ms, |cur| cur.min(ms)));
+            } else if let Some(last) = self.last_custom_fetch.get(&key) {
+                let rem = interval.saturating_sub(now.saturating_duration_since(*last)).as_millis() as u64;
+                let rem = rem.max(1000);
+                next_ms = Some(next_ms.map_or(rem, |cur| cur.min(rem)));
+            }
+        }
+        self.cancel(Tick::CustomWidgets);
+        if let Some(ms) = next_ms {
+            self.after(Tick::CustomWidgets, ms);
+        }
+    }
+
+    /// Fetch per-instance weather snapshots for any pinned `weather` board cards with custom `city` or `lat`/`lon`.
+    /// Returns `true` if at least one per-instance weather widget is configured.
+    pub fn refresh_instance_weather(&mut self) -> bool {
+        let mut any = false;
+        let items: Vec<(String, String, Option<f64>, Option<f64>)> = self
+            .st
+            .cfg
+            .board
+            .widgets
+            .iter()
+            .filter(|w| w.id == "weather")
+            .filter_map(|w| {
+                let city = w.settings.get("city").map(|s| s.trim()).unwrap_or("");
+                let lat = w.settings.get("lat").and_then(|s| s.trim().parse::<f64>().ok());
+                let lon = w.settings.get("lon").and_then(|s| s.trim().parse::<f64>().ok());
+                if city.is_empty() && (lat.is_none() || lon.is_none()) {
+                    return None;
+                }
+                let key = if w.instance_id.is_empty() { w.id.clone() } else { w.instance_id.clone() };
+                Some((key, city.to_string(), lat, lon))
+            })
+            .collect();
+        for (inst_id, city, lat, lon) in items {
+            any = true;
+            jobs::instance_weather(&self.link, inst_id, city, lat, lon);
+        }
+        any
+    }
 }
 
 /// Whether localhost dev-port polling should run: only when `dev-ports` is pinned to a visible bar,
 /// or when the Win+W board (containing `dev-ports`) or the standalone `dev-ports` card is open.
 fn dev_ports_polling_active(cfg: &Config, panel: Option<&What>, bar_visible: bool) -> bool {
-    let on_bar = bar_visible && cfg.bar.order.contains(&Island::Card("dev-ports"));
+    let on_bar = bar_visible && cfg.bar.order.iter().any(|i| matches!(i, Island::Card(cid) if soul_core::widgets::parse_card_id(cid).0 == "dev-ports"));
     let on_open_board = panel == Some(&What::Board) && cfg.board.widgets.iter().any(|w| w.id == "dev-ports");
-    let on_open_card = panel == Some(&What::Card("dev-ports"));
+    let on_open_card = matches!(panel, Some(What::Card(cid)) if soul_core::widgets::parse_card_id(cid).0 == "dev-ports");
     on_bar || on_open_board || on_open_card
 }
 
@@ -2919,9 +3052,9 @@ mod tests {
     fn dev_ports_polling_pauses_when_board_and_bar_pill_are_hidden() {
         let mut cfg = Config::default();
         if !cfg.board.widgets.iter().any(|w| w.id == "dev-ports") {
-            cfg.board.widgets.push(PinnedWidget { id: "dev-ports".into(), size: soul_core::config::WidgetSize::Compact });
+            cfg.board.widgets.push(PinnedWidget { id: "dev-ports".into(), size: soul_core::config::WidgetSize::Compact, instance_id: "dev-ports".into(), settings: Default::default() });
         }
-        cfg.bar.order.retain(|i| *i != Island::Card("dev-ports"));
+        cfg.bar.order.retain(|i| !matches!(i, Island::Card(cid) if soul_core::widgets::parse_card_id(cid).0 == "dev-ports"));
 
         // Closed board & unpinned bar pill -> paused even when on the board.
         assert!(!dev_ports_polling_active(&cfg, None, true));
@@ -2929,14 +3062,14 @@ mod tests {
 
         // Opening Win+W board or the standalone card resumes polling.
         assert!(dev_ports_polling_active(&cfg, Some(&What::Board), true));
-        assert!(dev_ports_polling_active(&cfg, Some(&What::Card("dev-ports")), false));
+        assert!(dev_ports_polling_active(&cfg, Some(&What::Card("dev-ports".into())), false));
 
         // Removing dev-ports from the board keeps it paused even while the board is open.
         cfg.board.widgets.retain(|w| w.id != "dev-ports");
         assert!(!dev_ports_polling_active(&cfg, Some(&What::Board), true));
 
         // Pinning dev-ports to the bar polls only while the bar is visible.
-        cfg.bar.order.push(Island::Card("dev-ports"));
+        cfg.bar.order.push(Island::Card("dev-ports".into()));
         assert!(dev_ports_polling_active(&cfg, None, true));
         assert!(!dev_ports_polling_active(&cfg, None, false));
     }

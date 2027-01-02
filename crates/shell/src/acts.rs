@@ -15,7 +15,7 @@ use soul_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, 
 use std::time::{Duration, Instant};
 
 /// Where an action was started.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct At {
     pub monitor: isize,
     pub slot: Slot,
@@ -34,7 +34,7 @@ impl App {
             Act::None | Act::Slide(_) => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
-                if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| !owns_panel(p, i))) {
+                if matches!(&at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| !owns_panel(p, i))) {
                     self.close(false);
                 }
                 self.open_menu(What::Menu(m), at.monitor, at.x, at.y)
@@ -51,7 +51,7 @@ impl App {
                 } else {
                     let from = if matches!(w, What::Widget(soul_core::config::Island::Apps)) {
                         Some(at.from)
-                    } else if let Slot::Bar(clicked) = at.slot {
+                    } else if let Slot::Bar(clicked) = &at.slot {
                         self.screen(at.monitor).and_then(|s| s.island(clicked))
                     } else {
                         None
@@ -987,6 +987,8 @@ impl App {
             }
             Act::BoardTab(gallery) => {
                 self.st.board_gallery = gallery;
+                self.st.board_settings_instance = None;
+                self.st.board_drag = None;
                 if gallery {
                     self.st.board_edit = false;
                     self.set_field(Some(Field::BoardSearch));
@@ -1001,29 +1003,41 @@ impl App {
             }
             Act::BoardEdit => {
                 self.st.board_edit ^= true;
+                self.st.board_drag = None;
+                if !self.st.board_edit {
+                    self.st.board_settings_instance = None;
+                }
                 self.dirty |= topic::VIEW;
             }
             Act::BoardPin(id) => {
-                let default_size = soul_core::widgets::find(&id).map_or(soul_core::config::WidgetSize::Compact, |w| w.default_size);
+                let default_size = soul_core::widgets::find_runtime(&self.st.custom_widgets, &id).map_or(soul_core::config::WidgetSize::Compact, |w| w.default_size);
+                let mut created_inst = String::new();
                 self.set(|c| {
-                    if !c.board.widgets.iter().any(|w| w.id == id) {
-                        c.board.widgets.push(soul_core::config::PinnedWidget { id: id.clone(), size: default_size });
-                    }
+                    let inst = soul_core::config::next_instance_id(&c.board.widgets, &id);
+                    created_inst = inst.clone();
+                    c.board.widgets.push(soul_core::config::PinnedWidget::new(id.clone(), inst, default_size));
                 });
+                if id.starts_with(soul_core::custom_widgets::CUSTOM_PREFIX) {
+                    self.refresh_custom_widgets(true);
+                }
+                self.say(tr("Pinned to board"), &created_inst);
             }
-            Act::BoardUnpin(id) => {
-                self.set(|c| c.board.widgets.retain(|w| w.id != id));
+            Act::BoardUnpin(instance_id) => {
+                if self.st.board_settings_instance.as_deref() == Some(instance_id.as_str()) {
+                    self.st.board_settings_instance = None;
+                }
+                self.set(|c| c.board.widgets.retain(|w| w.instance_id != instance_id));
             }
-            Act::BoardResize(id) => {
+            Act::BoardResize(instance_id) => {
                 self.set(|c| {
-                    if let Some(w) = c.board.widgets.iter_mut().find(|w| w.id == id) {
+                    if let Some(w) = c.board.widgets.iter_mut().find(|w| w.instance_id == instance_id) {
                         w.size = soul_core::widgets::next_size(w.size);
                     }
                 });
             }
-            Act::BoardMove(id, delta) => {
+            Act::BoardMove(instance_id, delta) => {
                 self.set(|c| {
-                    if let Some(i) = c.board.widgets.iter().position(|w| w.id == id) {
+                    if let Some(i) = c.board.widgets.iter().position(|w| w.instance_id == instance_id) {
                         let to = (i as isize + delta as isize).clamp(0, c.board.widgets.len().saturating_sub(1) as isize) as usize;
                         if to != i {
                             let item = c.board.widgets.remove(i);
@@ -1031,6 +1045,96 @@ impl App {
                         }
                     }
                 });
+            }
+            Act::BoardSettings(instance_id) => {
+                if let Some(pinned) = self.st.cfg.board.widgets.iter().find(|w| w.instance_id == instance_id).cloned() {
+                    let specs = crate::views::board::setting_specs(&self.st, &pinned);
+                    for (idx, (key, _, _)) in specs.iter().enumerate() {
+                        if let Some(&field) = crate::views::board::SETTING_FIELDS.get(idx) {
+                            let val = pinned.settings.get(key).cloned().unwrap_or_default();
+                            self.st.drafts.insert(field, soul_core::edit::TextBox::new(&val));
+                        }
+                    }
+                    self.st.board_settings_instance = Some(instance_id);
+                    self.set_field(Some(Field::WidgetSetting0));
+                    self.dirty |= topic::VIEW | topic::EDIT;
+                }
+            }
+            Act::BoardSettingsClose => {
+                self.st.board_settings_instance = None;
+                self.set_field(None);
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::BoardSettingsSave => {
+                if let Some(inst_id) = self.st.board_settings_instance.take() {
+                    if let Some(pinned) = self.st.cfg.board.widgets.iter().find(|w| w.instance_id == inst_id).cloned() {
+                        let specs = crate::views::board::setting_specs(&self.st, &pinned);
+                        let mut updated = pinned.settings.clone();
+                        for (idx, (key, _, _)) in specs.iter().enumerate() {
+                            if let Some(&field) = crate::views::board::SETTING_FIELDS.get(idx) {
+                                let val = self.st.draft(field).trim().to_string();
+                                if val.is_empty() {
+                                    updated.remove(key);
+                                } else {
+                                    updated.insert(key.clone(), val);
+                                }
+                            }
+                        }
+                        let widget_id = pinned.id.clone();
+                        let saved_settings = updated.clone();
+                        self.set(|c| {
+                            if let Some(w) = c.board.widgets.iter_mut().find(|w| w.instance_id == inst_id) {
+                                w.settings = updated.clone();
+                            }
+                        });
+                        if widget_id == "weather" {
+                            let city = saved_settings.get("city").cloned().unwrap_or_default();
+                            let lat = saved_settings.get("lat").and_then(|s| s.parse::<f64>().ok());
+                            let lon = saved_settings.get("lon").and_then(|s| s.parse::<f64>().ok());
+                            if !city.is_empty() || (lat.is_some() && lon.is_some()) {
+                                jobs::instance_weather(&self.link, inst_id, city, lat, lon);
+                            }
+                        } else if widget_id.starts_with(soul_core::custom_widgets::CUSTOM_PREFIX) {
+                            self.refresh_custom_widgets(true);
+                        }
+                    }
+                    self.set_field(None);
+                    self.dirty |= topic::VIEW | topic::EDIT;
+                }
+            }
+            Act::BoardSettingsPinBar(instance_id) => {
+                if let Some(pinned) = self.st.cfg.board.widgets.iter().find(|w| w.instance_id == instance_id).cloned() {
+                    let isl = soul_core::config::Island::Card(format!("{}#{}", pinned.id, pinned.instance_id));
+                    self.set(|c| {
+                        if c.bar.order.contains(&isl) {
+                            c.bar.order.retain(|x| *x != isl);
+                        } else {
+                            c.bar.order.push(isl.clone());
+                        }
+                    });
+                }
+            }
+            Act::OpenWidgetsDir => {
+                let dir = jobs::widgets_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                util::open(&dir.to_string_lossy());
+            }
+            Act::CreateSampleWidget => {
+                let dir = jobs::widgets_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                let mut slug = "github-status".to_string();
+                let mut path = dir.join(format!("{slug}.toml"));
+                let mut n = 2usize;
+                while path.exists() {
+                    slug = format!("github-status-{n}");
+                    path = dir.join(format!("{slug}.toml"));
+                    n += 1;
+                }
+                let content = soul_core::custom_widgets::sample_widget_toml(&slug);
+                if soul_core::store::write_atomic(&path, content.as_bytes()).is_ok() {
+                    jobs::load_custom_widgets(&self.link);
+                    self.say(tr("Created custom widget"), &path.file_name().unwrap_or_default().to_string_lossy());
+                }
             }
             Act::CopyImage(path) => {
                 let ok = if let Ok(bytes) = std::fs::read(&path) {
@@ -1097,7 +1201,7 @@ impl App {
                     }
                     Profile::Chill => {
                         let _ = power::set_mode(power::Mode::Efficiency);
-                        self.act(Act::KeepAwake(None), at);
+                        self.act(Act::KeepAwake(None), at.clone());
                         if self.st.night_light == Some(false) {
                             self.act(Act::ToggleNightLight, at);
                         }
@@ -1307,6 +1411,10 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips | Field::BoardSearch => {}
+            Field::WidgetSetting0 | Field::WidgetSetting1 | Field::WidgetSetting2 | Field::WidgetSetting3 | Field::WidgetSetting4 | Field::WidgetSetting5 => {
+                let at = At { monitor: self.st.monitor, slot: Slot::Sheet, from: soul_core::rect(0.0, 0.0, 0.0, 0.0), x: 0.0, y: 0.0 };
+                self.act(Act::BoardSettingsSave, at);
+            }
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 let Some(e) = quickadd::parse(&text, today) else { return };

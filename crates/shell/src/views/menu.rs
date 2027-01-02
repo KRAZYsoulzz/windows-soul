@@ -103,7 +103,7 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             ]
         }
         Menu::BarIsland(island) => {
-            let isl = *island;
+            let isl = island.clone();
             let mut v = vec![
                 i(
                     g::UNPIN,

@@ -30,6 +30,11 @@ pub fn get(url: &str) -> Result<String> {
 
 /// Authenticated HTTPS request (or localhost HTTP for local Antigravity services).
 pub fn request(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<String> {
+    request_limited(method, url, headers, body, 10_000, LIMIT)
+}
+
+/// HTTPS (or localhost HTTP) request with explicit timeout (ms) and strict response byte cap.
+pub fn request_limited(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, timeout_ms: u32, max_bytes: usize) -> Result<String> {
     unsafe {
         let wide: Vec<u16> = url.encode_utf16().collect();
         let mut u = URL_COMPONENTS { dwStructSize: size_of::<URL_COMPONENTS>() as u32, dwHostNameLength: u32::MAX, dwUrlPathLength: u32::MAX, ..Default::default() };
@@ -44,16 +49,14 @@ pub fn request(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&
         let path = HSTRING::from_wide(std::slice::from_raw_parts(u.lpszUrlPath.0, wide.as_ptr_range().end.offset_from(u.lpszUrlPath.0) as usize));
         let agent = HSTRING::from(concat!("WindowsSoul/", env!("CARGO_PKG_VERSION")));
         let s = Handle::new(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
-        WinHttpSetTimeouts(s.0, 5000, 5000, 5000, 10000)?;
+        let t = timeout_ms.clamp(500, 30_000) as i32;
+        WinHttpSetTimeouts(s.0, t, t, t, t)?;
         let c = Handle::new(WinHttpConnect(s.0, &host, u.nPort, 0))?;
         let verb = HSTRING::from(method);
         let flags = if is_https { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
         let r = Handle::new(WinHttpOpenRequest(c.0, &verb, &path, None, None, std::ptr::null(), flags))?;
         for (k, v) in headers {
-            if k.is_empty()
-                || k.bytes().any(|b| b == b'\r' || b == b'\n' || b == b'\0' || b == b':')
-                || v.bytes().any(|b| b == b'\r' || b == b'\n' || b == b'\0')
-            {
+            if k.is_empty() || k.bytes().any(|b| b == b'\r' || b == b'\n' || b == b'\0' || b == b':') || v.bytes().any(|b| b == b'\r' || b == b'\n' || b == b'\0') {
                 return Err(E_INVALIDARG.into());
             }
         }
@@ -69,14 +72,18 @@ pub fn request(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&
         WinHttpQueryHeaders(r.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, None, Some(&mut code as *mut _ as _), &mut n, std::ptr::null_mut())?;
         let mut out = vec![];
         let mut b = [0u8; 16384];
-        let max_len = if (200..300).contains(&code) { LIMIT } else { 4096 };
+        let max_len = if (200..300).contains(&code) { max_bytes.min(LIMIT) } else { 4096 };
         loop {
             let mut n = 0;
             WinHttpReadData(r.0, b.as_mut_ptr() as _, b.len() as u32, &mut n)?;
-            if n == 0 || out.len() > max_len {
+            if n == 0 {
                 break;
             }
-            out.extend_from_slice(&b[..n as usize]);
+            let take = (n as usize).min(max_len.saturating_sub(out.len()));
+            out.extend_from_slice(&b[..take]);
+            if out.len() >= max_len {
+                break;
+            }
         }
         let body_str = String::from_utf8_lossy(&out).into_owned();
         if !(200..300).contains(&code) {

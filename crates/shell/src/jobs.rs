@@ -103,6 +103,14 @@ pub enum Msg {
     AppUpdates(Result<Vec<os::apps_mgr::AppUpdate>, String>),
     AppUpgraded(Option<String>, Result<(), String>),
     StartupItems(Vec<os::apps_mgr::StartupItem>),
+    /// Custom widgets directory changed on disk (trigger reload).
+    WidgetsDirChanged,
+    /// Custom TOML widget definitions reloaded from `%LOCALAPPDATA%\Windows Soul\widgets`.
+    CustomWidgetsReloaded(soul_core::custom_widgets::LoadReport),
+    /// Fetched live payload for a custom widget instance.
+    CustomWidgetData(String, soul_core::custom_widgets::CustomWidgetData),
+    /// Per-instance weather snapshot for a multi-city weather board card.
+    InstanceWeather(String, Option<Weather>),
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -1392,5 +1400,106 @@ pub fn refresh_startup(link: &Link) {
     let link = link.clone();
     thread("startup-list", move || {
         link.send(Msg::StartupItems(os::apps_mgr::list_startup()));
+    });
+}
+
+/// Directory storing user-defined declarative TOML widgets.
+pub fn widgets_dir() -> PathBuf {
+    data_dir().join("widgets")
+}
+
+/// Scan `widgets/*.toml` on a background thread and post the validated definitions + errors.
+pub fn load_custom_widgets(link: &Link) {
+    let link = link.clone();
+    let dir = widgets_dir();
+    thread("custom-widgets-load", move || {
+        let _ = std::fs::create_dir_all(&dir);
+        let report = soul_core::custom_widgets::load_dir(&dir);
+        for err in &report.errors {
+            eprintln!("[custom-widgets] {}: {}", err.file.display(), err.message);
+        }
+        link.send(Msg::CustomWidgetsReloaded(report));
+    });
+}
+
+/// Fetch and evaluate one custom widget instance on a background thread with strict timeouts and caps.
+pub fn fetch_custom_widget(link: &Link, key: String, def: soul_core::custom_widgets::CustomWidgetDef, settings: std::collections::BTreeMap<String, String>, allow_commands: bool) {
+    use soul_core::custom_widgets::{evaluate_payload, interpolate, is_allowed_url, CustomWidgetData, SourceKind, StatusTone};
+    let link = link.clone();
+    thread("custom-widget-fetch", move || {
+        let now = os::util::now();
+        let title = settings
+            .get("label")
+            .filter(|s| !s.trim().is_empty())
+            .cloned()
+            .or_else(|| (!def.layout.label.trim().is_empty()).then(|| interpolate(&def.layout.label, &settings, &def.settings)))
+            .unwrap_or_else(|| def.name.clone());
+
+        let timeout_ms = def.source.effective_timeout_ms();
+        let max_bytes = def.source.effective_max_bytes();
+
+        let raw_result: Result<String, (String, bool)> = match def.source.kind {
+            SourceKind::HttpsJson | SourceKind::Webhook | SourceKind::Rss => {
+                let url = settings.get("url").filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| interpolate(&def.source.url, &settings, &def.settings));
+                if !is_allowed_url(&url) {
+                    Err(("Blocked URL: must use https:// or localhost".into(), false))
+                } else {
+                    let method = def.source.effective_method();
+                    let body_str = interpolate(&def.source.body, &settings, &def.settings);
+                    let body = (!body_str.is_empty()).then_some(body_str.as_bytes());
+                    let hdr_owned: Vec<(String, String)> = def.source.headers.iter().map(|(k, v)| (k.clone(), interpolate(v, &settings, &def.settings))).collect();
+                    let hdr_refs: Vec<(&str, &str)> = hdr_owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                    os::web::request_limited(method, &url, &hdr_refs, body, timeout_ms, max_bytes).map_err(|e| (format!("Fetch failed: {}", e.message()), false))
+                }
+            }
+            SourceKind::File => {
+                let path_str = settings.get("path").filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| interpolate(&def.source.path, &settings, &def.settings));
+                let p = PathBuf::from(&path_str);
+                let resolved = if p.is_absolute() { p } else { data_dir().join(p) };
+                match std::fs::metadata(&resolved) {
+                    Ok(meta) if meta.len() as usize > max_bytes => Err((format!("File exceeds {} KB cap", max_bytes / 1024), false)),
+                    Ok(_) => std::fs::read_to_string(&resolved).map_err(|e| (format!("File read error: {e}"), false)),
+                    Err(e) => Err((format!("File not found: {e}"), false)),
+                }
+            }
+            SourceKind::Command => {
+                if !allow_commands {
+                    Err(("Command widgets are disabled (enable in Settings)".into(), true))
+                } else {
+                    let args: Vec<String> = def.source.args.iter().map(|a| interpolate(a, &settings, &def.settings)).collect();
+                    os::util::run_command_timeout(&def.source.command, &args, timeout_ms, max_bytes).map_err(|e| (e, false))
+                }
+            }
+        };
+
+        let data = match raw_result {
+            Ok(raw) => evaluate_payload(&def, &raw, &settings, now),
+            Err((msg, blocked)) => {
+                CustomWidgetData { title, error: Some(msg), tone: if blocked { StatusTone::Warn } else { StatusTone::Bad }, blocked_command: blocked, updated_at: now, ..Default::default() }
+            }
+        };
+        link.send(Msg::CustomWidgetData(key, data));
+    });
+}
+
+/// Fetch weather for a specific multi-instance weather card (by lat/lon or by geocoding city name).
+pub fn instance_weather(link: &Link, instance_id: String, city: String, lat: Option<f64>, lon: Option<f64>) {
+    let link = link.clone();
+    thread("instance-weather", move || {
+        let coords = if let (Some(la), Some(lo)) = (lat, lon) {
+            Some((la, lo))
+        } else if !city.trim().is_empty() {
+            let geo_url = format!("https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&name={}", soul_core::search::encode(city.trim()));
+            os::web::get(&geo_url).ok().and_then(|j| feeds::towns(&j).into_iter().next()).map(|t| (t.lat, t.lon))
+        } else {
+            None
+        };
+        let weather = coords.and_then(|(la, lo)| {
+            let url = format!(
+                "https://api.open-meteo.com/v1/forecast?latitude={la:.3}&longitude={lo:.3}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=7"
+            );
+            os::web::get(&url).ok().and_then(|j| feeds::weather(&j))
+        });
+        link.send(Msg::InstanceWeather(instance_id, weather));
     });
 }
