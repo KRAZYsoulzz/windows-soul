@@ -97,8 +97,6 @@ pub enum Msg {
     ShelfZipped(Result<(String, usize), String>),
     Tweaks(Vec<os::tweaks::TweakState>, Vec<(String, String, bool)>),
     Beam(os::beam::BeamEvent),
-    Chat(os::chat::ChatEvent),
-    ChatAvatar(String, Vec<u8>),
     SportLogo(String, Vec<u8>),
     LeagueGames(String, Vec<feeds::SportsGame>),
     GameDrive(String, String),
@@ -950,9 +948,14 @@ pub fn sports_games(link: &Link, spec: String) {
         let mut out = vec![];
         for (league, list) in by_league {
             let Some((code, api, default_url)) = feeds::espn_scoreboard_url(&league) else { continue };
-            let Ok(json) = os::web::get(api) else { continue };
+            let json = os::web::get(api).unwrap_or_default();
             for team in list {
-                if let Some(mut g) = feeds::game_from_espn(&json, code, &team, &today_iso, default_url) {
+                let found = feeds::game_from_espn(&json, code, &team, &today_iso, default_url).or_else(|| {
+                    let team_url = feeds::espn_team_url(&league, &team)?;
+                    let team_json = fetched_for(&team_url, 600);
+                    feeds::team_next_game_from_espn(&team_json, code, &team, &today_iso, default_url)
+                });
+                if let Some(mut g) = found {
                     if g.league == "NFL" && !g.event_id.is_empty() && (g.live || g.final_game) {
                         let sum_url = format!("https://site.api.espn.com/apis/site/v2/sports/football/nfl/summary?event={}", g.event_id);
                         if let Ok(sum_json) = os::web::get(&sum_url) {
@@ -1173,17 +1176,23 @@ pub fn limits(link: &Link, cfg: &soul_core::config::Ai) {
         link.send(Msg::Limits(all, found));
     });
 }
-/// A page, asked for at most every five minutes.
-fn fetched(url: &str) -> String {
+/// A page, asked for at most every `ttl_secs` seconds.
+fn fetched_for(url: &str, ttl_secs: u64) -> String {
     static KEPT: Mutex<Vec<(String, Instant, String)>> = Mutex::new(vec![]);
     let mut kept = KEPT.lock().unwrap();
-    if let Some(k) = kept.iter().find(|k| k.0 == url && k.1.elapsed().as_secs() < 290) {
+    if let Some(k) = kept.iter().find(|k| k.0 == url && k.1.elapsed().as_secs() < ttl_secs) {
         return k.2.clone();
     }
     let text = os::web::get(url).unwrap_or_default();
-    kept.retain(|k| k.0 != url);
-    kept.push((url.into(), Instant::now(), text.clone()));
+    if !text.is_empty() {
+        kept.retain(|k| k.0 != url);
+        kept.push((url.into(), Instant::now(), text.clone()));
+    }
     text
+}
+/// A page, asked for at most every five minutes.
+fn fetched(url: &str) -> String {
+    fetched_for(url, 290)
 }
 fn codex() -> Option<Plan> {
     use std::io::{Read, Seek, SeekFrom};
