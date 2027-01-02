@@ -813,19 +813,21 @@ fn disk_body(ui: &mut Ui, mut a: Rect) {
 }
 
 /// Multi-league Game Day scoreboard popover.
-fn team_color(hex: &str, abbr: &str, fallback: soul_core::color::Color) -> soul_core::color::Color {
+fn team_color(hex: &str, league: &str, abbr: &str, fallback: soul_core::color::Color) -> soul_core::color::Color {
     let trimmed = hex.trim().trim_start_matches('#');
     if trimmed.len() == 6 {
         if let Some(c) = soul_core::color::Color::parse(&format!("#{trimmed}")) {
             return c;
         }
     }
-    match abbr.to_ascii_uppercase().as_str() {
-        "DAL" => soul_core::color::rgb(0x003594),
-        "JAX" => soul_core::color::rgb(0x006778),
-        "PHI" => soul_core::color::rgb(0x004c54),
-        "KC" => soul_core::color::rgb(0xe31837),
-        "TEX" => soul_core::color::rgb(0x003278),
+    match (league.to_ascii_uppercase().as_str(), abbr.to_ascii_uppercase().as_str()) {
+        ("NHL", "DAL") => soul_core::color::rgb(0x20864c),
+        ("NBA", "DAL") => soul_core::color::rgb(0x00538c),
+        ("NFL", "DAL") => soul_core::color::rgb(0x003594),
+        ("NFL", "JAX") => soul_core::color::rgb(0x006778),
+        ("NFL", "PHI") => soul_core::color::rgb(0x004c54),
+        ("NFL", "KC") => soul_core::color::rgb(0xe31837),
+        ("MLB", "TEX") => soul_core::color::rgb(0x003278),
         _ => fallback,
     }
 }
@@ -1367,8 +1369,8 @@ fn sports_body(ui: &mut Ui, mut a: Rect) {
     for g in list {
         let expanded = sports_is_expanded(st, g, total);
         let key = sports_game_key(g);
-        let away_col = team_color(&g.away_color, &g.away, c.accent);
-        let home_col = team_color(&g.home_color, &g.home, c.accent);
+        let away_col = team_color(&g.away_color, &g.league, &g.away, c.accent);
+        let home_col = team_color(&g.home_color, &g.league, &g.home, c.accent);
         let away_key = format!("sport:{}:{}", g.league, g.away);
         let home_key = format!("sport:{}:{}", g.league, g.home);
         let a_num: i32 = g.away_score.parse().unwrap_or(0);
